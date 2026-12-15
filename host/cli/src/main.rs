@@ -10,14 +10,15 @@ use aether_host_core::stats::Stage;
 use aether_host_core::{sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
 use aether_host_windows::{clock, display, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
-use aether_protocol::{Codec, Reassembler};
-use anyhow::{bail, Context, Result};
+use aether_client::LossSim;
+use aether_protocol::Codec;
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
@@ -123,42 +124,6 @@ enum Cmd {
     },
 }
 
-/// Gilbert–Elliott two-state loss model: in the Bad state every packet is lost. With mean burst
-/// length B and long-run loss L: P(B→G) = 1/B, P(G→B) = L·P(B→G)/(1−L).
-struct LossSim {
-    rng: u64,
-    bad: bool,
-    p_gb: f64,
-    p_bg: f64,
-    pub dropped: u64,
-}
-
-impl LossSim {
-    fn new(loss_pct: f64, burst: f64) -> Option<Self> {
-        if loss_pct <= 0.0 {
-            return None;
-        }
-        let l = (loss_pct / 100.0).min(0.9);
-        let p_bg = 1.0 / burst.max(1.0);
-        Some(LossSim { rng: 0x9E37_79B9_7F4A_7C15, bad: false, p_gb: l * p_bg / (1.0 - l), p_bg, dropped: 0 })
-    }
-
-    fn uniform(&mut self) -> f64 {
-        // xorshift64*: deterministic, so runs are reproducible.
-        self.rng ^= self.rng >> 12;
-        self.rng ^= self.rng << 25;
-        self.rng ^= self.rng >> 27;
-        (self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn drop_next(&mut self) -> bool {
-        let u = self.uniform();
-        self.bad = if self.bad { u >= self.p_bg } else { u < self.p_gb };
-        self.dropped += self.bad as u64;
-        self.bad
-    }
-}
-
 fn pipeline_cfg(e: EncodeArgs) -> PipelineConfig {
     PipelineConfig { display: e.display, codec: e.codec.amf(), bitrate_bps: e.bitrate * 1_000_000, idle_refresh_ms: 0, pin_ccd0: !e.no_pin }
 }
@@ -181,7 +146,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Bench { enc, seconds } => bench(enc, seconds).await,
         Cmd::Serve { enc, bind, fec, fec_min } => serve(enc, bind, fec, fec_min).await,
-        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet } => recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet).await,
+        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet } => recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet),
     }
 }
 
@@ -319,111 +284,125 @@ async fn session(conn: aether_host_core::quinn::Connection, enc: EncodeArgs, fec
     Ok(())
 }
 
-async fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, mut loss: Option<LossSim>, quiet: bool) -> Result<()> {
-    let client = transport::client()?;
-    let conn = client.endpoint.connect(addr, "aether")?.await.context("connect")?;
-    let fp = client.verifier.seen.lock().unwrap().map(|f| transport::fingerprint_hex(&f)).unwrap_or_default();
-    println!("connected to {addr} (host cert {fp}), path MTU → {:?} B datagrams", conn.max_datagram_size());
+/// Test receiver state, filled on the client core's network thread.
+#[derive(Default)]
+struct RecvState {
+    file: Option<std::io::BufWriter<std::fs::File>>,
+    enc: Stage,
+    net: Stage,
+    total: Stage,
+    all_enc: Stage,
+    all_net: Stage,
+    all_total: Stage,
+    all_gap: Stage,
+    last_arrival: Option<u64>,
+    stalls: u64,
+    stall_us: u64,
+    last_stats: aether_client::Stats,
+    closed: Option<String>,
+    quiet: bool,
+    write_error: Option<String>,
+}
 
-    let (mut send, mut recv) = conn.open_bi().await?;
-    ctl::write(&mut send, Msg::Hello(pb::Hello {
-        device_name: "aether-recv".into(),
-        os: "Windows test receiver".into(),
-        decode_codecs: vec![pb::Codec::H264 as i32],
-        ..Default::default()
-    }))
-    .await?;
-    ctl::write(&mut send, Msg::SessionStart(pb::SessionStart { selected_display: display, ..Default::default() })).await?;
-    let Msg::VideoConfig(vc) = ctl::read(&mut recv).await? else { bail!("expected VideoConfig") };
-    println!("stream: {}×{} @ {} fps, {} kbit/s, FEC {}%", vc.width, vc.height, vc.fps, vc.bitrate_kbps, vc.fec_percent);
+struct RecvHandler(Arc<Mutex<RecvState>>);
 
-    let mut file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
-    let mut reasm = Reassembler::new(vc.stream_id as u16, 4);
-    let (mut enc, mut net, mut total, mut gap) = (Stage::default(), Stage::default(), Stage::default(), Stage::default());
-    let (mut all_enc, mut all_net, mut all_total, mut all_gap) = (Stage::default(), Stage::default(), Stage::default(), Stage::default());
-    let (mut frames, mut bytes, mut keyframe_reqs) = (0u64, 0u64, 0u64);
-    let mut got_key = false;
-    let (mut total_bytes, mut stalls) = (0u64, 0u64);
-    let mut prev_arrival_for_stall: Option<u64> = None;
-    // A gap longer than 2 frame intervals is a visible hitch.
-    let stall_us = 2_000_000 / vc.fps.max(1) as u64;
-    let mut last_arrival: Option<u64> = None;
-    let mut last_req = Instant::now() - Duration::from_secs(1);
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.tick().await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
-
-    loop {
-        tokio::select! {
-            d = conn.read_datagram() => {
-                let d = d?;
-                if loss.as_mut().is_some_and(|l| l.drop_next()) { continue; }
-                let Some(f) = reasm.push(&d).unwrap_or(None) else { continue };
-                let now = clock::now_us();
-                if f.frames_skipped > 0 && !f.flags.keyframe && last_req.elapsed() > Duration::from_millis(50) {
-                    ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: f.frame_id })).await?;
-                    keyframe_reqs += 1;
-                    last_req = Instant::now();
-                }
-                got_key |= f.flags.keyframe;
-                if !got_key { continue; }
-                let e = f.encode_ts_us as i64 - f.capture_ts_us as i64;
-                let n = now as i64 - f.encode_ts_us as i64;
-                let t = now as i64 - f.capture_ts_us as i64;
-                for (s, v) in [(&mut enc, e), (&mut net, n), (&mut total, t), (&mut all_enc, e), (&mut all_net, n), (&mut all_total, t)] {
-                    s.record_us(v);
-                }
-                if let Some(prev) = last_arrival {
-                    gap.record_us((now - prev) as i64);
-                    all_gap.record_us((now - prev) as i64);
-                }
-                last_arrival = Some(now);
-                frames += 1;
-                bytes += f.data.len() as u64;
-                total_bytes += f.data.len() as u64;
-                if let Some(prev) = prev_arrival_for_stall { if now - prev > stall_us { stalls += 1; } }
-                prev_arrival_for_stall = Some(now);
-                if let Some(w) = file.as_mut() { w.write_all(&f.data)?; }
+impl aether_client::Handler for RecvHandler {
+    fn frame(&mut self, f: aether_client::Frame<'_>) {
+        // Host and receiver share QPC on loopback/same machine, so host timestamps are comparable.
+        let now = clock::now_us();
+        let mut s = self.0.lock().unwrap();
+        let e = f.encode_us as i64 - f.capture_us as i64;
+        let n = now as i64 - f.encode_us as i64;
+        let t = now as i64 - f.capture_us as i64;
+        for (st, v) in [(0, e), (1, n), (2, t)] {
+            match st {
+                0 => { s.enc.record_us(v); s.all_enc.record_us(v) }
+                1 => { s.net.record_us(v); s.all_net.record_us(v) }
+                _ => { s.total.record_us(v); s.all_total.record_us(v) }
             }
-            _ = tick.tick() => {
-                let s = reasm.stats();
-                if quiet { bytes = 0; for st in [&mut enc, &mut net, &mut total, &mut gap] { st.clear(); } continue; }
-                println!("{:4} fps  {:5.1} Mbit/s | capture→encoded p50 {:5.2} | →received p50 {:5.2} | total p50 {:5.2} p95 {:5.2} ms | FEC saves {} lost {}",
-                    total.summary().n, bytes as f64 * 8.0 / 1e6, enc.summary().p50, net.summary().p50, total.summary().p50, total.summary().p95,
-                    s.recovered_frames, s.dropped_incomplete);
-                bytes = 0;
-                for st in [&mut enc, &mut net, &mut total, &mut gap] { st.clear(); }
-            }
-            _ = tokio::time::sleep_until(deadline) => break,
+        }
+        if let Some(prev) = s.last_arrival {
+            s.all_gap.record_us((now - prev) as i64);
+            if now - prev > s.stall_us { s.stalls += 1; }
+        }
+        s.last_arrival = Some(now);
+        if let Some(w) = s.file.as_mut() {
+            if let Err(e) = w.write_all(f.data) { s.write_error = Some(e.to_string()); }
         }
     }
-    let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason: "done".into(), keep_session: false })).await;
-    conn.close(0u32.into(), b"done");
-    if let Some(mut w) = file {
-        w.flush()?;
-    }
 
-    let s = reasm.stats();
-    println!("\n== {frames} frames in {seconds}s ==");
-    println!("capture→encoded   {}", all_enc.summary());
-    println!("encoded→received  {}", all_net.summary());
-    println!("capture→received  {}", all_total.summary());
-    println!("frame interval    {}", all_gap.summary());
-    println!(
-        "datagrams {}  late {}  unused parity {}  dup {}  FEC-recovered frames {}  dropped frames {}  keyframe requests {}",
-        s.datagrams, s.late, s.parity_unused, s.duplicate, s.recovered_frames, s.dropped_incomplete, keyframe_reqs
-    );
-    let sim_drop = loss.as_ref().map_or(0, |l| l.dropped);
-    if sim_drop > 0 {
-        println!("simulated loss: dropped {} of {} datagrams ({:.2}%)", sim_drop, s.datagrams + sim_drop, sim_drop as f64 * 100.0 / (s.datagrams + sim_drop) as f64);
+    fn event(&mut self, e: aether_client::Event<'_>) {
+        let mut s = self.0.lock().unwrap();
+        match e {
+            aether_client::Event::Connected { fingerprint, max_datagram } => {
+                println!("connected (host cert {fingerprint}), path MTU → {max_datagram} B datagrams");
+            }
+            aether_client::Event::Video(vc) => {
+                // A gap longer than 2 frame intervals is a visible hitch.
+                s.stall_us = 2_000_000 / vc.fps.max(1) as u64;
+                println!("stream: {}×{} @ {} fps, {} kbit/s, FEC {}%", vc.width, vc.height, vc.fps, vc.bitrate_kbps, vc.fec_percent);
+            }
+            aether_client::Event::Stats(st) => {
+                let prev = s.last_stats;
+                s.last_stats = st;
+                if !s.quiet {
+                    println!("{:4} fps  {:5.1} Mbit/s | capture→encoded p50 {:5.2} | →received p50 {:5.2} | total p50 {:5.2} p95 {:5.2} ms | rtt {:.2} ms | FEC saves {} lost {}",
+                        st.frames - prev.frames, (st.bytes - prev.bytes) as f64 * 8.0 / 1e6, s.enc.summary().p50, s.net.summary().p50,
+                        s.total.summary().p50, s.total.summary().p95, st.rtt_us as f64 / 1000.0, st.recovered_frames, st.dropped_frames);
+                }
+                s.enc.clear(); s.net.clear(); s.total.clear();
+            }
+            aether_client::Event::Closed { reason, error } => {
+                if error { s.closed = Some(reason); }
+            }
+        }
     }
-    println!("stalls (gap > 2 frames) {stalls}");
-    let t = all_total.summary();
+}
+
+fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool) -> Result<()> {
+    let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
+    let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, ..Default::default() }));
+    let cfg = aether_client::Config {
+        addr: addr.to_string(),
+        display,
+        device_name: "aether-recv".into(),
+        os: "Windows test receiver".into(),
+        loss,
+    };
+    let session = aether_client::Session::start(cfg, RecvHandler(state.clone()));
+    // Stop early if the session dies (host gone, connect failure).
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline && state.lock().unwrap().closed.is_none() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let st = session.stop();
+    let mut s = state.lock().unwrap();
+    if let Some(e) = s.closed.take() {
+        bail!("{e}");
+    }
+    if let Some(w) = s.file.as_mut() { w.flush()?; }
+    if let Some(e) = &s.write_error { bail!("writing stream: {e}"); }
+
+    println!("\n== {} frames in {seconds}s ==", st.frames);
+    println!("capture→encoded   {}", s.all_enc.summary());
+    println!("encoded→received  {}", s.all_net.summary());
+    println!("capture→received  {}", s.all_total.summary());
+    println!("frame interval    {}", s.all_gap.summary());
+    println!(
+        "datagrams {}  late {}  unused parity {}  dup {}  FEC-recovered frames {}  dropped frames {}  keyframe requests {}  rtt {:.2} ms",
+        st.datagrams, st.late, st.parity_unused, st.duplicate, st.recovered_frames, st.dropped_frames, st.keyframe_requests, st.rtt_us as f64 / 1000.0
+    );
+    if st.sim_dropped > 0 {
+        println!("simulated loss: dropped {} of {} datagrams ({:.2}%)", st.sim_dropped, st.datagrams + st.sim_dropped,
+            st.sim_dropped as f64 * 100.0 / (st.datagrams + st.sim_dropped) as f64);
+    }
+    println!("stalls (gap > 2 frames) {}", s.stalls);
+    let t = s.all_total.summary();
     println!(
         "RESULT fps={:.1} mbps={:.1} p50={:.2} p95={:.2} p99={:.2} recovered={} dropped={} kf_req={} stalls={} simloss={:.2}",
-        frames as f64 / seconds as f64, total_bytes as f64 * 8.0 / seconds as f64 / 1e6, t.p50, t.p95, t.p99,
-        s.recovered_frames, s.dropped_incomplete, keyframe_reqs, stalls,
-        sim_drop as f64 * 100.0 / (s.datagrams + sim_drop).max(1) as f64
+        st.frames as f64 / seconds as f64, st.bytes as f64 * 8.0 / seconds as f64 / 1e6, t.p50, t.p95, t.p99,
+        st.recovered_frames, st.dropped_frames, st.keyframe_requests, s.stalls,
+        st.sim_dropped as f64 * 100.0 / (st.datagrams + st.sim_dropped).max(1) as f64
     );
     if let Some(p) = out {
         println!("saved {}", p.display());

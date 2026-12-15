@@ -1,0 +1,283 @@
+//! Aether client core. One implementation of the receive path for every client: the Windows
+//! test receiver links it as a Rust library, the iPad app links it as a static library through
+//! the C API in [`ffi`]. It is the same reassembly and FEC code the protocol tests cover, so the
+//! iPad never runs an untested reimplementation.
+//!
+//! A session owns one thread with a single-threaded tokio runtime. Video datagrams are reassembled
+//! on that thread and complete access units go straight to the [`Handler`], with no queue between
+//! the socket and the decoder.
+
+pub mod ffi;
+mod sim;
+
+pub use aether_protocol::Codec;
+pub use sim::LossSim;
+
+use aether_host_core::{control as ctl, transport};
+use aether_protocol::control::{pb, Msg};
+use aether_protocol::Reassembler;
+use anyhow::{bail, Context, Result};
+use std::net::SocketAddr;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+pub const DEFAULT_PORT: u16 = aether_host_core::DEFAULT_PORT;
+
+pub struct Config {
+    /// `host`, `host:port`, `ip`, `ip:port` or `[v6]:port`. Port defaults to 9777.
+    pub addr: String,
+    pub display: u32,
+    pub device_name: String,
+    pub os: String,
+    /// Simulated loss before reassembly (testing only).
+    pub loss: Option<LossSim>,
+}
+
+/// One complete access unit (Annex-B), valid only for the duration of the callback.
+pub struct Frame<'a> {
+    pub data: &'a [u8],
+    pub frame_id: u32,
+    pub codec: Codec,
+    pub keyframe: bool,
+    /// Host clock, µs. Only differences between these two are meaningful on the client.
+    pub capture_us: u64,
+    pub encode_us: u64,
+}
+
+/// Cumulative counters. `#[repr(C)]` because the C API hands it out as is.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Stats {
+    pub rtt_us: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stream_fps: u32,
+    pub frames: u64,
+    pub bytes: u64,
+    pub datagrams: u64,
+    pub recovered_frames: u64,
+    pub dropped_frames: u64,
+    pub keyframe_requests: u64,
+    pub late: u64,
+    pub parity_unused: u64,
+    pub duplicate: u64,
+    pub sim_dropped: u64,
+}
+
+pub enum Event<'a> {
+    Connected { fingerprint: String, max_datagram: usize },
+    Video(&'a pb::VideoConfig),
+    /// Once a second.
+    Stats(Stats),
+    /// Final event. The session thread exits after it.
+    Closed { reason: String, error: bool },
+}
+
+pub trait Handler: Send + 'static {
+    fn frame(&mut self, frame: Frame<'_>);
+    fn event(&mut self, event: Event<'_>);
+}
+
+enum Cmd {
+    Keyframe,
+    Control(Msg),
+    Stop,
+}
+
+pub struct Session {
+    cmd: mpsc::UnboundedSender<Cmd>,
+    thread: Option<JoinHandle<Stats>>,
+}
+
+impl Session {
+    pub fn start(cfg: Config, handler: impl Handler) -> Session {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let thread = std::thread::Builder::new()
+            .name("aether-net".into())
+            .spawn(move || {
+                raise_priority();
+                let mut h = handler;
+                let mut stats = Stats::default();
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                let result = match rt {
+                    Ok(rt) => rt.block_on(run(cfg, &mut h, rx, &mut stats)),
+                    Err(e) => Err(e.into()),
+                };
+                let (reason, error) = match result {
+                    Ok(()) => ("disconnected".to_string(), false),
+                    Err(e) => (format!("{e:#}"), true),
+                };
+                h.event(Event::Closed { reason, error });
+                stats
+            })
+            .expect("spawn aether-net thread");
+        Session { cmd: tx, thread: Some(thread) }
+    }
+
+    pub fn request_keyframe(&self) {
+        let _ = self.cmd.send(Cmd::Keyframe);
+    }
+
+    /// Send a control-stream message (input events, clipboard, …).
+    pub fn send(&self, msg: Msg) {
+        let _ = self.cmd.send(Cmd::Control(msg));
+    }
+
+    /// Disconnect, wait for the session thread, return the final counters.
+    pub fn stop(mut self) -> Stats {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> Stats {
+        let _ = self.cmd.send(Cmd::Stop);
+        self.thread.take().and_then(|t| t.join().ok()).unwrap_or_default()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            self.shutdown();
+        }
+    }
+}
+
+/// The receive thread is the start of the display path: give it the scheduler's top QoS.
+fn raise_priority() {
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
+
+async fn resolve(addr: &str) -> Result<SocketAddr> {
+    if let Ok(a) = addr.parse::<SocketAddr>() {
+        return Ok(a);
+    }
+    if let Ok(ip) = addr.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
+        return Ok(SocketAddr::new(ip, DEFAULT_PORT));
+    }
+    let with_port = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
+    let mut all: Vec<SocketAddr> = tokio::net::lookup_host(&with_port).await.with_context(|| format!("resolve {addr}"))?.collect();
+    // The client endpoint is bound to IPv4 (Tailscale gives every node a 100.x address).
+    all.sort_by_key(|a| !a.is_ipv4());
+    all.into_iter().next().with_context(|| format!("no address for {addr}"))
+}
+
+async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedReceiver<Cmd>, stats: &mut Stats) -> Result<()> {
+    let addr = resolve(&cfg.addr).await?;
+    let client = transport::client()?;
+    let conn = tokio::time::timeout(Duration::from_secs(8), client.endpoint.connect(addr, "aether")?)
+        .await
+        .with_context(|| format!("no answer from {addr}"))?
+        .with_context(|| format!("connect to {addr}"))?;
+    let fingerprint = client.verifier.seen.lock().unwrap().map(|f| transport::fingerprint_hex(&f)).unwrap_or_default();
+    h.event(Event::Connected { fingerprint, max_datagram: conn.max_datagram_size().unwrap_or(0) });
+
+    let (mut send, mut recv) = conn.open_bi().await?;
+    ctl::write(&mut send, Msg::Hello(pb::Hello {
+        device_name: cfg.device_name.clone(),
+        os: cfg.os.clone(),
+        decode_codecs: vec![pb::Codec::Hevc as i32, pb::Codec::H264 as i32],
+        ..Default::default()
+    }))
+    .await?;
+    ctl::write(&mut send, Msg::SessionStart(pb::SessionStart { selected_display: cfg.display, ..Default::default() })).await?;
+    let vc = match tokio::time::timeout(Duration::from_secs(10), ctl::read(&mut recv)).await.context("host did not start the stream")?? {
+        Msg::VideoConfig(vc) => vc,
+        Msg::Disconnect(d) => bail!("host refused: {}", d.reason),
+        _ => bail!("unexpected first message from host"),
+    };
+    stats.width = vc.width;
+    stats.height = vc.height;
+    stats.stream_fps = vc.fps;
+    h.event(Event::Video(&vc));
+
+    // Host → client control messages (none acted on yet). Its end means the host hung up.
+    let mut control = tokio::spawn(async move {
+        loop {
+            match ctl::read(&mut recv).await {
+                Ok(Msg::Disconnect(d)) => return d.reason,
+                Ok(_) => {}
+                Err(e) => return format!("control stream closed: {e}"),
+            }
+        }
+    });
+
+    let mut reasm = Reassembler::new(vc.stream_id as u16, 4);
+    let mut got_key = false;
+    let mut last_req = Instant::now() - Duration::from_secs(1);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.tick().await;
+
+    let result: Result<()> = loop {
+        tokio::select! {
+            biased;
+            d = conn.read_datagram() => {
+                let d = match d { Ok(d) => d, Err(e) => break Err(e).context("connection lost") };
+                if cfg.loss.as_mut().is_some_and(|l| l.drop_next()) { continue; }
+                let Ok(Some(f)) = reasm.push(&d) else {
+                    // Nothing decodable yet. If the opening keyframe was lost, ask again.
+                    if !got_key && last_req.elapsed() > Duration::from_millis(250) && reasm.stats().delivered > 0 {
+                        ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: 0 })).await?;
+                        stats.keyframe_requests += 1;
+                        last_req = Instant::now();
+                    }
+                    continue;
+                };
+                // A skipped frame breaks the reference chain: everything until the next IDR is garbage.
+                if f.frames_skipped > 0 && !f.flags.keyframe && last_req.elapsed() > Duration::from_millis(50) {
+                    ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: f.frame_id })).await?;
+                    stats.keyframe_requests += 1;
+                    last_req = Instant::now();
+                }
+                got_key |= f.flags.keyframe;
+                if !got_key { continue; }
+                stats.frames += 1;
+                stats.bytes += f.data.len() as u64;
+                h.frame(Frame {
+                    data: &f.data,
+                    frame_id: f.frame_id,
+                    codec: f.flags.codec,
+                    keyframe: f.flags.keyframe,
+                    capture_us: f.capture_ts_us,
+                    encode_us: f.encode_ts_us,
+                });
+            }
+            c = cmds.recv() => match c {
+                Some(Cmd::Keyframe) => {
+                    ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: 0 })).await?;
+                    stats.keyframe_requests += 1;
+                }
+                Some(Cmd::Control(m)) => ctl::write(&mut send, m).await?,
+                Some(Cmd::Stop) | None => break Ok(()),
+            },
+            reason = &mut control => break Err(anyhow::anyhow!("host ended the session: {}", reason.unwrap_or_default())),
+            _ = tick.tick() => {
+                fill(stats, &reasm, &cfg, &conn);
+                h.event(Event::Stats(*stats));
+            }
+        }
+    };
+
+    fill(stats, &reasm, &cfg, &conn);
+    control.abort();
+    let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason: "client closed".into(), keep_session: false })).await;
+    conn.close(0u32.into(), b"bye");
+    // Let the CONNECTION_CLOSE leave the socket before the runtime goes away.
+    let _ = tokio::time::timeout(Duration::from_millis(100), client.endpoint.wait_idle()).await;
+    result
+}
+
+fn fill(stats: &mut Stats, reasm: &Reassembler, cfg: &Config, conn: &aether_host_core::quinn::Connection) {
+    let s = reasm.stats();
+    stats.rtt_us = conn.rtt().as_micros().min(u32::MAX as u128) as u32;
+    stats.datagrams = s.datagrams;
+    stats.recovered_frames = s.recovered_frames;
+    stats.dropped_frames = s.dropped_incomplete;
+    stats.late = s.late;
+    stats.parity_unused = s.parity_unused;
+    stats.duplicate = s.duplicate;
+    stats.sim_dropped = cfg.loss.as_ref().map_or(0, |l| l.dropped);
+}

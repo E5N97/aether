@@ -1,0 +1,4 @@
+module AetherCore {
+    header "aether_client.h"
+    export *
+}
