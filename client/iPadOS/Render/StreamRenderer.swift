@@ -15,7 +15,7 @@ final class StreamRenderer: @unchecked Sendable {
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache!
-    private let renderQueue = DispatchQueue(label: "pane.render", qos: .userInteractive)
+    private let renderQueue = DispatchQueue(label: "aether.render", qos: .userInteractive)
     private var inFlight = false                       // only touched on renderQueue
     private var pending: CVPixelBuffer?                // single "latest frame" slot, overwritten
 

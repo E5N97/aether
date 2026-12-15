@@ -1,7 +1,6 @@
-# Pane — Native Ultra-Low-Latency Remote Desktop for iPadOS
+# Aether — Native Ultra-Low-Latency Remote Desktop for iPadOS
 
-> Working name **Pane**: a pane of glass you look through into another computer.
-> Renaming is cheap until the first TestFlight build (see `README.md` → Renaming).
+> **Aether**: the clear upper air of the ancient sky. It's weightless and invisible, and there's nothing between you and your computer.
 
 ## 0. North star
 
@@ -37,22 +36,22 @@ App Store first (TestFlight/sideload first) · copying GPL code (Sunshine/Moonli
 - **Client**: iPad Pro 13" M4 (1 TB, 16 GB). Decodes AV1, HEVC, and H.264 in hardware, 10-bit, HDR. Tandem OLED with 1600 nits peak HDR. Wi-Fi 6E. Magic Keyboard. Pencil Pro.
 - **Hosts**: Windows 10/11 with NVIDIA (NVENC), Intel (QSV), or AMD (AMF). macOS 14+ on Apple silicon or Intel.
 
-### How Pane uses the M4
+### How Aether uses the M4
 
-| Capability | How Pane uses it |
+| Capability | How Aether uses it |
 |---|---|
 | 120 Hz ProMotion | `CAMetalDisplayLink` with `preferredFrameRateRange = 120...120` while streaming, and adaptive rate when idle (saves battery) |
 | HW AV1 decode | AV1 is preferred when the host can encode it (RTX 40+, Arc, RDNA3+). It gives the best quality per bit at the same latency |
 | 10-bit / XDR | HEVC Main10 + EDR `CAMetalLayer` (`wantsExtendedDynamicRangeContent`) for HDR desktops (later) |
 | Native resolution | 2752×2064 native panel. Stream at native size when bandwidth allows, so text stays sharp at 1:1 |
-| Stage Manager / multi-window | Each window is one session. Pane follows window resizes and the host resizes its virtual display to match |
+| Stage Manager / multi-window | Each window is one session. Aether follows window resizes and the host resizes its virtual display to match |
 | External display | Stream to an external monitor while the iPad is the trackpad, keyboard, and Pencil surface (later) |
 | Pencil Pro | Hover preview, pressure/tilt/azimuth, barrel roll, squeeze → tool palette |
 | Wi-Fi 6E | Detect the 6 GHz link and raise the bitrate ceiling |
 
 ## 4. Competitive bar
 
-Pane must match or beat Sunshine Foundation + Moonlight / VoidLink, and Jump Desktop (Fluid).
+Aether must match or beat Sunshine Foundation + Moonlight / VoidLink, and Jump Desktop (Fluid).
 
 Where we win:
 - **Native Liquid Glass UI.** Competitors use ported or custom chrome.
@@ -66,7 +65,10 @@ Where we win:
 The spec asks for "sub-10 ms stream latency". We define it precisely so we can measure it:
 
 - **Stream latency** = host capture timestamp → frame *submitted for present* on iPad.
-  **Target: p50 < 10 ms, p95 < 14 ms at 1080p120 on a direct LAN/Tailscale path.**
+  **Target: p50 < 5 ms, p95 < 8 ms at 1080p120 on a direct LAN/Tailscale path.**
+  Bar to beat: the user sees **6–9 ms** today with Sunshine Foundation + VoidLink (Moonlight-style
+  stats: host processing + network + decode). The HUD must report the same stages so the numbers can
+  be compared directly. Frame-time consistency (p95 − p50, and dropped frames per minute) counts as much as the mean: "smoother", not just "faster".
 - **Glass-to-glass** = photon on host monitor → photon on iPad. This includes scanout (≤ 8.3 ms at 120 Hz) and host display pipeline.
   **Target: p50 < 20 ms**, measured with a photodiode or 240 fps+ camera.
 
@@ -107,7 +109,7 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
 - **Session.** Full-bleed Metal view. The Orb sits in one corner.
   - **Control Bar** (morphs from the Orb): Display picker · Input mode (Trackpad / Touch / Pencil) · Keyboard · Clipboard · Quality · HUD toggle · Disconnect.
   - **Latency HUD**: a tiny glass capsule showing `8.7 ms · 120 fps · AV1 · direct`. Tap to expand into per-stage p50/p95 sparklines.
-- **Pairing.** A sheet: "Install Pane Host on your PC" → the host appears automatically over Tailscale → confirm the matching 4-emoji fingerprint on both screens. No codes to type.
+- **Pairing.** A sheet: "Install Aether Host on your PC" → the host appears automatically over Tailscale → confirm the matching 4-emoji fingerprint on both screens. No codes to type.
 - **Settings.** A standard grouped `Form`. It's boring on purpose.
 
 ### Input feel
@@ -136,7 +138,7 @@ ScreenCaptureKit → VideoToolbox (`kVTCompressionPropertyKey_RealTime`, low-lat
 Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capture overhead than Windows.
 
 ### 7.4 iPadOS client (Swift) — `client/iPadOS`
-- **Transport**: Network.framework `NWProtocolQUIC` (`isDatagram = true`, `maxDatagramFrameSize`) carrying ALPN `pane/1`.
+- **Transport**: Network.framework `NWProtocolQUIC` (`isDatagram = true`, `maxDatagramFrameSize`) carrying ALPN `aether/1`.
 - **Decode**: `VTDecompressionSession` with hardware required, `kVTDecodeFrame_EnableAsynchronousDecompression` off (we want lowest latency, not throughput), and real-time hint.
 - **Render**: `CAMetalLayer` driven by `CAMetalDisplayLink` (iOS 17+). The decoded `CVPixelBuffer` goes to `CVMetalTextureCache` → one YUV→RGB render pass → present immediately. *Not* `AVSampleBufferDisplayLayer` for the primary path, because it has its own timing queue that we can't fully control. Keep it only as a fallback.
 - **ProMotion**: `CADisableMinimumFrameDurationOnPhone` in Info.plist (harmless on iPad) and a 120 Hz frame-rate range on the display link.
@@ -146,7 +148,7 @@ Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capt
 ## 8. Wire protocol
 
 ### 8.1 Transport
-- QUIC (Quinn host / Network.framework client), TLS 1.3, ALPN `pane/1`.
+- QUIC (Quinn host / Network.framework client), TLS 1.3, ALPN `aether/1`.
 - Self-signed certs. Each side pins the other's SPKI hash after pairing. The tailnet identity (`WhoIs` on the host) is checked on every connect.
 - Streams: one bidirectional **control** stream (protobuf, length-prefixed), one **input** stream, and audio (later). Video uses QUIC **DATAGRAM** frames.
 
@@ -174,7 +176,7 @@ Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capt
 
 **Rules**: every datagram is self-contained. The receiver tolerates reordering and loss. When a newer frame completes, every older incomplete frame is dropped. VideoToolbox decodes whole access units, so "never wait for a complete frame" means **never wait for an *older* frame, and decode the moment a frame becomes recoverable** (data shards, or data plus parity, are enough). It does not mean partial-frame decoding.
 
-### 8.3 Control messages (protobuf) — `protocol/proto/pane.proto`
+### 8.3 Control messages (protobuf) — `protocol/proto/aether.proto`
 `Hello`, `PairRequest`, `PairResponse`, `SessionStart`, `VideoConfig`, `KeyframeRequest`,
 `InputEvent`, `ClipboardUpdate`, `AudioConfig`, `StatsReport`, `Disconnect`.
 Each message is wrapped in an `Envelope` that carries `protocol_version`.
@@ -218,15 +220,15 @@ checked against the same golden test vector as the Rust one (`protocol/testdata/
 ## 11. Repository layout
 
 ```
-pane/
+aether/
 ├── PROJECT.md · README.md
 ├── docs/            architecture.md · protocol.md · latency-budget.md
-├── protocol/        Rust crate `pane-protocol` + proto/pane.proto + testdata/
+├── protocol/        Rust crate `aether-protocol` + proto/aether.proto + testdata/
 ├── host/
 │   ├── core/        session, QUIC server, pacing (Rust)
 │   ├── windows/     DXGI + NVENC/QSV/AMF + SendInput
 │   ├── macos/       ScreenCaptureKit + VideoToolbox + CGEvent
-│   └── cli/         pane-host binary + test receiver
+│   └── cli/         aether-host binary + test receiver
 └── client/iPadOS/   project.yml (XcodeGen) + App/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/
 ```
 (`vendor/glass` from the original draft was removed. Nothing there was licensed for inclusion.)

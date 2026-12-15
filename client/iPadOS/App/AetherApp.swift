@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct PaneApp: App {
+struct AetherApp: App {
     @State private var library = HostLibrary.preview
 
     var body: some Scene {

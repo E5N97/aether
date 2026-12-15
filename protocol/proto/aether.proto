@@ -1,7 +1,7 @@
-// Pane control protocol v1. Carried length-prefixed (u32 BE) on reliable QUIC streams.
+// Aether control protocol v1. Carried length-prefixed (u32 BE) on reliable QUIC streams.
 // Video does NOT use protobuf — see the 32-byte datagram header in PROJECT.md §8.2.
 syntax = "proto3";
-package pane.v1;
+package aether.v1;
 
 message Envelope {
   uint32 protocol_version = 1; // = 1

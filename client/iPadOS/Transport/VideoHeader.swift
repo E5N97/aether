@@ -1,6 +1,6 @@
 import Foundation
 
-/// Swift mirror of `pane-protocol::header` (PROJECT.md §8.2). Must pass the shared golden vector.
+/// Swift mirror of `aether-protocol::header` (PROJECT.md §8.2). Must pass the shared golden vector.
 struct VideoHeader: Equatable, Sendable {
     static let length = 32
     static let version: UInt8 = 1

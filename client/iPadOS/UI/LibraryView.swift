@@ -12,7 +12,7 @@ struct LibraryView: View {
                 Label(host.name, systemImage: host.symbol)
                     .badge(Text(host.path.label).font(.caption2))
             }
-            .navigationTitle("Pane")
+            .navigationTitle("Aether")
             .toolbar {
                 ToolbarItem { Button("Pair", systemImage: "plus") {} }
             }

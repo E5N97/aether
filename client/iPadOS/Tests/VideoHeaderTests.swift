@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Pane
+@testable import Aether
 
 @Suite struct VideoHeaderTests {
     @Test func goldenVectorMatchesRust() throws {

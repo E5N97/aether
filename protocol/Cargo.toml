@@ -1,6 +1,6 @@
 [package]
-name = "pane-protocol"
-description = "Pane wire protocol: video datagram framing, reassembly, control messages"
+name = "aether-protocol"
+description = "Aether wire protocol: video datagram framing, reassembly, control messages"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

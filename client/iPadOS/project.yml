@@ -1,7 +1,7 @@
-# XcodeGen spec — on the Mac:  brew install xcodegen && cd client/iPadOS && xcodegen && open Pane.xcodeproj
-name: Pane
+# XcodeGen spec — on the Mac:  brew install xcodegen && cd client/iPadOS && xcodegen && open Aether.xcodeproj
+name: Aether
 options:
-  bundleIdPrefix: dev.pane
+  bundleIdPrefix: dev.aether
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
@@ -13,14 +13,14 @@ settings:
     SUPPORTS_MACCATALYST: NO
     DEVELOPMENT_TEAM: ""                 # set on the Mac
 targets:
-  Pane:
+  Aether:
     type: application
     platform: iOS
     sources: [App, UI, Transport, Decode, Render, Input, Telemetry]
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: Pane
+        CFBundleDisplayName: Aether
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
         UIRequiresFullScreen: false          # Stage Manager / multi-window
@@ -28,10 +28,10 @@ targets:
         UISupportedInterfaceOrientations~ipad:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
            UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        NSLocalNetworkUsageDescription: Pane connects directly to your computers over your network and Tailscale.
+        NSLocalNetworkUsageDescription: Aether connects directly to your computers over your network and Tailscale.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
-  PaneTests:
+  AetherTests:
     type: bundle.unit-test
     platform: iOS
     sources:
@@ -39,4 +39,4 @@ targets:
       - path: ../../protocol/testdata
         buildPhase: resources
     dependencies:
-      - target: Pane
+      - target: Aether
