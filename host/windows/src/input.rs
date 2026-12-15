@@ -1,0 +1,228 @@
+//! Input injection with `SendInput`.
+//!
+//! Keys arrive as USB HID usages (page 0x07) and are sent as hardware scancodes, so Windows
+//! applies its own keyboard layout exactly as for a physical keyboard. The pointer is absolute in
+//! the streamed display (the iPad draws the cursor locally and sends where it is), buttons and
+//! high-resolution wheel deltas are passed through. Everything held is released on drop.
+
+use std::collections::HashSet;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+
+/// Rectangle of the streamed display in virtual-desktop pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Default)]
+pub struct Injector {
+    rect: Option<Rect>,
+    keys: HashSet<u32>,
+    buttons: HashSet<u32>,
+}
+
+/// HID usage → (set-1 scancode, extended). `None` for usages handled as virtual keys or unknown.
+fn scancode(usage: u32) -> Option<(u16, bool)> {
+    const LETTERS: [u16; 26] = [
+        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F,
+        0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+    ];
+    const F1_12: [u16; 12] = [0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58];
+    const F13_24: [u16; 12] = [0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x76];
+    Some(match usage {
+        0x04..=0x1D => (LETTERS[(usage - 0x04) as usize], false),
+        0x1E..=0x26 => ((usage - 0x1E + 0x02) as u16, false), // 1..9
+        0x27 => (0x0B, false),                                  // 0
+        0x28 => (0x1C, false),
+        0x29 => (0x01, false),
+        0x2A => (0x0E, false),
+        0x2B => (0x0F, false),
+        0x2C => (0x39, false),
+        0x2D => (0x0C, false),
+        0x2E => (0x0D, false),
+        0x2F => (0x1A, false),
+        0x30 => (0x1B, false),
+        0x31 | 0x32 => (0x2B, false),
+        0x33 => (0x27, false),
+        0x34 => (0x28, false),
+        0x35 => (0x29, false),
+        0x36 => (0x33, false),
+        0x37 => (0x34, false),
+        0x38 => (0x35, false),
+        0x39 => (0x3A, false),
+        0x3A..=0x45 => (F1_12[(usage - 0x3A) as usize], false),
+        0x46 => (0x37, true), // Print Screen
+        0x47 => (0x46, false),
+        0x49 => (0x52, true),
+        0x4A => (0x47, true),
+        0x4B => (0x49, true),
+        0x4C => (0x53, true),
+        0x4D => (0x4F, true),
+        0x4E => (0x51, true),
+        0x4F => (0x4D, true),
+        0x50 => (0x4B, true),
+        0x51 => (0x50, true),
+        0x52 => (0x48, true),
+        0x53 => (0x45, false),
+        0x54 => (0x35, true),
+        0x55 => (0x37, false),
+        0x56 => (0x4A, false),
+        0x57 => (0x4E, false),
+        0x58 => (0x1C, true),
+        0x59 => (0x4F, false),
+        0x5A => (0x50, false),
+        0x5B => (0x51, false),
+        0x5C => (0x4B, false),
+        0x5D => (0x4C, false),
+        0x5E => (0x4D, false),
+        0x5F => (0x47, false),
+        0x60 => (0x48, false),
+        0x61 => (0x49, false),
+        0x62 => (0x52, false),
+        0x63 => (0x53, false),
+        0x64 => (0x56, false),
+        0x65 => (0x5D, true), // Menu
+        0x68..=0x73 => (F13_24[(usage - 0x68) as usize], false),
+        0xE0 => (0x1D, false),
+        0xE1 => (0x2A, false),
+        0xE2 => (0x38, false),
+        0xE3 => (0x5B, true),
+        0xE4 => (0x1D, true),
+        0xE5 => (0x36, false),
+        0xE6 => (0x38, true),
+        0xE7 => (0x5C, true),
+        _ => return None,
+    })
+}
+
+/// Usages Windows wants as virtual keys (no plain scancode).
+fn virtual_key(usage: u32) -> Option<VIRTUAL_KEY> {
+    Some(match usage {
+        0x48 => VK_PAUSE,
+        0x7F => VK_VOLUME_MUTE,
+        0x80 => VK_VOLUME_UP,
+        0x81 => VK_VOLUME_DOWN,
+        _ => return None,
+    })
+}
+
+fn send(inputs: &[INPUT]) {
+    unsafe {
+        SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    }
+}
+
+impl Injector {
+    pub fn new(rect: Rect) -> Self {
+        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new() }
+    }
+
+    pub fn set_rect(&mut self, rect: Rect) {
+        self.rect = Some(rect);
+    }
+
+    pub fn key(&mut self, usage: u32, down: bool) {
+        let up = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+        let ki = if let Some((sc, ext)) = scancode(usage) {
+            let mut flags = KEYEVENTF_SCANCODE | up;
+            if ext {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: sc, dwFlags: flags, time: 0, dwExtraInfo: 0 }
+        } else if let Some(vk) = virtual_key(usage) {
+            KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: up, time: 0, dwExtraInfo: 0 }
+        } else {
+            return;
+        };
+        if down {
+            self.keys.insert(usage);
+        } else {
+            self.keys.remove(&usage);
+        }
+        send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
+    }
+
+    /// `x`, `y` in 0..1 of the streamed display.
+    pub fn move_abs(&mut self, x: f32, y: f32) {
+        let Some(r) = self.rect else { return };
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+            )
+        };
+        let px = r.x as f32 + x.clamp(0.0, 1.0) * (r.width - 1) as f32;
+        let py = r.y as f32 + y.clamp(0.0, 1.0) * (r.height - 1) as f32;
+        let nx = ((px - vx as f32) * 65535.0 / (vw - 1) as f32).round() as i32;
+        let ny = ((py - vy as f32) * 65535.0 / (vh - 1) as f32).round() as i32;
+        send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny, 0)]);
+    }
+
+    pub fn move_rel(&mut self, dx: f32, dy: f32) {
+        send(&[mouse(MOUSEEVENTF_MOVE, dx.round() as i32, dy.round() as i32, 0)]);
+    }
+
+    /// 0 left, 1 right, 2 middle, 3 back, 4 forward.
+    pub fn button(&mut self, button: u32, down: bool) {
+        let (flags, data) = match (button, down) {
+            (0, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+            (0, false) => (MOUSEEVENTF_LEFTUP, 0),
+            (1, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+            (1, false) => (MOUSEEVENTF_RIGHTUP, 0),
+            (2, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            (2, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+            (3, d) => (if d { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, 1), // XBUTTON1
+            (4, d) => (if d { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, 2), // XBUTTON2
+            _ => return,
+        };
+        if down {
+            self.buttons.insert(button);
+        } else {
+            self.buttons.remove(&button);
+        }
+        send(&[mouse(flags, 0, 0, data)]);
+    }
+
+    /// Wheel units: 120 = one notch. Trackpads send fractions of a notch for smooth scrolling.
+    pub fn scroll(&mut self, dx: i32, dy: i32) {
+        let mut v = Vec::with_capacity(2);
+        if dy != 0 {
+            v.push(mouse(MOUSEEVENTF_WHEEL, 0, 0, dy));
+        }
+        if dx != 0 {
+            v.push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx));
+        }
+        if !v.is_empty() {
+            send(&v);
+        }
+    }
+
+    /// Release everything still held (session ended mid-press).
+    pub fn release_all(&mut self) {
+        for k in self.keys.clone() {
+            self.key(k, false);
+        }
+        for b in self.buttons.clone() {
+            self.button(b, false);
+        }
+    }
+}
+
+impl Drop for Injector {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}

@@ -8,7 +8,8 @@
 use aether_host_core::control as ctl;
 use aether_host_core::stats::Stage;
 use aether_host_core::{sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
-use aether_host_windows::{clock, display, tray, Pipeline, PipelineConfig};
+use aether_host_core::addrs;
+use aether_host_windows::{clock, display, input, tray, vdd, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
 use aether_client::LossSim;
 use aether_protocol::Codec;
@@ -93,7 +94,8 @@ enum Cmd {
     Serve {
         #[command(flatten)]
         enc: EncodeArgs,
-        #[arg(long, default_value_t = SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)))]
+        /// Dual-stack by default: IPv6 and IPv4 (Tailscale and LAN) on one port.
+        #[arg(long, default_value_t = SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), DEFAULT_PORT))]
         bind: SocketAddr,
         /// Forward error correction overhead, percent.
         /// FEC overhead, percent. 30% + floor of 4 measured best for bursty Wi-Fi loss
@@ -124,6 +126,15 @@ enum Cmd {
         /// Only print the final summary (plus one machine-readable RESULT line).
         #[arg(short, long)]
         quiet: bool,
+        /// Ask for a virtual display of this size, e.g. 2752x2064@120 (what the iPad sends).
+        #[arg(long)]
+        virtual_display: Option<String>,
+        /// With --virtual-display: turn the physical monitors off while streaming.
+        #[arg(long)]
+        only: bool,
+        /// Move the host pointer to the centre of the stream (input path check).
+        #[arg(long, hide = true)]
+        test_input: bool,
     },
 }
 
@@ -137,13 +148,21 @@ fn to_core(f: aether_host_windows::EncodedFrame, codec: Codec) -> EncodedFrame {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    display::set_dpi_aware();
     let double_clicked = std::env::args().len() == 1;
     let cmd = Cli::parse().cmd.unwrap_or(Cmd::Serve {
         enc: EncodeArgs { display: 0, bitrate: 60, no_pin: false, codec: CodecArg::Hevc },
-        bind: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
+        bind: SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), DEFAULT_PORT),
         fec: 30,
         fec_min: 4,
     });
+    if double_clicked && !tray::is_elevated() {
+        // The iPad-sized virtual display needs administrator rights (as Sunshine's service has).
+        // If the user declines the UAC prompt, carry on without it.
+        if tray::relaunch_elevated() {
+            return Ok(());
+        }
+    }
     if double_clicked {
         // Double-click: live in the tray, not a console window.
         if let Some(log) = tray::detach_console() {
@@ -172,13 +191,29 @@ async fn run(cmd: Cmd) -> Result<()> {
         Cmd::Bench { enc, seconds } => bench(enc, seconds).await,
         Cmd::Probe { addr } => {
             match tokio::task::spawn_blocking(move || aether_client::probe(&addr, Duration::from_secs(2))).await? {
-                Ok(rtt) => println!("online, rtt {:.2} ms", rtt.as_secs_f64() * 1000.0),
+                Ok(p) => {
+                    println!("online, rtt {:.2} ms", p.rtt.as_secs_f64() * 1000.0);
+                    if let Some(i) = p.info {
+                        println!("{} ({}), virtual display {}", i.name, i.os, if i.virtual_display { "available" } else { "unavailable" });
+                        for a in i.addresses {
+                            println!("  {:<9} {:<40} {}", a.kind, a.ip, a.interface);
+                        }
+                    }
+                }
                 Err(e) => println!("offline ({e:#})"),
             }
             Ok(())
         }
         Cmd::Serve { enc, bind, fec, fec_min } => serve(enc, bind, fec, fec_min).await,
-        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet } => recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet),
+        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input } => {
+            let mut mode = aether_client::Mode::default();
+            if let Some(v) = virtual_display {
+                let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
+                let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
+                mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only };
+            }
+            recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input)
+        }
     }
 }
 
@@ -231,19 +266,32 @@ struct Host {
 }
 
 async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize) -> Result<()> {
+    vdd::recover(); // monitors left off by a session that crashed
     let server = transport::server(bind)?;
-    let address = tailscale_ip().map(|ip| ip.to_string());
+    let all = addrs::list();
+    let mut shown: Vec<String> = all.iter().map(|a| a.ip.to_string()).collect();
+    if shown.is_empty() {
+        shown.extend(tailscale_ip().map(|ip| ip.to_string()));
+    }
+    let address = shown.first().cloned();
     println!("Aether host is running on port {}. Leave this window open.", bind.port());
     match &address {
         Some(ip) => println!("On the iPad, add this host with the address  {ip}"),
-        None => println!("Tailscale is not connected on this PC; the iPad will not be able to reach it."),
+        None => println!("No Tailscale or LAN address found; the iPad will not be able to reach this PC."),
+    }
+    for a in &all {
+        println!("  {:<9} {:<40} {}", a.kind.as_str(), a.ip, a.interface);
+    }
+    match vdd::check() {
+        Ok(()) => println!("Virtual display (iPad resolution): available"),
+        Err(e) => println!("Virtual display (iPad resolution): not available: {e:#}"),
     }
     println!("Waiting for the iPad to connect...  (host key {})", &transport::fingerprint_hex(&server.cert_fingerprint)[..16]);
     let host = Arc::new(Host {
         enc,
         fec,
         fec_min,
-        tray: tray::Tray::spawn(address.unwrap_or_else(|| "Tailscale not connected".into())),
+        tray: tray::Tray::spawn(shown),
         current: Default::default(),
         pipeline: Default::default(),
     });
@@ -266,16 +314,26 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         Ok(Err(ConnectionError::ApplicationClosed(c))) if c.error_code == VarInt::from_u32(aether_protocol::PROBE_CLOSE_CODE) => return,
         _ => return conn.close(0u32.into(), b"no session"),
     };
-    let first = async {
-        let Msg::Hello(hello) = ctl::read(&mut recv).await? else { bail!("expected Hello") };
-        let Msg::SessionStart(start) = ctl::read(&mut recv).await? else { bail!("expected SessionStart") };
-        Ok((hello, start))
-    };
-    let (hello, start) = match tokio::time::timeout(Duration::from_secs(5), first).await {
-        Ok(Ok(v)) => v,
+    let mut send = send;
+    let hello = match tokio::time::timeout(Duration::from_secs(5), ctl::read(&mut recv)).await {
+        Ok(Ok(Msg::Hello(h))) => h,
         _ => return conn.close(0u32.into(), b"bad hello"),
     };
-    println!("{} ({}) connected from {}, display {}", hello.device_name, hello.os, conn.remote_address(), start.selected_display);
+    if hello.probe {
+        // Online check from the iPad library: say who and where we are, no session.
+        let _ = ctl::write(&mut send, Msg::HostInfo(host_info())).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+        return;
+    }
+    let start = match tokio::time::timeout(Duration::from_secs(5), ctl::read(&mut recv)).await {
+        Ok(Ok(Msg::SessionStart(s))) => s,
+        _ => return conn.close(0u32.into(), b"bad hello"),
+    };
+    println!(
+        "{} ({}) connected from {}, display {}, wants {}x{}@{} virtual={} only={}",
+        hello.device_name, hello.os, conn.remote_address(), start.selected_display, start.width, start.height, start.refresh_hz,
+        start.virtual_display, start.only_display
+    );
 
     // Take over from any session still running (e.g. the same iPad reconnecting after a blip).
     let cancel = Arc::new(tokio::sync::Notify::new());
@@ -310,8 +368,27 @@ async fn session(
     name: &str,
     cancel: Arc<tokio::sync::Notify>,
 ) -> Result<()> {
-    let (enc, fec, fec_min) = (host.enc, host.fec, host.fec_min);    let mut cfg = pipeline_cfg(enc);
+    let (enc, fec, fec_min) = (host.enc, host.fec, host.fec_min);
+    let mut cfg = pipeline_cfg(enc);
     cfg.display = start.selected_display as usize;
+
+    // A display of the iPad's own size and refresh rate, so Windows lays out for it 1:1.
+    let mut virtual_display = None;
+    if start.virtual_display && start.width > 0 && start.height > 0 {
+        let (w, h, hz, only) = (start.width, start.height, start.refresh_hz.clamp(30, 240), start.only_display);
+        match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
+            Ok((vd, info)) => {
+                println!("  virtual display {} {}x{} @ {} Hz{}", info.device_name, info.width, info.height, info.refresh_hz, if only { ", other monitors off" } else { "" });
+                cfg.display = info.index;
+                virtual_display = Some(vd);
+            }
+            Err(e) => println!("  virtual display unavailable, streaming display {}: {e:#}", cfg.display),
+        }
+    }
+    let rect = display::list()?
+        .into_iter()
+        .find(|d| d.index == cfg.display)
+        .map(|d| input::Rect { x: d.x, y: d.y, width: d.width as i32, height: d.height as i32 });
     let (tx, mut rx) = tokio::sync::mpsc::channel::<EncodedFrame>(8);
     let overflowed = Arc::new(AtomicBool::new(false));
     let of = overflowed.clone();
@@ -345,13 +422,20 @@ async fn session(
 
     let force = pipeline.force_idr.clone();
     let control = tokio::spawn(async move {
+        let mut inj = rect.map(input::Injector::new);
         loop {
             match ctl::read(&mut recv).await {
                 Ok(Msg::KeyframeRequest(_)) => force.store(true, Ordering::Release),
+                Ok(Msg::Input(ev)) => {
+                    if let (Some(inj), Some(e)) = (inj.as_mut(), ev.event) {
+                        inject(inj, e);
+                    }
+                }
                 Ok(Msg::Disconnect(_)) | Err(_) => break,
                 Ok(_) => {}
             }
         }
+        drop(inj.take()); // releases held keys/buttons
     });
 
     let mut sender = VideoSender::new(conn.clone(), 1, fec, fec_min)?;
@@ -382,8 +466,42 @@ async fn session(
     }
     control.abort();
     drop(pipeline);
+    if let Some(vd) = virtual_display {
+        // Restoring the user's monitors blocks for a moment.
+        let _ = tokio::task::spawn_blocking(move || drop(vd)).await;
+    }
     println!("client disconnected");
     Ok(())
+}
+
+fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
+    use pb::input_event::Event as E;
+    match e {
+        E::Key(k) => inj.key(k.hid_usage, k.down),
+        E::PointerMove(m) if m.relative => inj.move_rel(m.x, m.y),
+        E::PointerMove(m) => inj.move_abs(m.x, m.y),
+        E::PointerButton(b) => inj.button(b.button, b.down),
+        // Points → wheel units (120 per notch ≈ 40 pt of scrolling).
+        E::Scroll(s) => inj.scroll((s.dx * 3.0).round() as i32, (s.dy * 3.0).round() as i32),
+        _ => {}
+    }
+}
+
+fn host_info() -> pb::HostInfo {
+    pb::HostInfo {
+        name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into()),
+        os: "Windows".into(),
+        addresses: addrs::list()
+            .into_iter()
+            .map(|a| pb::HostAddress { ip: a.ip.to_string(), kind: a.kind.as_str().into(), interface: a.interface })
+            .collect(),
+        displays: display::list()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| pb::Display { id: d.index as u32, name: d.device_name, width: d.width, height: d.height, refresh_hz: d.refresh_hz, primary: d.x == 0 && d.y == 0, is_virtual: false })
+            .collect(),
+        virtual_display: vdd::available(),
+    }
 }
 
 /// Test receiver state, filled on the client core's network thread.
@@ -461,7 +579,7 @@ impl aether_client::Handler for RecvHandler {
     }
 }
 
-fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool) -> Result<()> {
+fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool) -> Result<()> {
     let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
     let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, ..Default::default() }));
     let cfg = aether_client::Config {
@@ -470,8 +588,14 @@ fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss
         device_name: "aether-recv".into(),
         os: "Windows test receiver".into(),
         loss,
+        mode,
     };
     let session = aether_client::Session::start(cfg, RecvHandler(state.clone()));
+    if test_input {
+        std::thread::sleep(Duration::from_secs(2));
+        use aether_protocol::control::pb::input_event::Event as E;
+        session.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(E::PointerMove(pb::PointerMove { relative: false, x: 0.5, y: 0.5 })) }));
+    }
     // Stop early if the session dies (host gone, connect failure).
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline && state.lock().unwrap().closed.is_none() {

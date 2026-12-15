@@ -1,6 +1,7 @@
 //! Platform-independent host core: QUIC transport tuned for real-time video, the length-prefixed
 //! protobuf control channel, the datagram video sender, and p50/p95 stats.
 
+pub mod addrs;
 pub mod control;
 pub mod sender;
 pub mod stats;

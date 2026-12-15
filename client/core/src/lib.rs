@@ -32,6 +32,26 @@ pub struct Config {
     pub os: String,
     /// Simulated loss before reassembly (testing only).
     pub loss: Option<LossSim>,
+    /// Resolution the client wants; zero = the host display as it is.
+    pub mode: Mode,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    /// Host creates a virtual display at width×height@refresh_hz.
+    pub virtual_display: bool,
+    /// Host turns its physical monitors off while streaming.
+    pub only_display: bool,
+}
+
+/// What a probe learned.
+pub struct Probe {
+    pub rtt: Duration,
+    /// Name, OS, every address the host can be reached on. `None` from hosts older than HostInfo.
+    pub info: Option<pb::HostInfo>,
 }
 
 /// One complete access unit (Annex-B), valid only for the duration of the callback.
@@ -143,10 +163,10 @@ impl Drop for Session {
     }
 }
 
-/// Is a host up? Completes a QUIC handshake (which proves the host process is listening and
-/// speaks `aether/1`), then closes with [`aether_protocol::PROBE_CLOSE_CODE`] so the host
-/// drops it silently. Returns the measured RTT. Blocking; does not disturb a live session.
-pub fn probe(addr: &str, timeout: Duration) -> Result<Duration> {
+/// Is a host up? Completes a QUIC handshake, asks for [`pb::HostInfo`] (a `Hello` with
+/// `probe` set), then closes with [`aether_protocol::PROBE_CLOSE_CODE`]. Blocking; does not
+/// disturb a live session.
+pub fn probe(addr: &str, timeout: Duration) -> Result<Probe> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async {
         let addr = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
@@ -155,9 +175,21 @@ pub fn probe(addr: &str, timeout: Duration) -> Result<Duration> {
             .await
             .context("no answer")??;
         let rtt = conn.rtt();
+        let info = tokio::time::timeout(timeout.min(Duration::from_millis(800)), async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            ctl::write(&mut send, Msg::Hello(pb::Hello { probe: true, ..Default::default() })).await?;
+            match ctl::read(&mut recv).await? {
+                Msg::HostInfo(i) => Ok::<_, anyhow::Error>(Some(i)),
+                _ => Ok(None),
+            }
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .flatten();
         conn.close(aether_protocol::PROBE_CLOSE_CODE.into(), b"probe");
         let _ = tokio::time::timeout(Duration::from_millis(50), client.endpoint.wait_idle()).await;
-        Ok(rtt)
+        Ok(Probe { rtt, info })
     })
 }
 
@@ -177,9 +209,8 @@ async fn resolve(addr: &str) -> Result<SocketAddr> {
         return Ok(SocketAddr::new(ip, DEFAULT_PORT));
     }
     let with_port = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
-    let mut all: Vec<SocketAddr> = tokio::net::lookup_host(&with_port).await.with_context(|| format!("resolve {addr}"))?.collect();
-    // The client endpoint is bound to IPv4 (Tailscale gives every node a 100.x address).
-    all.sort_by_key(|a| !a.is_ipv4());
+    // The client endpoint is dual-stack, so the resolver's own preference order stands.
+    let all: Vec<SocketAddr> = tokio::net::lookup_host(&with_port).await.with_context(|| format!("resolve {addr}"))?.collect();
     all.into_iter().next().with_context(|| format!("no address for {addr}"))
 }
 
@@ -201,7 +232,15 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
         ..Default::default()
     }))
     .await?;
-    ctl::write(&mut send, Msg::SessionStart(pb::SessionStart { selected_display: cfg.display, ..Default::default() })).await?;
+    ctl::write(&mut send, Msg::SessionStart(pb::SessionStart {
+        selected_display: cfg.display,
+        width: cfg.mode.width,
+        height: cfg.mode.height,
+        refresh_hz: cfg.mode.refresh_hz,
+        virtual_display: cfg.mode.virtual_display,
+        only_display: cfg.mode.only_display,
+        ..Default::default()
+    })).await?;
     let vc = match tokio::time::timeout(Duration::from_secs(10), ctl::read(&mut recv)).await.context("host did not start the stream")?? {
         Msg::VideoConfig(vc) => vc,
         Msg::Disconnect(d) => bail!("host refused: {}", d.reason),

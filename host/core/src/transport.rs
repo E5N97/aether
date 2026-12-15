@@ -37,6 +37,10 @@ pub fn transport_config() -> Arc<TransportConfig> {
 fn udp_socket(bind: SocketAddr) -> Result<UdpSocket> {
     let domain = if bind.is_ipv6() { socket2::Domain::IPV6 } else { socket2::Domain::IPV4 };
     let s = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    if bind.is_ipv6() {
+        // Dual-stack: one socket serves IPv6 and (as v4-mapped) IPv4 peers.
+        let _ = s.set_only_v6(false);
+    }
     let _ = s.set_send_buffer_size(SOCKET_BUFFER);
     let _ = s.set_recv_buffer_size(SOCKET_BUFFER);
     s.bind(&bind.into())?;
@@ -138,7 +142,9 @@ pub fn client() -> Result<Client> {
     tls.alpn_protocols = vec![aether_protocol::ALPN.to_vec()];
     let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     cfg.transport_config(transport_config());
-    let mut ep = endpoint("0.0.0.0:0".parse().unwrap(), None)?;
+    // Dual-stack, so the same client reaches Tailscale/LAN hosts over IPv4 or IPv6. Fall back
+    // to IPv4-only where IPv6 is disabled.
+    let mut ep = endpoint("[::]:0".parse().unwrap(), None).or_else(|_| endpoint("0.0.0.0:0".parse().unwrap(), None))?;
     ep.set_default_client_config(cfg);
     Ok(Client { endpoint: ep, verifier })
 }
