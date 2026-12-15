@@ -1,0 +1,107 @@
+//! Adapter/output enumeration and D3D11 device creation on the adapter that owns an output.
+
+use windows::core::{Interface, Result};
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1};
+use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+use windows::core::PCWSTR;
+
+#[derive(Clone, Debug)]
+pub struct DisplayInfo {
+    pub index: usize,
+    pub adapter_index: u32,
+    pub output_index: u32,
+    pub adapter_name: String,
+    pub device_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+fn wstr(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// Every desktop-attached output across all adapters, in a stable flat order.
+pub fn list() -> Result<Vec<DisplayInfo>> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
+    let mut out = Vec::new();
+    let mut a = 0;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(a) } {
+        let adesc = unsafe { adapter.GetDesc1()? };
+        let mut o = 0;
+        while let Ok(output) = unsafe { adapter.EnumOutputs(o) } {
+            let d = unsafe { output.GetDesc()? };
+            if d.AttachedToDesktop.as_bool() {
+                let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+                let hz = unsafe {
+                    if EnumDisplaySettingsW(PCWSTR(d.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool() {
+                        mode.dmDisplayFrequency
+                    } else {
+                        60
+                    }
+                };
+                let r = d.DesktopCoordinates;
+                out.push(DisplayInfo {
+                    index: out.len(),
+                    adapter_index: a,
+                    output_index: o,
+                    adapter_name: wstr(&adesc.Description),
+                    device_name: wstr(&d.DeviceName),
+                    width: (r.right - r.left) as u32,
+                    height: (r.bottom - r.top) as u32,
+                    refresh_hz: hz,
+                    x: r.left,
+                    y: r.top,
+                });
+            }
+            o += 1;
+        }
+        a += 1;
+    }
+    Ok(out)
+}
+
+pub struct Gpu {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
+    pub output: IDXGIOutput1,
+}
+
+/// D3D11 device on the adapter that owns `display`, with video support (for the NV12 converter)
+/// and multithread protection (AMF uses the device from its own threads).
+pub fn open(display: &DisplayInfo) -> Result<Gpu> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let adapter: IDXGIAdapter1 = factory.EnumAdapters1(display.adapter_index)?;
+        let output: IDXGIOutput1 = adapter.EnumOutputs(display.output_index)?.cast()?;
+        let mut device = None;
+        let mut context = None;
+        D3D11CreateDevice(
+            &adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            Some(&[D3D_FEATURE_LEVEL_11_1]),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let device: ID3D11Device = device.unwrap();
+        let context = context.unwrap();
+        let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+        // Highest GPU scheduling priority this process can request without admin: keeps capture
+        // and conversion snappy even while a game saturates the 6800 XT.
+        let _ = device.cast::<IDXGIDevice>()?.SetGPUThreadPriority(7);
+        Ok(Gpu { device, context, output })
+    }
+}

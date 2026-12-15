@@ -4,6 +4,8 @@
 //! * [`packetize`] — split an encoded access unit into self-contained datagrams.
 //! * [`reassembly`] — loss/reorder-tolerant, newest-frame-wins frame reassembly.
 
+pub mod control;
+pub mod fec;
 pub mod header;
 pub mod packetize;
 pub mod reassembly;

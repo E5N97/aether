@@ -128,7 +128,12 @@ in the video path, all protocol types versioned.
 
 ### 7.2 Windows host — `host/windows`
 - Capture: DXGI Desktop Duplication (dirty rects, cursor sent as a separate overlay), with Windows Graphics Capture as fallback.
-- Encode: NVENC → QuickSync → AMF. D3D11 textures stay on the GPU. Low-latency presets: no B-frames, infinite GOP with intra-refresh, slices, CBR with a VBV of about one frame.
+- Encode: **AMD AMF direct** (dev PC: Red Devil RX 6800 XT, VCN 3.0) via a hand-written binding to
+  `amfrt64.dll`. The BGRA desktop goes to NV12 (BT.709 limited) through the D3D11 video processor, and the NV12 texture is wrapped as an
+  AMFSurface. That's zero-copy, ULTRA_LOW_LATENCY usage, SPEED preset, CBR, VBV of one frame, no B-frames, infinite GOP, IDR only on
+  request. NVENC and QuickSync backends come later behind the same interface.
+- Threads: one media thread (capture → convert → encode) at MMCSS "Pro Audio" + TIME_CRITICAL,
+  pinned to CCD0 of the Ryzen 9 5900X (cores share L3). D3D11 device GPU priority set to 7.
 - Virtual display: an IddCx driver so we can create a display that exactly matches the iPad resolution at 120 Hz (later; can use an existing MIT/Apache IDD at first).
 - Input: `SendInput` for keys and mouse, synthetic pointer injection for pen and touch.
 
@@ -199,6 +204,19 @@ azimuth, barrel roll · gamepad state.
 
 Rules: no queue between decode and draw (one "latest frame" slot that gets overwritten). Never block on
 vsync before submitting. Instrument every stage. Report p50 and p95. Validate with a photodiode or high-speed camera.
+
+### Measured (M1, 2026-12-15, dev PC: RX 6800 XT + Ryzen 9 5900X, QUIC loopback, 10 s, 1,329 frames)
+
+| 2560×1440 @ 144 Hz, H.264 CBR 60 Mbit/s, FEC 10% | p50 | p95 | p99 |
+|---|---|---|---|
+| DWM present → NV12 converted | 0.15 ms | 2.0 ms | 3.9 ms |
+| converted → AMF encoded (VCN 3.0) | 4.7 ms | 4.8 ms | 4.9 ms |
+| encoded → reassembled at receiver (packetize, FEC, QUIC, loopback) | 0.28 ms | 0.43 ms | 0.69 ms |
+| **present → received** | **5.24 ms** | **5.90 ms** | 8.49 ms |
+
+Encode time scales with pixel count, so expect about 3.3 ms at 1920×1440 (iPad 4:3) and about 2.6 ms at 1080p. Polling
+`QueryOutput` measured the same as the blocking mode, so blocking is the default. No frames were lost. Every frame
+completed from data shards alone, and parity was never needed on loopback.
 
 ## 10. Milestones
 

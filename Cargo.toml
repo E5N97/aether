@@ -1,8 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["protocol"]
-# Planned (added once their platform toolchains are in place):
-#   "host/core", "host/windows", "host/macos", "host/cli"
+members = ["protocol", "host/core", "host/windows", "host/cli"]
+# Planned: "host/macos"
 
 [workspace.package]
 version = "0.1.0"
