@@ -6,13 +6,17 @@ struct LibraryView: View {
     @State private var selection: Host.ID?
     @State private var activeHost: Host?
     @State private var editing: Host?
+    @State private var status = HostStatus()
 
     var body: some View {
         NavigationSplitView {
             List(library.hosts, selection: $selection) { host in
-                Label(host.name, systemImage: host.symbol)
-                    .badge(Text(host.address).font(.caption2.monospaced()))
-                    .contextMenu { hostActions(host) }
+                HStack {
+                    Label(host.name, systemImage: host.symbol)
+                    Spacer()
+                    StatusDot(state: status.state(host.id))
+                }
+                .contextMenu { hostActions(host) }
             }
             .navigationTitle("Aether")
             .toolbar {
@@ -29,18 +33,24 @@ struct LibraryView: View {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280, maximum: 420), spacing: 20)], spacing: 20) {
                             ForEach(library.hosts) { host in
-                                HostCard(host: host) { activeHost = host }
+                                HostCard(host: host, state: status.state(host.id)) { activeHost = host }
                                     .contextMenu { hostActions(host) }
                             }
                         }
                         .padding(28)
                     }
+                    .refreshable { await status.refresh(library.hosts) }
                 }
             }
             .background(.background.secondary)
         }
         .sheet(item: $editing) { HostEditor(host: $0) }
         .fullScreenCover(item: $activeHost) { SessionView(host: $0) }
+        // Check hosts while the library is on screen; pause while streaming.
+        .task(id: activeHost == nil) {
+            guard activeHost == nil else { return }
+            await status.monitor { library.hosts }
+        }
         #if DEBUG
         // Dev hook for automated runs: `simctl launch … -AetherAutoConnect 100.x.y.z`
         .onAppear {
@@ -71,6 +81,7 @@ struct LibraryView: View {
 
 private struct HostCard: View {
     let host: Host
+    let state: HostStatus.Reachability
     let connect: () -> Void
 
     var body: some View {
@@ -79,6 +90,10 @@ private struct HostCard: View {
                 // Last-frame thumbnail goes here (blurred). Gradient placeholder for now.
                 LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .aspectRatio(16 / 10, contentMode: .fit)
+                    .saturation(state == .offline ? 0.15 : 1)
+                    .overlay(alignment: .topTrailing) {
+                        StatusPill(state: state).padding(12)
+                    }
 
                 HStack(spacing: 12) {
                     Image(systemName: host.symbol).font(.title2)
@@ -88,6 +103,7 @@ private struct HostCard: View {
                     }
                     Spacer()
                     Image(systemName: "arrow.right.circle.fill").font(.title2)
+                        .opacity(state == .offline ? 0.35 : 1)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
@@ -97,6 +113,7 @@ private struct HostCard: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.lift)
+        .animation(.smooth, value: state)
     }
 }
 
@@ -146,3 +163,51 @@ private struct HostEditor: View {
 }
 
 #Preview { LibraryView().environment(HostLibrary.preview) }
+
+/// Small status light for the sidebar.
+private struct StatusDot: View {
+    let state: HostStatus.Reachability
+    var body: some View {
+        Circle()
+            .fill(state.tint)
+            .frame(width: 8, height: 8)
+            .shadow(color: state.isOnline ? state.tint.opacity(0.8) : .clear, radius: 4)
+            .accessibilityLabel(state.label)
+    }
+}
+
+/// Glass capsule on a host card: "Online · 2 ms" / "Offline" / "Checking".
+private struct StatusPill: View {
+    let state: HostStatus.Reachability
+    var body: some View {
+        HStack(spacing: 6) {
+            if state == .unknown {
+                ProgressView().controlSize(.mini)
+            } else {
+                StatusDot(state: state)
+            }
+            Text(state.label).monospacedDigit().contentTransition(.numericText())
+        }
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .glassEffect(.regular, in: .capsule)
+    }
+}
+
+extension HostStatus.Reachability {
+    var tint: Color {
+        switch self {
+        case .online: .green
+        case .offline: .gray
+        case .unknown: .secondary
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .online(let ms): "Online · \(ms < 10 ? ms.formatted(.number.precision(.fractionLength(1))) : ms.formatted(.number.precision(.fractionLength(0)))) ms"
+        case .offline: "Offline"
+        case .unknown: "Checking"
+        }
+    }
+}

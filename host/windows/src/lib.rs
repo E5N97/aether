@@ -6,6 +6,7 @@ pub mod capture;
 pub mod convert;
 pub mod display;
 pub mod pipeline;
+pub mod tray;
 
 pub use pipeline::{EncodedFrame, Pipeline, PipelineConfig};
 

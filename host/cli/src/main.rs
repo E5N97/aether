@@ -8,7 +8,7 @@
 use aether_host_core::control as ctl;
 use aether_host_core::stats::Stage;
 use aether_host_core::{sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
-use aether_host_windows::{clock, display, Pipeline, PipelineConfig};
+use aether_host_windows::{clock, display, tray, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
 use aether_client::LossSim;
 use aether_protocol::Codec;
@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 #[command(name = "aether-host", version, about = "Aether remote desktop host")]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    /// With no command (e.g. double-clicked), serve display 0 with default settings.
+    cmd: Option<Cmd>,
 }
 
 #[derive(clap::Args, Clone, Copy)]
@@ -103,6 +104,8 @@ enum Cmd {
         #[arg(long, default_value_t = 4)]
         fec_min: usize,
     },
+    /// Check whether a host is online (what the iPad library does), without starting a session.
+    Probe { addr: String },
     /// Test receiver: connect, reassemble, report latency, optionally save the H.264 stream.
     Recv {
         addr: SocketAddr,
@@ -134,7 +137,29 @@ fn to_core(f: aether_host_windows::EncodedFrame, codec: Codec) -> EncodedFrame {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    match Cli::parse().cmd {
+    let double_clicked = std::env::args().len() == 1;
+    let cmd = Cli::parse().cmd.unwrap_or(Cmd::Serve {
+        enc: EncodeArgs { display: 0, bitrate: 60, no_pin: false, codec: CodecArg::Hevc },
+        bind: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
+        fec: 30,
+        fec_min: 4,
+    });
+    if double_clicked {
+        // Double-click: live in the tray, not a console window.
+        if let Some(log) = tray::detach_console() {
+            println!("Aether host log ({})", log.display());
+        }
+    }
+    let result = run(cmd).await;
+    if let (Err(e), true) = (&result, double_clicked) {
+        eprintln!("error: {e:#}");
+        tray::error_box(&format!("Aether host could not start:\n\n{e:#}"));
+    }
+    result
+}
+
+async fn run(cmd: Cmd) -> Result<()> {
+    match cmd {
         Cmd::Displays => {
             for d in display::list()? {
                 println!(
@@ -145,6 +170,13 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Bench { enc, seconds } => bench(enc, seconds).await,
+        Cmd::Probe { addr } => {
+            match tokio::task::spawn_blocking(move || aether_client::probe(&addr, Duration::from_secs(2))).await? {
+                Ok(rtt) => println!("online, rtt {:.2} ms", rtt.as_secs_f64() * 1000.0),
+                Err(e) => println!("offline ({e:#})"),
+            }
+            Ok(())
+        }
         Cmd::Serve { enc, bind, fec, fec_min } => serve(enc, bind, fec, fec_min).await,
         Cmd::Recv { addr, display, seconds, out, loss, burst, quiet } => recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet),
     }
@@ -186,34 +218,99 @@ async fn bench(enc: EncodeArgs, seconds: u64) -> Result<()> {
     Ok(())
 }
 
+/// Shared by every connection the host accepts.
+struct Host {
+    enc: EncodeArgs,
+    fec: u8,
+    fec_min: usize,
+    tray: tray::Tray,
+    /// Cancel signal of the session currently streaming; a new client takes over from it.
+    current: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// One encoder pipeline at a time.
+    pipeline: tokio::sync::Mutex<()>,
+}
+
 async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize) -> Result<()> {
     let server = transport::server(bind)?;
-    println!("Aether host listening on {bind}");
-    println!("certificate fingerprint {}", transport::fingerprint_hex(&server.cert_fingerprint));
+    let address = tailscale_ip().map(|ip| ip.to_string());
+    println!("Aether host is running on port {}. Leave this window open.", bind.port());
+    match &address {
+        Some(ip) => println!("On the iPad, add this host with the address  {ip}"),
+        None => println!("Tailscale is not connected on this PC; the iPad will not be able to reach it."),
+    }
+    println!("Waiting for the iPad to connect...  (host key {})", &transport::fingerprint_hex(&server.cert_fingerprint)[..16]);
+    let host = Arc::new(Host {
+        enc,
+        fec,
+        fec_min,
+        tray: tray::Tray::spawn(address.unwrap_or_else(|| "Tailscale not connected".into())),
+        current: Default::default(),
+        pipeline: Default::default(),
+    });
+    // Every connection gets its own task, so online checks are answered even mid-stream.
     while let Some(incoming) = server.endpoint.accept().await {
-        let conn = match incoming.await {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("handshake failed: {e}");
-                continue;
-            }
-        };
-        println!("client connected from {}", conn.remote_address());
-        if let Err(e) = session(conn.clone(), enc, fec, fec_min).await {
-            eprintln!("session ended: {e:#}");
-        }
-        conn.close(0u32.into(), b"bye");
+        let host = host.clone();
+        tokio::spawn(async move {
+            let Ok(conn) = incoming.await else { return };
+            handle(conn, host).await;
+        });
     }
     Ok(())
 }
 
-async fn session(conn: aether_host_core::quinn::Connection, enc: EncodeArgs, fec: u8, fec_min: usize) -> Result<()> {
-    let (mut send, mut recv) = conn.accept_bi().await?;
-    let Msg::Hello(hello) = ctl::read(&mut recv).await? else { bail!("expected Hello") };
-    let Msg::SessionStart(start) = ctl::read(&mut recv).await? else { bail!("expected SessionStart") };
-    println!("  {} ({}) wants display {}", hello.device_name, hello.os, start.selected_display);
+async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
+    use aether_host_core::quinn::{ConnectionError, VarInt};
+    let streams = tokio::time::timeout(Duration::from_secs(5), conn.accept_bi()).await;
+    let (send, mut recv) = match streams {
+        Ok(Ok(s)) => s,
+        Ok(Err(ConnectionError::ApplicationClosed(c))) if c.error_code == VarInt::from_u32(aether_protocol::PROBE_CLOSE_CODE) => return,
+        _ => return conn.close(0u32.into(), b"no session"),
+    };
+    let first = async {
+        let Msg::Hello(hello) = ctl::read(&mut recv).await? else { bail!("expected Hello") };
+        let Msg::SessionStart(start) = ctl::read(&mut recv).await? else { bail!("expected SessionStart") };
+        Ok((hello, start))
+    };
+    let (hello, start) = match tokio::time::timeout(Duration::from_secs(5), first).await {
+        Ok(Ok(v)) => v,
+        _ => return conn.close(0u32.into(), b"bad hello"),
+    };
+    println!("{} ({}) connected from {}, display {}", hello.device_name, hello.os, conn.remote_address(), start.selected_display);
 
-    let mut cfg = pipeline_cfg(enc);
+    // Take over from any session still running (e.g. the same iPad reconnecting after a blip).
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    if let Some(old) = host.current.lock().unwrap().replace(cancel.clone()) {
+        old.notify_one();
+    }
+    let _pipeline = host.pipeline.lock().await;
+    if host.current.lock().unwrap().as_ref().is_some_and(|c| !Arc::ptr_eq(c, &cancel)) {
+        return conn.close(0u32.into(), b"superseded"); // an even newer client arrived meanwhile
+    }
+
+    let name = if hello.device_name.is_empty() { "iPad".to_string() } else { hello.device_name.clone() };
+    if let Err(e) = session(&conn, send, recv, start, &host, &name, cancel.clone()).await {
+        println!("session ended: {e:#}");
+    } else {
+        println!("{name} disconnected");
+    }
+    conn.close(0u32.into(), b"bye");
+    let mut cur = host.current.lock().unwrap();
+    if cur.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+        *cur = None;
+        host.tray.set_status(tray::Status::Waiting);
+    }
+}
+
+async fn session(
+    conn: &aether_host_core::quinn::Connection,
+    mut send: aether_host_core::quinn::SendStream,
+    mut recv: aether_host_core::quinn::RecvStream,
+    start: pb::SessionStart,
+    host: &Host,
+    name: &str,
+    cancel: Arc<tokio::sync::Notify>,
+) -> Result<()> {
+    let (enc, fec, fec_min) = (host.enc, host.fec, host.fec_min);    let mut cfg = pipeline_cfg(enc);
     cfg.display = start.selected_display as usize;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<EncodedFrame>(8);
     let overflowed = Arc::new(AtomicBool::new(false));
@@ -239,7 +336,11 @@ async fn session(conn: aether_host_core::quinn::Connection, enc: EncodeArgs, fec
         fec_percent: fec as u32,
         stream_id: 1,
     };
-    println!("  streaming {} {}×{} @ {} fps, {} Mbit/s, FEC {}%", enc.codec.name(), vc.width, vc.height, vc.fps, enc.bitrate, fec);
+    println!("  streaming {} {}x{} @ {} fps, {} Mbit/s, FEC {}%", enc.codec.name(), vc.width, vc.height, vc.fps, enc.bitrate, fec);
+    host.tray.set_status(tray::Status::Streaming {
+        client: name.to_string(),
+        detail: format!("{} {}x{} @ {} fps", enc.codec.name(), vc.width, vc.height, vc.fps),
+    });
     ctl::write(&mut send, Msg::VideoConfig(vc)).await?;
 
     let force = pipeline.force_idr.clone();
@@ -276,6 +377,7 @@ async fn session(conn: aether_host_core::quinn::Connection, enc: EncodeArgs, fec
                 }
             }
             _ = conn.closed() => break,
+            _ = cancel.notified() => { println!("  {name} replaced by a new connection"); break }
         }
     }
     control.abort();
@@ -408,4 +510,14 @@ fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss
         println!("saved {}", p.display());
     }
     Ok(())
+}
+/// This PC's Tailscale IPv4, if Tailscale is up. Routing a UDP socket toward Tailscale's
+/// MagicDNS address picks the tailnet interface; connect() on UDP sends nothing.
+fn tailscale_ip() -> Option<std::net::Ipv4Addr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("100.100.100.100:53").ok()?;
+    match s.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if ip.octets()[0] == 100 && (ip.octets()[1] & 0xC0) == 64 => Some(ip),
+        _ => None,
+    }
 }

@@ -143,6 +143,24 @@ impl Drop for Session {
     }
 }
 
+/// Is a host up? Completes a QUIC handshake (which proves the host process is listening and
+/// speaks `aether/1`), then closes with [`aether_protocol::PROBE_CLOSE_CODE`] so the host
+/// drops it silently. Returns the measured RTT. Blocking; does not disturb a live session.
+pub fn probe(addr: &str, timeout: Duration) -> Result<Duration> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(async {
+        let addr = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
+        let client = transport::client()?;
+        let conn = tokio::time::timeout(timeout, client.endpoint.connect(addr, "aether")?)
+            .await
+            .context("no answer")??;
+        let rtt = conn.rtt();
+        conn.close(aether_protocol::PROBE_CLOSE_CODE.into(), b"probe");
+        let _ = tokio::time::timeout(Duration::from_millis(50), client.endpoint.wait_idle()).await;
+        Ok(rtt)
+    })
+}
+
 /// The receive thread is the start of the display path: give it the scheduler's top QoS.
 fn raise_priority() {
     #[cfg(target_vendor = "apple")]

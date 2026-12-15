@@ -136,3 +136,20 @@ pub unsafe extern "C" fn aether_disconnect(s: *mut AetherSession) {
         let _ = Box::from_raw(s).0.stop();
     }
 }
+
+/// Is the host at `addr` online? Blocks up to `timeout_ms`. Returns the round-trip time in µs,
+/// or -1 if it did not answer. Safe to call while a session to the same host is streaming.
+///
+/// # Safety
+/// `addr` must be a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn aether_probe(addr: *const c_char, timeout_ms: u32) -> i64 {
+    if addr.is_null() {
+        return -1;
+    }
+    let addr = CStr::from_ptr(addr).to_string_lossy();
+    match crate::probe(&addr, std::time::Duration::from_millis(timeout_ms as u64)) {
+        Ok(rtt) => rtt.as_micros().min(i64::MAX as u128) as i64,
+        Err(_) => -1,
+    }
+}
