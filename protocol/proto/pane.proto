@@ -1,0 +1,151 @@
+// Pane control protocol v1. Carried length-prefixed (u32 BE) on reliable QUIC streams.
+// Video does NOT use protobuf — see the 32-byte datagram header in PROJECT.md §8.2.
+syntax = "proto3";
+package pane.v1;
+
+message Envelope {
+  uint32 protocol_version = 1; // = 1
+  oneof msg {
+    Hello hello = 10;
+    PairRequest pair_request = 11;
+    PairResponse pair_response = 12;
+    SessionStart session_start = 13;
+    VideoConfig video_config = 14;
+    KeyframeRequest keyframe_request = 15;
+    InputEvent input = 16;
+    ClipboardUpdate clipboard = 17;
+    AudioConfig audio_config = 18;
+    StatsReport stats = 19;
+    Disconnect disconnect = 20;
+  }
+}
+
+enum Codec { CODEC_H264 = 0; CODEC_HEVC = 1; CODEC_AV1 = 2; }
+
+message Hello {
+  string device_name = 1;
+  string os = 2;                 // "iPadOS 26.2", "Windows 11 24H2"
+  repeated Codec decode_codecs = 3;
+  repeated Codec encode_codecs = 4;
+  uint32 max_width = 5;
+  uint32 max_height = 6;
+  uint32 max_fps = 7;
+  bool hdr = 8;
+}
+
+message PairRequest { bytes client_spki_sha256 = 1; string tailnet_login = 2; }
+message PairResponse { bool accepted = 1; bytes host_spki_sha256 = 2; string reason = 3; }
+
+message Display {
+  uint32 id = 1;
+  string name = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  uint32 refresh_hz = 5;
+  bool primary = 6;
+  bool is_virtual = 7;
+}
+
+message SessionStart {
+  repeated Display displays = 1;  // host → client
+  uint32 selected_display = 2;    // client → host
+  bytes resume_token = 3;         // reconnect without dropping the session
+}
+
+message VideoConfig {
+  Codec codec = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  uint32 fps = 4;
+  uint32 bitrate_kbps = 5;
+  bool hdr = 6;
+  uint32 fec_percent = 7;
+  uint32 stream_id = 8;
+}
+
+message KeyframeRequest { uint32 stream_id = 1; uint32 last_good_frame_id = 2; }
+
+message InputEvent {
+  uint64 client_ts_us = 1;
+  oneof event {
+    Key key = 10;
+    PointerMove pointer_move = 11;
+    PointerButton pointer_button = 12;
+    Scroll scroll = 13;
+    Touch touch = 14;
+    Pencil pencil = 15;
+    Gamepad gamepad = 16;
+  }
+}
+
+message Key {
+  uint32 hid_usage = 1;   // USB HID usage (page 0x07); host maps to scancode / CGKeyCode
+  bool down = 2;
+  uint32 modifiers = 3;   // bitmask: shift 1, ctrl 2, alt/opt 4, meta/cmd 8, caps 16
+  string text = 4;        // optional: IME / composed text
+}
+
+message PointerMove {
+  bool relative = 1;      // pointer lock → raw deltas
+  float x = 2;            // absolute: 0..1 of display; relative: points
+  float y = 3;
+}
+
+message PointerButton { uint32 button = 1; bool down = 2; } // 0 left 1 right 2 middle 3 back 4 fwd
+
+message Scroll {
+  float dx = 1;           // high-res, in points
+  float dy = 2;
+  bool momentum = 3;
+  bool precise = 4;       // trackpad (pixel) vs wheel (line)
+}
+
+enum Phase { PHASE_BEGIN = 0; PHASE_MOVE = 1; PHASE_END = 2; PHASE_CANCEL = 3; }
+
+message Touch {
+  uint32 id = 1;
+  Phase phase = 2;
+  float x = 3;            // 0..1
+  float y = 4;
+  float pressure = 5;
+  float radius = 6;
+}
+
+message Pencil {
+  Phase phase = 1;
+  bool hovering = 2;
+  float x = 3;
+  float y = 4;
+  float pressure = 5;     // 0..1
+  float altitude = 6;     // radians
+  float azimuth = 7;      // radians
+  float roll = 8;         // radians, Pencil Pro barrel roll
+  float hover_z = 9;      // normalized hover distance
+}
+
+message Gamepad {
+  uint32 index = 1;
+  uint32 buttons = 2;
+  float lx = 3; float ly = 4; float rx = 5; float ry = 6; float lt = 7; float rt = 8;
+}
+
+message ClipboardUpdate { string text = 1; bytes png = 2; uint64 seq = 3; }
+
+message AudioConfig { uint32 sample_rate = 1; uint32 channels = 2; uint32 frame_ms = 3; }
+
+message StageTiming { float p50_ms = 1; float p95_ms = 2; }
+
+message StatsReport {
+  StageTiming capture = 1;
+  StageTiming encode = 2;
+  StageTiming network = 3;
+  StageTiming decode = 4;
+  StageTiming render = 5;
+  StageTiming end_to_end = 6;
+  uint64 frames_delivered = 7;
+  uint64 frames_dropped = 8;
+  float loss_percent = 9;
+  bool direct_path = 10;  // false = DERP relay
+}
+
+message Disconnect { string reason = 1; bool keep_session = 2; }

@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["protocol"]
+# Planned (added once their platform toolchains are in place):
+#   "host/core", "host/windows", "host/macos", "host/cli"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

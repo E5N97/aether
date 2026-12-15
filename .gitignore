@@ -1,0 +1,6 @@
+/target
+**/*.xcodeproj/
+**/xcuserdata/
+DerivedData/
+.DS_Store
+*.swp

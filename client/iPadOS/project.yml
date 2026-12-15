@@ -1,0 +1,42 @@
+# XcodeGen spec — on the Mac:  brew install xcodegen && cd client/iPadOS && xcodegen && open Pane.xcodeproj
+name: Pane
+options:
+  bundleIdPrefix: dev.pane
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TARGETED_DEVICE_FAMILY: "2"          # iPad only
+    SUPPORTS_MACCATALYST: NO
+    DEVELOPMENT_TEAM: ""                 # set on the Mac
+targets:
+  Pane:
+    type: application
+    platform: iOS
+    sources: [App, UI, Transport, Decode, Render, Input, Telemetry]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Pane
+        UILaunchScreen: {}
+        CADisableMinimumFrameDurationOnPhone: true
+        UIRequiresFullScreen: false          # Stage Manager / multi-window
+        UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations~ipad:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
+           UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSLocalNetworkUsageDescription: Pane connects directly to your computers over your network and Tailscale.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+  PaneTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - path: ../../protocol/testdata
+        buildPhase: resources
+    dependencies:
+      - target: Pane

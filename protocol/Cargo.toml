@@ -1,0 +1,11 @@
+[package]
+name = "pane-protocol"
+description = "Pane wire protocol: video datagram framing, reassembly, control messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Intentionally dependency-free for now: this crate is the reference implementation
+# the Swift client is tested against. FEC (reed-solomon-erasure, MIT) and prost arrive in M1.
