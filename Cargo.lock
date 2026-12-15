@@ -3,5 +3,5 @@
 version = 3
 
 [[package]]
-name = "pane-protocol"
+name = "aether-protocol"
 version = "0.1.0"

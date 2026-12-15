@@ -1,4 +1,4 @@
-//! Pane wire protocol.
+//! Aether wire protocol.
 //!
 //! * [`header`] — the 32-byte v1 video datagram header (see PROJECT.md §8.2).
 //! * [`packetize`] — split an encoded access unit into self-contained datagrams.
@@ -13,7 +13,7 @@ pub use packetize::{FrameMeta, Packetizer};
 pub use reassembly::{Reassembler, ReassembledFrame, ReassemblyStats};
 
 /// QUIC ALPN identifier for protocol v1.
-pub const ALPN: &[u8] = b"pane/1";
+pub const ALPN: &[u8] = b"aether/1";
 
 /// `true` if frame id `a` is newer than `b`, tolerant of u32 wraparound.
 #[inline]
