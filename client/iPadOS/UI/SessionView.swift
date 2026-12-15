@@ -2,13 +2,15 @@ import SwiftUI
 
 /// Full-bleed remote desktop. The only chrome is the glass Orb, which morphs into the Control Bar.
 struct SessionView: View {
-    let host: Host
+    @State private var session: StreamSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var glass
     @State private var expanded = false
     @State private var showHUD = true
     @State private var inputMode: InputMode = .trackpad
-    @State private var stats = LatencyStats.preview
+
+    init(host: Host) { _session = State(initialValue: StreamSession(host: host)) }
 
     enum InputMode: String, CaseIterable, Identifiable {
         case trackpad = "Trackpad", touch = "Touch", pencil = "Pencil"
@@ -24,20 +26,60 @@ struct SessionView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            StreamView()
+            StreamView(onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
                 .ignoresSafeArea()
 
             GlassEffectContainer(spacing: 12) {
                 VStack(alignment: .trailing, spacing: 12) {
                     if expanded { controlBar } else { orb }
-                    if showHUD { LatencyHUD(stats: stats) }
+                    if showHUD, session.phase == .streaming { LatencyHUD(stats: session.stats) }
                 }
             }
             .padding(20)
+
+            statusOverlay
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
         .background(.black)
+        .onAppear { session.start() }
+        .onDisappear { session.stop() }
+        .onChange(of: scenePhase) { old, new in
+            if new == .active, old != .active { session.pipeline.resumeAfterBackground() }
+        }
+    }
+
+    @ViewBuilder private var statusOverlay: some View {
+        switch session.phase {
+        case .connecting:
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Connecting to \(session.host.name)…")
+            }
+            .font(.headline)
+            .padding(.horizontal, 22).padding(.vertical, 14)
+            .glassEffect(.regular, in: .capsule)
+            .transition(.blurReplace)
+        case .failed(let reason):
+            VStack(spacing: 14) {
+                Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(.orange)
+                Text("Couldn't reach \(session.host.name)").font(.title3.weight(.semibold))
+                Text(reason).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .lineLimit(4)
+                HStack(spacing: 12) {
+                    Button("Close") { dismiss() }.buttonStyle(.glass)
+                    Button("Try Again") { session.retry() }.buttonStyle(.glassProminent)
+                }
+                .padding(.top, 4)
+            }
+            .padding(28)
+            .frame(maxWidth: 420)
+            .glassEffect(.regular, in: .rect(cornerRadius: 28))
+            .transition(.blurReplace)
+        case .streaming, .ended:
+            EmptyView()
+        }
     }
 
     private var orb: some View {
@@ -54,7 +96,12 @@ struct SessionView: View {
 
     private var controlBar: some View {
         HStack(spacing: 6) {
-            Menu { Text("Display 1 — 2752×2064 @ 120") } label: { Label("Display", systemImage: "display") }
+            Menu {
+                Text(session.videoLabel.isEmpty ? "Display 1" : session.videoLabel)
+                if !session.fingerprint.isEmpty {
+                    Text("Host key \(session.fingerprint.prefix(16))…")
+                }
+            } label: { Label("Display", systemImage: "display") }
 
             Picker("Input", selection: $inputMode) {
                 ForEach(InputMode.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }

@@ -1,15 +1,24 @@
 import SwiftUI
 
-/// Tiny glass capsule: "8.7 ms · 120 fps · AV1 · direct". Tap to expand per-stage p50/p95.
+/// Tiny glass capsule: "5.9 ms · 120 fps · HEVC". Tap to expand per-stage p50/p95.
 struct LatencyHUD: View {
     let stats: LatencyStats
     @State private var expanded = false
 
+    private var tint: Color {
+        switch stats.endToEnd {
+        case 0: .gray
+        case ..<10: .green
+        case ..<16: .yellow
+        default: .orange
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Circle().fill(stats.direct ? .green : .orange).frame(width: 7, height: 7)
-                Text(stats.summary).monospacedDigit()
+                Circle().fill(tint).frame(width: 7, height: 7)
+                Text(stats.summary).monospacedDigit().contentTransition(.numericText())
             }
             if expanded {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
@@ -20,9 +29,12 @@ struct LatencyHUD: View {
                             Text(s.p50, format: .number.precision(.fractionLength(1)))
                             Text(s.p95, format: .number.precision(.fractionLength(1)))
                         }
+                        .fontWeight(s.name == "Total" ? .semibold : .regular)
                     }
                 }
                 .monospacedDigit()
+                Text("RTT \(stats.rttMs, format: .number.precision(.fractionLength(1))) ms")
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.caption.weight(.medium))

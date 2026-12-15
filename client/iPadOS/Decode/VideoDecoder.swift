@@ -12,8 +12,20 @@ final class VideoDecoder: @unchecked Sendable {
     private var format: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
     private let output: Output
+    private let onError: @Sendable (OSStatus) -> Void
 
-    init(output: @escaping Output) { self.output = output }
+    /// `onError` fires when a frame fails to decode; the caller should request a keyframe.
+    init(output: @escaping Output, onError: @escaping @Sendable (OSStatus) -> Void = { _ in }) {
+        self.output = output
+        self.onError = onError
+    }
+
+    /// Drop the session (e.g. after iPadOS invalidated it in the background). The next frame
+    /// rebuilds it; references are gone, so the caller must also request a keyframe.
+    func reset() {
+        if let session { VTDecompressionSessionInvalidate(session) }
+        session = nil
+    }
 
     /// NAL unit type and whether it is a parameter set / AUD (stripped from the sample).
     private static func nalType(_ n: Data, _ codec: Codec) -> UInt8 {
@@ -64,11 +76,13 @@ final class VideoDecoder: @unchecked Sendable {
         guard status == noErr, let sampleBuffer else { throw DecodeError.block(status) }
 
         // Synchronous decode: we want each frame out ASAP, not throughput.
-        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [._1xRealTimePlayback],
-                                          infoFlagsOut: nil) { [output] status, _, image, _, _ in
-            guard status == noErr, let image else { return }
+        let status2 = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [._1xRealTimePlayback],
+                                                        infoFlagsOut: nil) { [output, onError] status, _, image, _, _ in
+            guard status == noErr, let image else { onError(status); return }
             output(image, frameID)
         }
+        if status2 == kVTInvalidSessionErr { reset() }
+        if status2 != noErr { onError(status2) }
     }
 
     private func updateFormat(parameterSets: [Data], codec: Codec) throws {
@@ -105,7 +119,11 @@ final class VideoDecoder: @unchecked Sendable {
 
     private func ensureSession(_ format: CMVideoFormatDescription) throws -> VTDecompressionSession? {
         if let session { return session }
+        #if targetEnvironment(simulator)
+        let spec = [:] as CFDictionary   // the simulator has no hardware decoder to require
+        #else
         let spec = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true] as CFDictionary
+        #endif
         let attrs = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferMetalCompatibilityKey: true,

@@ -143,9 +143,9 @@ ScreenCaptureKit → VideoToolbox (`kVTCompressionPropertyKey_RealTime`, low-lat
 Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capture overhead than Windows.
 
 ### 7.4 iPadOS client (Swift) — `client/iPadOS`
-- **Transport**: Network.framework `NWProtocolQUIC` (`isDatagram = true`, `maxDatagramFrameSize`) carrying ALPN `aether/1`.
+- **Transport** (decided in M2): the Rust **client core** (`client/core`, Quinn) linked as `AetherCore.xcframework` through a small C API. It runs the same reassembly + Reed–Solomon code the protocol tests cover, with BBR and buffer tuning identical to the host, so the iPad never runs an untested reimplementation. Network.framework QUIC was the original plan; it hides congestion control and datagram tuning, so it was dropped. The core's network thread (QoS user-interactive) decodes each access unit synchronously as it completes, with no queue between socket and decoder.
 - **Decode**: `VTDecompressionSession` with hardware required, `kVTDecodeFrame_EnableAsynchronousDecompression` off (we want lowest latency, not throughput), and real-time hint.
-- **Render**: `CAMetalLayer` driven by `CAMetalDisplayLink` (iOS 17+). The decoded `CVPixelBuffer` goes to `CVMetalTextureCache` → one YUV→RGB render pass → present immediately. *Not* `AVSampleBufferDisplayLayer` for the primary path, because it has its own timing queue that we can't fully control. Keep it only as a fallback.
+- **Render**: **Metal 4** on device (`MTL4CommandQueue`, one reusable command buffer + allocator, argument table, residency set, `MTL4Compiler` pipeline, commit feedback). The iOS Simulator has no Metal 4, so a minimal Metal 3 backend exists only for simulator testing. The decoded `CVPixelBuffer` goes to `CVMetalTextureCache` → one YUV→RGB render pass (aspect-fit) → present immediately; a newer frame replaces a waiting one. `drawable.presentedTime` timestamps the real on-glass moment for the HUD. *Not* `AVSampleBufferDisplayLayer` for the primary path, because it has its own timing queue that we can't fully control. Keep it only as a fallback.
 - **ProMotion**: `CADisableMinimumFrameDurationOnPhone` in Info.plist (harmless on iPad) and a 120 Hz frame-rate range on the display link.
 - **Input**: see §6. Controllers via GameController (later).
 - **Telemetry**: per-stage timings, p50/p95, shown in the HUD.
@@ -153,7 +153,7 @@ Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capt
 ## 8. Wire protocol
 
 ### 8.1 Transport
-- QUIC (Quinn host / Network.framework client), TLS 1.3, ALPN `aether/1`.
+- QUIC (Quinn on both ends), TLS 1.3, ALPN `aether/1`.
 - Self-signed certs. Each side pins the other's SPKI hash after pairing. The tailnet identity (`WhoIs` on the host) is checked on every connect.
 - Streams: one bidirectional **control** stream (protobuf, length-prefixed), one **input** stream, and audio (later). Video uses QUIC **DATAGRAM** frames.
 
@@ -237,13 +237,18 @@ Encode time scales with pixel count, so expect about 3.3 ms at 1920×1440 (iPad 
 `QueryOutput` measured the same as the blocking mode, so blocking is the default. No frames were lost. Every frame
 completed from data shards alone, and parity was never needed on loopback.
 
+### iPad latency HUD: what it measures
+Host and iPad clocks differ, so the HUD adds pieces each measured on one clock: capture→encoded (host),
+½ QUIC RTT (network), arrival→decoded and decoded→on-glass (`presentedTime`, iPad). It excludes the
+panel's own scan-out and pixel response; a photodiode test replaces the estimate later.
+
 ## 10. Milestones
 
 | M | Scope | Where |
 |---|---|---|
 | **M0** | Repo, protocol crate (header, reassembly, FEC) with tests, `.proto`, client skeleton | Windows ✅ |
 | **M1** | Windows host: DXGI capture → NVENC H.264 → QUIC datagrams. CLI loopback receiver that decodes and saves frames | Windows |
-| **M2** | iPad: QUIC connect → VideoToolbox → Metal at 120 Hz. Latency HUD. **First pixels on the iPad** | Mac (Xcode build + device install) |
+| **M2** | iPad: QUIC connect → VideoToolbox → Metal 4 at 120 Hz. Latency HUD. **First pixels on the iPad** | Mac ✅ simulator streams from the PC over Tailscale; device run pending |
 | **M3** | Input: keyboard, trackpad pointer lock, touch modes. Clipboard | Windows (host) + Mac (client) |
 | **M4** | Liquid Glass polish: Library, Orb → Control Bar morph, pairing over Tailscale | Mac |
 | **M5** | HEVC/AV1, 1440p/native-res, multi-monitor, reconnect without dropping the session | both |
@@ -265,7 +270,8 @@ aether/
 │   ├── core/        session, QUIC server, pacing (Rust)
 │   ├── windows/     DXGI + NVENC/QSV/AMF + SendInput
 │   ├── macos/       ScreenCaptureKit + VideoToolbox + CGEvent
-│   └── cli/         aether-host binary + test receiver
-└── client/iPadOS/   project.yml (XcodeGen) + App/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/
+│   └── cli/         aether-host binary + test receiver (on client/core)
+├── client/core/     Rust client core + C API → AetherCore.xcframework (build-ios.sh)
+└── client/iPadOS/   project.yml (XcodeGen) + App/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/ + make-ipa.sh
 ```
 (`vendor/glass` from the original draft was removed. Nothing there was licensed for inclusion.)

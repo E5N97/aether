@@ -12,11 +12,16 @@ settings:
     TARGETED_DEVICE_FAMILY: "2"          # iPad only
     SUPPORTS_MACCATALYST: NO
     DEVELOPMENT_TEAM: ""                 # set on the Mac
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64   # Apple-silicon only, like the Rust core
 targets:
   Aether:
     type: application
     platform: iOS
     sources: [App, UI, Transport, Decode, Render, Input, Telemetry]
+    dependencies:
+      # Rust client core (QUIC, reassembly, FEC). Build first: client/core/build-ios.sh
+      - framework: Frameworks/AetherCore.xcframework
+        embed: false
     scheme:
       testTargets: [AetherTests]
     info:

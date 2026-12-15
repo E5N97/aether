@@ -3,9 +3,21 @@
 version = 3
 
 [[package]]
+name = "aether-client"
+version = "0.1.0"
+dependencies = [
+ "aether-host-core",
+ "aether-protocol",
+ "anyhow",
+ "libc",
+ "tokio",
+]
+
+[[package]]
 name = "aether-host"
 version = "0.1.0"
 dependencies = [
+ "aether-client",
  "aether-host-core",
  "aether-host-windows",
  "aether-protocol",

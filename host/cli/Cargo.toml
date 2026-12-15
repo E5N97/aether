@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 aether-protocol = { path = "../../protocol" }
 aether-host-core = { path = "../core" }
+aether-client = { path = "../../client/core" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
