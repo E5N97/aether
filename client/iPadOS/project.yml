@@ -17,13 +17,14 @@ targets:
     type: application
     platform: iOS
     sources: [App, UI, Transport, Decode, Render, Input, Telemetry]
+    scheme:
+      testTargets: [AetherTests]
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Aether
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
-        UIRequiresFullScreen: false          # Stage Manager / multi-window
         UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations~ipad:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,

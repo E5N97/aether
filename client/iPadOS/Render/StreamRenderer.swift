@@ -44,9 +44,10 @@ final class StreamRenderer: @unchecked Sendable {
 
     /// Called from the decoder output callback. Newest frame wins; never queues more than one.
     func submit(_ pixelBuffer: CVPixelBuffer) {
+        let box = Unchecked(pixelBuffer) // CVPixelBuffer is thread-safe but not marked Sendable
         renderQueue.async { [self] in
-            if inFlight { pending = pixelBuffer; return }   // replace, don't queue
-            draw(pixelBuffer)
+            if inFlight { pending = box.value; return }   // replace, don't queue
+            draw(box.value)
         }
     }
 
@@ -69,9 +70,10 @@ final class StreamRenderer: @unchecked Sendable {
 
         cmd.present(drawable)
         inFlight = true
+        let keepAlive = Unchecked((y, uv)) // CVMetalTextures must outlive the GPU work
         cmd.addCompletedHandler { [self] _ in
-            _ = (y, uv) // keep CVMetalTextures alive until the GPU is done
-            renderQueue.async {
+            _ = keepAlive
+            renderQueue.async { [self] in
                 inFlight = false
                 if let next = pending { pending = nil; draw(next) }
             }
@@ -86,6 +88,13 @@ final class StreamRenderer: @unchecked Sendable {
             CVPixelBufferGetWidthOfPlane(pb, plane), CVPixelBufferGetHeightOfPlane(pb, plane), plane, &tex)
         return tex
     }
+}
+
+/// Carries a CoreVideo object across queues. CVPixelBuffer/CVMetalTexture are immutable,
+/// reference-counted and thread-safe, but CoreVideo predates Sendable annotations.
+struct Unchecked<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }
 
 /// UIKit host view: owns the CAMetalLayer and the 120 Hz frame-rate hint.

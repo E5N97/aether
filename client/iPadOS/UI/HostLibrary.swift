@@ -14,7 +14,7 @@ struct Host: Identifiable, Hashable {
     var symbol: String { os == .windows ? "pc" : "macbook" }
 }
 
-@Observable
+@MainActor @Observable
 final class HostLibrary {
     var hosts: [Host]
     init(hosts: [Host]) { self.hosts = hosts }

@@ -7,7 +7,7 @@ struct HIDKeyEvent: Sendable {
     let down: Bool
     let modifiers: UInt32
 
-    init?(_ press: UIPress, down: Bool) {
+    @MainActor init?(_ press: UIPress, down: Bool) {
         guard let key = press.key else { return nil }
         usage = UInt32(key.keyCode.rawValue)
         self.down = down
