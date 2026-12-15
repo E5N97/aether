@@ -17,6 +17,10 @@ pub use reassembly::{Reassembler, ReassembledFrame, ReassemblyStats};
 /// QUIC ALPN identifier for protocol v1.
 pub const ALPN: &[u8] = b"aether/1";
 
+/// QUIC application close code a client uses to say "I was only checking you are online":
+/// the host completes the handshake (proving it is up) and drops the connection silently.
+pub const PROBE_CLOSE_CODE: u32 = 0x5052;
+
 /// `true` if frame id `a` is newer than `b`, tolerant of u32 wraparound.
 #[inline]
 pub fn frame_newer(a: u32, b: u32) -> bool {

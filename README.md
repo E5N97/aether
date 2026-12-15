@@ -19,7 +19,9 @@ Windows and macOS hosts, direct over Tailscale. Full spec: [PROJECT.md](PROJECT.
 Windows host:
 ```powershell
 cargo build --release -p aether-host
-.\target\release\aether-host.exe serve -d 0            # listen on :9777
+.\target\release\aether-host.exe                       # double-click: serve display 0 from the tray
+.\target\release\aether-host.exe serve -d 0            # same, in a console
+.\target\release\aether-host.exe probe 100.85.176.71    # is a host online?
 .\target\release\aether-host.exe recv 127.0.0.1:9777    # test receiver (--loss 2 --burst 3 to simulate Wi-Fi)
 .\target\release\aether-host.exe bench -d 0             # local capture+encode latency
 ```

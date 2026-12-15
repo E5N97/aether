@@ -55,6 +55,8 @@ AetherSession *aether_connect(const char *addr, uint32_t display, const char *de
 void aether_request_keyframe(AetherSession *session);
 // Blocks until the network thread exits; no callbacks after it returns. Not from a callback.
 void aether_disconnect(AetherSession *session);
+// Is the host online? Blocks up to timeout_ms. Returns RTT in microseconds, or -1. Safe mid-session.
+int64_t aether_probe(const char *addr, uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }
