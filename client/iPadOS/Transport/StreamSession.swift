@@ -12,6 +12,8 @@ final class StreamPipeline: @unchecked Sendable {
     typealias EventHandler = @Sendable (_ kind: Int, _ text: String, _ stats: AetherStats) -> Void
 
     let telemetry = Telemetry()
+    /// PC sound. Fed on the network thread; thread-safe.
+    let audio = AudioPlayer()
     private let renderer = OSAllocatedUnfairLock<StreamRenderer?>(initialState: nil)
     private var handle: OpaquePointer?          // AetherSession*, touched only on the main actor
     private var onEvent: EventHandler = { _, _, _ in }
@@ -39,6 +41,7 @@ final class StreamPipeline: @unchecked Sendable {
         precondition(handle == nil)
         self.onEvent = onEvent
         let ctx = Unmanaged.passUnretained(self).toOpaque()
+        audio.prepare()
         var options = options
         handle = aether_connect(address, &options, deviceName, ctx,
             { ctx, frame in
@@ -50,12 +53,21 @@ final class StreamPipeline: @unchecked Sendable {
                 let s = text.map { String(cString: $0) } ?? ""
                 Unmanaged<StreamPipeline>.fromOpaque(ctx).takeUnretainedValue().handle(event: Int(kind), s, stats.pointee)
             })
+        // Audio (48 kHz stereo s16, 5 ms frames), registered before any can arrive.
+        if let handle {
+            aether_set_audio_callback(handle) { ctx, seq, _, pcm, frames in
+                guard let ctx, let pcm else { return }
+                Unmanaged<StreamPipeline>.fromOpaque(ctx).takeUnretainedValue().audio.push(seq: seq, pcm: pcm, frames: Int(frames))
+            }
+        }
     }
 
     /// Take the core handle (main actor), then free it with `disconnect` off the main thread:
     /// that blocks until the network thread has exited (≈ 100 ms).
     func detach() -> Unchecked<OpaquePointer>? {
         defer { handle = nil }
+        if let handle { aether_set_audio_callback(handle, nil) }
+        audio.stop()
         return handle.map(Unchecked.init)
     }
 
@@ -72,6 +84,9 @@ final class StreamPipeline: @unchecked Sendable {
     }
     func pointerDelta(_ dx: Float, _ dy: Float) {
         if let handle { aether_send_pointer_delta(handle, dx, dy) }
+    }
+    func setHostCursor(_ on: Bool) {
+        if let handle { aether_set_host_cursor(handle, on) }
     }
     func button(_ b: UInt32, down: Bool) {
         if let handle { aether_send_button(handle, b, down) }
@@ -109,7 +124,11 @@ final class StreamPipeline: @unchecked Sendable {
 
     private func handle(event kind: Int, _ text: String, _ stats: AetherStats) {
         if kind == AETHER_EVENT_STATS { telemetry.setNetwork(rttMs: Double(stats.rtt_us) / 1000) }
-        if kind == AETHER_EVENT_VIDEO { telemetry.setCodec(text) }
+        if kind == AETHER_EVENT_VIDEO {
+            telemetry.setCodec(text)
+            audio.start()
+        }
+        if kind == AETHER_EVENT_CLOSED || kind == AETHER_EVENT_ERROR { audio.stop() }
         onEvent(kind, text, stats)
     }
 }
@@ -174,7 +193,7 @@ final class StreamSession {
         started = true
         phase = .connecting
         let screen = (UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive } as? UIWindowScene)?.screen
-        pipeline.connect(address: address, options: Self.options(for: host, screen: screen), deviceName: UIDevice.current.name) { [weak self] kind, text, stats in
+        pipeline.connect(address: address, options: Self.options(for: host, screen: screen), deviceName: DeviceModel.name) { [weak self] kind, text, stats in
             Task { @MainActor in self?.handle(kind, text, stats) }
         }
         hudTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in

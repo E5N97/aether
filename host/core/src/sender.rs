@@ -5,6 +5,41 @@ use aether_protocol::{FrameMeta, Packetizer};
 use bytes::Bytes;
 use quinn::{Connection, SendDatagramError};
 
+/// Sends 5 ms PCM frames as audio datagrams ([`aether_protocol::audio`]). Cheap enough to call
+/// straight from the capture thread: one ~1 KB datagram per call, never blocks.
+pub struct AudioSender {
+    conn: Connection,
+    seq: u32,
+    buf: Vec<u8>,
+    pub dropped: u64,
+}
+
+impl AudioSender {
+    pub fn new(conn: Connection) -> Self {
+        AudioSender { conn, seq: 0, buf: Vec::new(), dropped: 0 }
+    }
+
+    /// `pcm`: interleaved stereo s16 at 48 kHz. `capture_us`: host clock of its first sample.
+    pub fn send(&mut self, capture_us: u64, pcm: &[i16]) -> Result<(), SendDatagramError> {
+        use aether_protocol::audio::{AudioHeader, AUDIO_CHANNELS, AUDIO_FORMAT_PCM_S16LE, AUDIO_HEADER_LEN};
+        let h = AudioHeader { format: AUDIO_FORMAT_PCM_S16LE, channels: AUDIO_CHANNELS, seq: self.seq, capture_us };
+        self.seq = self.seq.wrapping_add(1);
+        self.buf.clear();
+        self.buf.resize(AUDIO_HEADER_LEN, 0);
+        h.write(&mut self.buf);
+        for s in pcm {
+            self.buf.extend_from_slice(&s.to_le_bytes());
+        }
+        match self.conn.send_datagram(Bytes::copy_from_slice(&self.buf)) {
+            Err(SendDatagramError::TooLarge) => {
+                self.dropped += 1;
+                Ok(())
+            }
+            r => r,
+        }
+    }
+}
+
 pub struct VideoSender {
     conn: Connection,
     packetizer: Packetizer,

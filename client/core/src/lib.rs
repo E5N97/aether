@@ -15,7 +15,7 @@ pub use sim::LossSim;
 
 use aether_host_core::{control as ctl, transport};
 use aether_protocol::control::{pb, Msg};
-use aether_protocol::Reassembler;
+use aether_protocol::{audio, Reassembler};
 use anyhow::{bail, Context, Result};
 use std::net::SocketAddr;
 use std::thread::JoinHandle;
@@ -97,6 +97,10 @@ pub enum Event<'a> {
 pub trait Handler: Send + 'static {
     fn frame(&mut self, frame: Frame<'_>);
     fn event(&mut self, event: Event<'_>);
+    /// One audio frame (see [`aether_protocol::audio`]): interleaved stereo s16 at 48 kHz,
+    /// normally 5 ms (240 sample frames). `seq` increments by one per frame, so a gap means loss.
+    /// `capture_us` is the host clock. Valid only for the duration of the call.
+    fn audio(&mut self, _seq: u32, _capture_us: u64, _pcm: &[i16]) {}
 }
 
 enum Cmd {
@@ -263,6 +267,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
     });
 
     let mut reasm = Reassembler::new(vc.stream_id as u16, 4);
+    let mut pcm: Vec<i16> = Vec::with_capacity(audio::AUDIO_FRAME_SAMPLES * audio::AUDIO_CHANNELS as usize);
     let mut got_key = false;
     let mut last_req = Instant::now() - Duration::from_secs(1);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -273,6 +278,16 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
             biased;
             d = conn.read_datagram() => {
                 let d = match d { Ok(d) => d, Err(e) => break Err(e).context("connection lost") };
+                // Audio and video share the datagram channel; the first byte tells them apart.
+                if audio::is_audio(&d) {
+                    if let Ok((ah, payload)) = audio::AudioHeader::parse(&d) {
+                        if ah.channels == audio::AUDIO_CHANNELS {
+                            audio::decode_pcm(payload, &mut pcm);
+                            h.audio(ah.seq, ah.capture_us, &pcm);
+                        }
+                    }
+                    continue;
+                }
                 if cfg.loss.as_mut().is_some_and(|l| l.drop_next()) { continue; }
                 let Ok(Some(f)) = reasm.push(&d) else {
                     // Nothing decodable yet. If the opening keyframe was lost, ask again.

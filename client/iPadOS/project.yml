@@ -17,7 +17,7 @@ targets:
   Aether:
     type: application
     platform: iOS
-    sources: [App, UI, Transport, Decode, Render, Input, Telemetry]
+    sources: [App, UI, Transport, Decode, Render, Input, Telemetry, Audio]
     dependencies:
       # Rust client core (QUIC, reassembly, FEC). Build first: client/core/build-ios.sh
       - framework: Frameworks/AetherCore.xcframework

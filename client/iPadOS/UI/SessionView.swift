@@ -3,11 +3,13 @@ import SwiftUI
 /// Full-bleed remote desktop. The only chrome is the glass Orb, which morphs into the Control Bar.
 struct SessionView: View {
     @State private var session: StreamSession
-    @Environment(\.dismiss) private var dismiss
+    /// Close the session (the library dismisses the full-screen controller).
+    private func dismiss() { SessionCenter.shared.disconnectRequest += 1 }
     @Environment(\.scenePhase) private var scenePhase
     @Namespace private var glass
     @State private var expanded = false
-    @State private var showHUD = true
+    @State private var center = SessionCenter.shared
+    private var showHUD: Bool { center.showHUD }
     @State private var inputMode: InputMode = .trackpad
 
     init(host: Host, address: String? = nil) { _session = State(initialValue: StreamSession(host: host, address: address)) }
@@ -27,6 +29,7 @@ struct SessionView: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
+                       capturePointer: center.capturePointer,
                        onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
                 .ignoresSafeArea()
 
@@ -44,8 +47,15 @@ struct SessionView: View {
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
         .background(.black)
-        .onAppear { session.start() }
-        .onDisappear { session.stop() }
+        .peripheralBubbles()
+        .onAppear {
+            center.session = session
+            session.start()
+        }
+        .onDisappear {
+            if center.session === session { center.session = nil }
+            session.stop()
+        }
         .onChange(of: scenePhase) { old, new in
             if new == .active, old != .active { session.pipeline.resumeAfterBackground() }
         }
@@ -113,7 +123,7 @@ struct SessionView: View {
 
             Button("Keyboard", systemImage: "keyboard") {}
             Button("Clipboard", systemImage: "doc.on.clipboard") {}
-            Button("HUD", systemImage: "gauge.with.dots.needle.67percent") { withAnimation(.snappy) { showHUD.toggle() } }
+            Button("HUD", systemImage: "gauge.with.dots.needle.67percent") { withAnimation(.snappy) { center.showHUD.toggle() } }
             Divider().frame(height: 24)
             Button("Disconnect", systemImage: "xmark", role: .destructive) { dismiss() }
             Button("Collapse", systemImage: "chevron.up") { withAnimation(.bouncy) { expanded = false } }

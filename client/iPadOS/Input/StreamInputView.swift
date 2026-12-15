@@ -1,3 +1,4 @@
+import GameController
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -28,6 +29,12 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
     private var lastScroll = CGPoint.zero
     private var scrollVelocity = CGPoint.zero
     private var momentum: CADisplayLink?
+    /// Pointer locked to the stream (iPadOS granted the lock): raw GCMouse input, PC-drawn cursor.
+    private(set) var pointerLocked = false
+    /// Where the PC cursor is, 0..1, while locked.
+    private var lockedPos = CGPoint(x: 0.5, y: 0.5)
+    private var lockObserver: NSObjectProtocol?
+    private var mouseObserver: NSObjectProtocol?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -39,6 +46,78 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
         scroll.allowedTouchTypes = []          // scroll events only, never fingers
         addGestureRecognizer(scroll)
         setUpCursor()
+        lockObserver = NotificationCenter.default.addObserver(
+            forName: UIPointerLockState.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePointerLock() }
+        }
+        mouseObserver = NotificationCenter.default.addObserver(forName: .GCMouseDidConnect, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.pointerLocked == true { self?.attachMice() } }
+        }
+    }
+
+    // MARK: pointer lock
+
+    func updatePointerLock() {
+        let locked = window?.windowScene?.pointerLockState?.isLocked ?? false
+        guard locked != pointerLocked else { return }
+        pointerLocked = locked
+        if locked {
+            if !cursor.isHidden {
+                let r = videoRect
+                lockedPos = CGPoint(x: (cursor.position.x - r.minX) / r.width, y: (cursor.position.y - r.minY) / r.height)
+            }
+            cursor.isHidden = true
+            attachMice()
+        } else {
+            for m in GCMouse.mice() { detach(m) }
+            setButtons([])
+        }
+        pipeline?.setHostCursor(locked)
+    }
+
+    private func attachMice() { for m in GCMouse.mice() { attach(m) } }
+
+    private func attach(_ mouse: GCMouse) {
+        guard let input = mouse.mouseInput else { return }
+        input.mouseMovedHandler = { [weak self] _, dx, dy in
+            MainActor.assumeIsolated { self?.moveLocked(dx: CGFloat(dx), dy: CGFloat(-dy)) }
+        }
+        let buttons: [(GCControllerButtonInput?, UInt32)] =
+            [(input.leftButton, 0), (input.rightButton, 1), (input.middleButton, 2)]
+            + (input.auxiliaryButtons ?? []).prefix(2).enumerated().map { ($1, UInt32(3 + $0)) }
+        for (b, n) in buttons {
+            b?.pressedChangedHandler = { [weak self] _, _, pressed in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    var want = self.heldButtons
+                    if pressed { want.insert(n) } else { want.remove(n) }
+                    self.setButtons(want)
+                }
+            }
+        }
+        input.scroll.valueChangedHandler = { [weak self] _, x, y in
+            MainActor.assumeIsolated { self?.pipeline?.scroll(Float(x), Float(y)) }
+        }
+    }
+
+    private func detach(_ mouse: GCMouse) {
+        guard let input = mouse.mouseInput else { return }
+        input.mouseMovedHandler = nil
+        input.scroll.valueChangedHandler = nil
+        for b in [input.leftButton, input.rightButton, input.middleButton] + (input.auxiliaryButtons ?? []) {
+            b?.pressedChangedHandler = nil
+        }
+    }
+
+    /// Raw counts → PC cursor, with gentle acceleration so a trackpad covers the screen easily.
+    private func moveLocked(dx: CGFloat, dy: CGFloat) {
+        let r = videoRect
+        guard r.width > 0, r.height > 0 else { return }
+        let speed = hypot(dx, dy)
+        let gain = 1 + min(speed / 12, 2.5)
+        lockedPos.x = min(max(lockedPos.x + dx * gain / r.width, 0), 1)
+        lockedPos.y = min(max(lockedPos.y + dy * gain / r.height, 0), 1)
+        pipeline?.pointer(Float(lockedPos.x), Float(lockedPos.y))
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -91,7 +170,7 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
         switch g.state {
-        case .began, .changed: movePointer(to: g.location(in: self))
+        case .began, .changed: if !pointerLocked { movePointer(to: g.location(in: self)) }
         default: break
         }
     }
@@ -131,7 +210,7 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         if !isFirstResponder { _ = becomeFirstResponder() }
-        guard pointerTouch == nil, let t = touches.first else { return }
+        guard pointerTouch == nil, let t = touches.first, !(pointerLocked && t.type == .indirectPointer) else { return }
         stopMomentum()
         pointerTouch = t
         movePointer(to: t.location(in: self))
@@ -279,18 +358,25 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
 
 final class StreamViewController: UIViewController {
     let streamView = StreamUIView()
+    var capturePointer = true {
+        didSet { if capturePointer != oldValue { setNeedsUpdateOfPrefersPointerLocked() } }
+    }
     override func loadView() { view = streamView }
+    override var prefersPointerLocked: Bool { capturePointer }
+    // The full-screen SessionHostingController is the one iPadOS asks; it follows the same setting.
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         _ = streamView.becomeFirstResponder()
+        streamView.updatePointerLock()
     }
 }
 
 struct StreamView: UIViewControllerRepresentable {
     var pipeline: StreamPipeline
     var swapCommandControl = true
+    var capturePointer = true
     /// Hands the renderer to the session once the Metal layer exists.
     var onRenderer: (StreamRenderer) -> Void = { _ in }
     var onPresented: (@Sendable (FrameTiming, CFTimeInterval) -> Void)?
@@ -300,11 +386,13 @@ struct StreamView: UIViewControllerRepresentable {
         vc.streamView.onPresented = onPresented
         vc.streamView.pipeline = pipeline
         vc.streamView.swapCommandControl = swapCommandControl
+        vc.capturePointer = capturePointer
         if let r = vc.streamView.renderer { onRenderer(r) }
         return vc
     }
 
     func updateUIViewController(_ vc: StreamViewController, context: Context) {
         vc.streamView.swapCommandControl = swapCommandControl
+        vc.capturePointer = capturePointer
     }
 }

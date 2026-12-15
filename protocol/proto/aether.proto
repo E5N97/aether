@@ -18,6 +18,7 @@ message Envelope {
     StatsReport stats = 19;
     Disconnect disconnect = 20;
     HostInfo host_info = 21;
+    CursorMode cursor_mode = 22;
   }
 }
 
@@ -49,6 +50,10 @@ message HostAddress {
   string kind = 2;               // "tailscale" | "lan"
   string interface = 3;
 }
+
+// Client → host: who draws the cursor. With the iPad pointer locked to the stream there is no
+// iPad cursor, so the host draws the PC cursor into the video.
+message CursorMode { bool host_draws = 1; }
 
 message PairRequest { bytes client_spki_sha256 = 1; string tailnet_login = 2; }
 message PairResponse { bool accepted = 1; bytes host_spki_sha256 = 2; string reason = 3; }

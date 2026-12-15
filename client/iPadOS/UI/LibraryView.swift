@@ -45,7 +45,13 @@ struct LibraryView: View {
             .background(.background.secondary)
         }
         .sheet(item: $editing) { HostEditor(host: $0) }
-        .fullScreenCover(item: $activeHost) { SessionView(host: $0.host, address: $0.address) }
+        // Menu bar: Aether ▸ Add Host…, Session ▸ Connect To.
+        .onChange(of: SessionCenter.shared.addHostRequest) { editing = Host(name: "", os: .windows, address: "") }
+        .onChange(of: SessionCenter.shared.connectRequest) { _, h in
+            if let h { connect(h); SessionCenter.shared.connectRequest = nil }
+        }
+        .background { SessionPresenter(launch: activeHost, library: library) }
+        .onChange(of: SessionCenter.shared.disconnectRequest) { activeHost = nil }
         // Check hosts while the library is on screen; pause while streaming.
         .task(id: activeHost == nil) {
             guard activeHost == nil else { return }
