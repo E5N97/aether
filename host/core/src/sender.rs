@@ -14,9 +14,9 @@ pub struct VideoSender {
 }
 
 impl VideoSender {
-    pub fn new(conn: Connection, stream_id: u16, fec_percent: u8) -> anyhow::Result<Self> {
+    pub fn new(conn: Connection, stream_id: u16, fec_percent: u8, fec_min_parity: usize) -> anyhow::Result<Self> {
         let mtu = conn.max_datagram_size().ok_or_else(|| anyhow::anyhow!("peer does not support QUIC datagrams"))?;
-        Ok(VideoSender { conn, packetizer: Packetizer::new(mtu).with_fec(fec_percent), stream_id, next_frame_id: 0, datagrams_dropped: 0 })
+        Ok(VideoSender { conn, packetizer: Packetizer::new(mtu).with_fec(fec_percent).with_fec_min_parity(fec_min_parity), stream_id, next_frame_id: 0, datagrams_dropped: 0 })
     }
 
     pub fn set_fec_percent(&mut self, p: u8) {

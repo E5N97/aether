@@ -161,73 +161,135 @@ fn check(what: &'static str, r: AmfResult) -> Result<(), AmfError> {
     if r == AMF_OK { Ok(()) } else { Err(AmfError(what, r)) }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Hevc,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct EncoderConfig {
+    pub codec: Codec,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub bitrate_bps: u64,
 }
 
-pub struct EncodedBitstream {
-    pub data: Vec<u8>,
-    pub keyframe: bool,
+/// Property names and enum values per codec. H.264: components/VideoEncoderVCE.h;
+/// HEVC: components/VideoEncoderHEVC.h (note the different enum values, e.g. CBR = 3).
+struct Props {
+    component_id: PCWSTR,
+    usage: PCWSTR,
+    usage_ull: i64,
+    profile: PCWSTR,
+    profile_value: i64,
+    quality_preset: PCWSTR,
+    preset_speed: i64,
+    framesize: PCWSTR,
+    framerate: PCWSTR,
+    rate_control: PCWSTR,
+    rc_cbr: i64,
+    target_bitrate: PCWSTR,
+    peak_bitrate: PCWSTR,
+    vbv_size: PCWSTR,
+    vbv_fullness: PCWSTR,
+    enforce_hrd: PCWSTR,
+    filler: PCWSTR,
+    skip_frame: PCWSTR,
+    preencode: PCWSTR,
+    vbaq: PCWSTR,
+    query_timeout: PCWSTR,
+    out_color_profile: PCWSTR,
+    out_transfer: PCWSTR,
+    out_primaries: PCWSTR,
+    force_picture_type: PCWSTR,
+    picture_type_idr: i64,
+    output_data_type: PCWSTR,
+    output_type_idr: i64,
 }
 
-/// H.264 VCE encoder in ULTRA_LOW_LATENCY usage. One submit → one blocking query → one AU.
+const H264: Props = Props {
+    component_id: w!("AMFVideoEncoderVCE_AVC"),
+    usage: w!("Usage"),
+    usage_ull: 1,
+    profile: w!("Profile"),
+    profile_value: 100, // High
+    quality_preset: w!("QualityPreset"),
+    preset_speed: 1,
+    framesize: w!("FrameSize"),
+    framerate: w!("FrameRate"),
+    rate_control: w!("RateControlMethod"),
+    rc_cbr: 1,
+    target_bitrate: w!("TargetBitrate"),
+    peak_bitrate: w!("PeakBitrate"),
+    vbv_size: w!("VBVBufferSize"),
+    vbv_fullness: w!("InitialVBVBufferFullness"),
+    enforce_hrd: w!("EnforceHRD"),
+    filler: w!("FillerDataEnable"),
+    skip_frame: w!("RateControlSkipFrameEnable"),
+    preencode: w!("RateControlPreanalysisEnable"),
+    vbaq: w!("EnableVBAQ"),
+    query_timeout: w!("QueryTimeout"),
+    out_color_profile: w!("OutColorProfile"),
+    out_transfer: w!("OutColorTransferChar"),
+    out_primaries: w!("OutColorPrimaries"),
+    force_picture_type: w!("ForcePictureType"),
+    picture_type_idr: 2,
+    output_data_type: w!("OutputDataType"),
+    output_type_idr: 0,
+};
+
+const HEVC: Props = Props {
+    component_id: w!("AMFVideoEncoderHW_HEVC"),
+    usage: w!("HevcUsage"),
+    usage_ull: 1,
+    profile: w!("HevcProfile"),
+    profile_value: 1, // Main (8-bit); Main10 = 2 for HDR later
+    quality_preset: w!("HevcQualityPreset"),
+    preset_speed: 10,
+    framesize: w!("HevcFrameSize"),
+    framerate: w!("HevcFrameRate"),
+    rate_control: w!("HevcRateControlMethod"),
+    rc_cbr: 3,
+    target_bitrate: w!("HevcTargetBitrate"),
+    peak_bitrate: w!("HevcPeakBitrate"),
+    vbv_size: w!("HevcVBVBufferSize"),
+    vbv_fullness: w!("HevcInitialVBVBufferFullness"),
+    enforce_hrd: w!("HevcEnforceHRD"),
+    filler: w!("HevcFillerDataEnable"),
+    skip_frame: w!("HevcRateControlSkipFrameEnable"),
+    preencode: w!("HevcRateControlPreAnalysisEnable"),
+    vbaq: w!("HevcEnableVBAQ"),
+    query_timeout: w!("HevcQueryTimeout"),
+    out_color_profile: w!("HevcOutColorProfile"),
+    out_transfer: w!("HevcOutColorTransferChar"),
+    out_primaries: w!("HevcOutColorPrimaries"),
+    force_picture_type: w!("HevcForcePictureType"),
+    picture_type_idr: 2,
+    output_data_type: w!("HevcOutputDataType"),
+    output_type_idr: 0,
+};
+
+const LOWLATENCY_MODE: PCWSTR = w!("LowLatencyInternal");
+const COLOR_PROFILE_709: i64 = 1; // studio range
+const BT709: i64 = 1;
+
+/// VCN encoder in ULTRA_LOW_LATENCY usage. One submit → one blocking query → one AU.
 pub struct Encoder {
+    codec: Codec,
     component: Obj,
     context: Obj,
     _lib: HMODULE,
 }
 
-// H.264 property names (components/VideoEncoderVCE.h).
-mod prop {
-    use windows::core::{w, PCWSTR};
-    pub const USAGE: PCWSTR = w!("Usage");
-    pub const PROFILE: PCWSTR = w!("Profile");
-    pub const QUALITY_PRESET: PCWSTR = w!("QualityPreset");
-    pub const FRAMESIZE: PCWSTR = w!("FrameSize");
-    pub const FRAMERATE: PCWSTR = w!("FrameRate");
-    pub const LOWLATENCY_MODE: PCWSTR = w!("LowLatencyInternal");
-    pub const B_PIC_PATTERN: PCWSTR = w!("BPicturesPattern");
-    pub const RATE_CONTROL_METHOD: PCWSTR = w!("RateControlMethod");
-    pub const TARGET_BITRATE: PCWSTR = w!("TargetBitrate");
-    pub const PEAK_BITRATE: PCWSTR = w!("PeakBitrate");
-    pub const VBV_BUFFER_SIZE: PCWSTR = w!("VBVBufferSize");
-    pub const INITIAL_VBV_FULLNESS: PCWSTR = w!("InitialVBVBufferFullness");
-    pub const ENFORCE_HRD: PCWSTR = w!("EnforceHRD");
-    pub const FILLER_DATA: PCWSTR = w!("FillerDataEnable");
-    pub const SKIP_FRAME: PCWSTR = w!("RateControlSkipFrameEnable");
-    pub const PREENCODE: PCWSTR = w!("RateControlPreanalysisEnable");
-    pub const VBAQ: PCWSTR = w!("EnableVBAQ");
-    pub const IDR_PERIOD: PCWSTR = w!("IDRPeriod");
-    pub const HEADER_SPACING: PCWSTR = w!("HeaderInsertionSpacing");
-    pub const QUERY_TIMEOUT: PCWSTR = w!("QueryTimeout");
-    pub const OUT_COLOR_PROFILE: PCWSTR = w!("OutColorProfile");
-    pub const OUT_TRANSFER: PCWSTR = w!("OutColorTransferChar");
-    pub const OUT_PRIMARIES: PCWSTR = w!("OutColorPrimaries");
-    pub const FULL_RANGE: PCWSTR = w!("FullRangeColor");
-    // per-frame (set on the input surface)
-    pub const FORCE_PICTURE_TYPE: PCWSTR = w!("ForcePictureType");
-    pub const INSERT_SPS: PCWSTR = w!("InsertSPS");
-    pub const INSERT_PPS: PCWSTR = w!("InsertPPS");
-    // on output buffer
-    pub const OUTPUT_DATA_TYPE: PCWSTR = w!("OutputDataType");
-}
-
-const USAGE_ULTRA_LOW_LATENCY: i64 = 1;
-const PROFILE_HIGH: i64 = 100;
-const QUALITY_PRESET_SPEED: i64 = 1;
-const RC_CBR: i64 = 1;
-const PICTURE_TYPE_IDR: i64 = 2;
-const OUTPUT_DATA_TYPE_IDR: i64 = 0;
-const COLOR_PROFILE_709: i64 = 1; // studio range
-const BT709: i64 = 1;
-
 impl Encoder {
     /// `device` must be the D3D11 device that owns the input textures (multithread-protected).
     pub fn new(device: &ID3D11Device, cfg: EncoderConfig) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let p = match cfg.codec {
+            Codec::H264 => &H264,
+            Codec::Hevc => &HEVC,
+        };
         unsafe {
             let lib = LoadLibraryW(w!("amfrt64.dll")).map_err(|e| format!("AMF runtime not found (AMD driver): {e}"))?;
             let query_version: unsafe extern "C" fn(*mut u64) -> AmfResult =
@@ -252,53 +314,71 @@ impl Encoder {
 
             let mut comp = null_mut();
             type FnCreateComponent = unsafe extern "system" fn(*mut c_void, *mut c_void, PCWSTR, *mut *mut c_void) -> AmfResult;
-            check(
-                "CreateComponent(AVC)",
-                slot::<FnCreateComponent>(factory, FACTORY_CREATE_COMPONENT)(factory, ctx, w!("AMFVideoEncoderVCE_AVC"), &mut comp),
-            )?;
-            let component = Obj(comp);
+            check("CreateComponent", slot::<FnCreateComponent>(factory, FACTORY_CREATE_COMPONENT)(factory, ctx, p.component_id, &mut comp))?;
+            let c = Obj(comp);
 
             // Usage first: it resets every other parameter to that usage's defaults.
-            check("Usage", component.set(prop::USAGE, Variant::i64(USAGE_ULTRA_LOW_LATENCY)))?;
-            check("Profile", component.set(prop::PROFILE, Variant::i64(PROFILE_HIGH)))?;
-            check("FrameSize", component.set(prop::FRAMESIZE, Variant::size(cfg.width as i32, cfg.height as i32)))?;
-            check("FrameRate", component.set(prop::FRAMERATE, Variant::rate(cfg.fps, 1)))?;
-            check("QualityPreset", component.set(prop::QUALITY_PRESET, Variant::i64(QUALITY_PRESET_SPEED)))?;
-            check("BPictures", component.set(prop::B_PIC_PATTERN, Variant::i64(0)))?;
-            let _ = component.set(prop::LOWLATENCY_MODE, Variant::bool(true));
-            let _ = component.set(prop::PREENCODE, Variant::i64(0));
-            check("RateControl", component.set(prop::RATE_CONTROL_METHOD, Variant::i64(RC_CBR)))?;
-            check("TargetBitrate", component.set(prop::TARGET_BITRATE, Variant::i64(cfg.bitrate_bps as i64)))?;
-            let _ = component.set(prop::PEAK_BITRATE, Variant::i64(cfg.bitrate_bps as i64));
+            check("Usage", c.set(p.usage, Variant::i64(p.usage_ull)))?;
+            check("Profile", c.set(p.profile, Variant::i64(p.profile_value)))?;
+            check("FrameSize", c.set(p.framesize, Variant::size(cfg.width as i32, cfg.height as i32)))?;
+            check("FrameRate", c.set(p.framerate, Variant::rate(cfg.fps, 1)))?;
+            check("QualityPreset", c.set(p.quality_preset, Variant::i64(p.preset_speed)))?;
+            let _ = c.set(LOWLATENCY_MODE, Variant::bool(true));
+            let _ = c.set(p.preencode, Variant::i64(0));
+            check("RateControl", c.set(p.rate_control, Variant::i64(p.rc_cbr)))?;
+            check("TargetBitrate", c.set(p.target_bitrate, Variant::i64(cfg.bitrate_bps as i64)))?;
+            let _ = c.set(p.peak_bitrate, Variant::i64(cfg.bitrate_bps as i64));
             // VBV ≈ one frame: caps each frame's size so no frame ever takes longer than a frame
             // interval to send — the core of "smooth".
-            let _ = component.set(prop::VBV_BUFFER_SIZE, Variant::i64((cfg.bitrate_bps / cfg.fps as u64) as i64));
-            let _ = component.set(prop::INITIAL_VBV_FULLNESS, Variant::i64(64));
-            let _ = component.set(prop::ENFORCE_HRD, Variant::bool(true));
-            let _ = component.set(prop::FILLER_DATA, Variant::bool(false));
-            let _ = component.set(prop::SKIP_FRAME, Variant::bool(false));
-            let _ = component.set(prop::VBAQ, Variant::bool(false));
-            // Infinite GOP: IDRs only on start or request (loss recovery), never on a timer.
-            let _ = component.set(prop::IDR_PERIOD, Variant::i64(0));
-            let _ = component.set(prop::HEADER_SPACING, Variant::i64(0));
-            let _ = component.set(prop::OUT_COLOR_PROFILE, Variant::i64(COLOR_PROFILE_709));
-            let _ = component.set(prop::OUT_TRANSFER, Variant::i64(BT709));
-            let _ = component.set(prop::OUT_PRIMARIES, Variant::i64(BT709));
-            let _ = component.set(prop::FULL_RANGE, Variant::bool(false));
+            let _ = c.set(p.vbv_size, Variant::i64((cfg.bitrate_bps / cfg.fps as u64) as i64));
+            let _ = c.set(p.vbv_fullness, Variant::i64(64));
+            let _ = c.set(p.enforce_hrd, Variant::bool(true));
+            let _ = c.set(p.filler, Variant::bool(false));
+            let _ = c.set(p.skip_frame, Variant::bool(false));
+            let _ = c.set(p.vbaq, Variant::bool(false));
+            let _ = c.set(p.out_color_profile, Variant::i64(COLOR_PROFILE_709));
+            let _ = c.set(p.out_transfer, Variant::i64(BT709));
+            let _ = c.set(p.out_primaries, Variant::i64(BT709));
+            // Infinite GOP: IDRs only on start or request (loss recovery), never on a timer, so
+            // there are no periodic bitrate spikes.
+            match cfg.codec {
+                Codec::H264 => {
+                    let _ = c.set(w!("BPicturesPattern"), Variant::i64(0));
+                    let _ = c.set(w!("IDRPeriod"), Variant::i64(0));
+                    let _ = c.set(w!("HeaderInsertionSpacing"), Variant::i64(0));
+                    let _ = c.set(w!("FullRangeColor"), Variant::bool(false));
+                }
+                Codec::Hevc => {
+                    let _ = c.set(w!("HevcTier"), Variant::i64(0)); // Main tier
+                    let _ = c.set(w!("HevcGOPSPerIDR"), Variant::i64(0)); // never auto-insert IDR
+                    let _ = c.set(w!("HevcGOPSize"), Variant::i64(0x7FFF_FFFF));
+                    let _ = c.set(w!("HevcHeaderInsertionMode"), Variant::i64(2)); // IDR-aligned VPS/SPS/PPS
+                    let _ = c.set(w!("HevcNominalRange"), Variant::i64(0)); // studio
+                    let _ = c.set(w!("HevcMaxNumRefFrames"), Variant::i64(1));
+                }
+            }
             // Blocking QueryOutput (driver waits on VCN) measured equal to a tight poll on the
             // 6800 XT (~4.5 ms @1440p either way) at far less CPU. AETHER_AMF_POLL=1 to compare.
             let poll = std::env::var_os("AETHER_AMF_POLL").is_some();
-            let _ = component.set(prop::QUERY_TIMEOUT, Variant::i64(if poll { 0 } else { 50 }));
+            let _ = c.set(p.query_timeout, Variant::i64(if poll { 0 } else { 50 }));
 
             type FnInit = unsafe extern "system" fn(*mut c_void, i32, i32, i32) -> AmfResult;
             check("Encoder Init", slot::<FnInit>(comp, COMPONENT_INIT)(comp, AMF_SURFACE_NV12, cfg.width as i32, cfg.height as i32))?;
 
-            Ok(Encoder { component, context, _lib: lib })
+            Ok(Encoder { codec: cfg.codec, component: c, context, _lib: lib })
         }
     }
 
-    /// Encode one NV12 texture. Blocks until VCN returns the access unit (Annex-B H.264).
+    pub fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    /// Encode one NV12 texture. Blocks until VCN returns the access unit (Annex-B).
     pub fn encode(&mut self, nv12: &ID3D11Texture2D, force_idr: bool, out: &mut Vec<u8>) -> Result<bool, AmfError> {
+        let p = match self.codec {
+            Codec::H264 => &H264,
+            Codec::Hevc => &HEVC,
+        };
         unsafe {
             let ctx = self.context.0;
             let mut surf = null_mut();
@@ -309,9 +389,16 @@ impl Encoder {
             )?;
             let surface = Obj(surf);
             if force_idr {
-                surface.set(prop::FORCE_PICTURE_TYPE, Variant::i64(PICTURE_TYPE_IDR));
-                surface.set(prop::INSERT_SPS, Variant::bool(true));
-                surface.set(prop::INSERT_PPS, Variant::bool(true));
+                surface.set(p.force_picture_type, Variant::i64(p.picture_type_idr));
+                match self.codec {
+                    Codec::H264 => {
+                        surface.set(w!("InsertSPS"), Variant::bool(true));
+                        surface.set(w!("InsertPPS"), Variant::bool(true));
+                    }
+                    Codec::Hevc => {
+                        surface.set(w!("HevcInsertHeader"), Variant::bool(true));
+                    }
+                }
             }
 
             let comp = self.component.0;
@@ -327,8 +414,8 @@ impl Encoder {
                 if !data.is_null() {
                     let buf = Obj(data); // output AMFData is an AMFBuffer
                     let keyframe = buf
-                        .get(prop::OUTPUT_DATA_TYPE)
-                        .map(|v| v.value.int64 == OUTPUT_DATA_TYPE_IDR)
+                        .get(p.output_data_type)
+                        .map(|v| v.value.int64 == p.output_type_idr)
                         .unwrap_or(force_idr);
                     type FnSize = unsafe extern "system" fn(*mut c_void) -> usize;
                     type FnNative = unsafe extern "system" fn(*mut c_void) -> *mut c_void;

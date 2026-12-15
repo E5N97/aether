@@ -20,6 +20,7 @@ pub struct FrameMeta {
 pub struct Packetizer {
     max_datagram: usize,
     fec_percent: u8,
+    fec_min_parity: usize,
     fec: fec::Codec,
     scratch: Vec<u8>,
     shards: Vec<Vec<u8>>,
@@ -30,7 +31,7 @@ impl Packetizer {
     /// never a constant — the Tailscale path leaves roughly 1200 bytes.
     pub fn new(max_datagram: usize) -> Self {
         assert!(max_datagram > HEADER_LEN, "datagram too small for header");
-        Packetizer { max_datagram, fec_percent: 0, fec: Default::default(), scratch: Vec::new(), shards: Vec::new() }
+        Packetizer { max_datagram, fec_percent: 0, fec_min_parity: 0, fec: Default::default(), scratch: Vec::new(), shards: Vec::new() }
     }
 
     pub fn with_fec(mut self, percent: u8) -> Self {
@@ -40,6 +41,16 @@ impl Packetizer {
 
     pub fn set_fec_percent(&mut self, percent: u8) {
         self.fec_percent = percent;
+    }
+
+    /// Minimum parity shards per frame when FEC is on (see `fec::parity_for`).
+    pub fn with_fec_min_parity(mut self, n: usize) -> Self {
+        self.fec_min_parity = n;
+        self
+    }
+
+    pub fn set_fec_min_parity(&mut self, n: usize) {
+        self.fec_min_parity = n;
     }
 
     pub fn set_max_datagram(&mut self, max_datagram: usize) {
@@ -61,7 +72,7 @@ impl Packetizer {
         let prefix = if use_fec { 4 } else { 0 };
         let logical_len = frame.len() + prefix;
         let k = logical_len.div_ceil(cap).max(1);
-        let m = fec::parity_for(k, self.fec_percent);
+        let m = fec::parity_for(k, self.fec_percent, self.fec_min_parity);
         let data_shards = u16::try_from(k).expect("frame too large");
         let parity_shards = u16::try_from(m).expect("too many parity shards");
         assert!(k + m <= u16::MAX as usize);
