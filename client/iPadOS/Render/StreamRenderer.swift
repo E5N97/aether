@@ -1,25 +1,32 @@
 import Metal
+import os
 import QuartzCore
 import CoreVideo
 import UIKit
 import SwiftUI
 
-/// Present-on-arrival renderer (PROJECT.md §9: never wait for vsync before submitting).
+/// Frame-paced renderer with the shortest path the compositor allows.
 ///
 /// Decoded NV12 `CVPixelBuffer` → `CVMetalTextureCache` (zero-copy) → one YUV→RGB pass → present.
-/// One frame in flight; a newer decoded frame replaces a waiting one instead of queueing.
-/// On the iPad this runs on Metal 4 (`Metal4Backend`). The iOS Simulator has no Metal 4, so it
+/// A `CAMetalDisplayLink` on its own high-priority thread hands over a drawable just before each
+/// 120 Hz refresh with a frame latency of 1, and the newest decoded frame is drawn into it. This
+/// replaced presenting on arrival, which waited on `nextDrawable()` (the compositor holds one of
+/// the two drawables until the next present) and let Core Animation latch frames one or two
+/// refreshes late: 23 ms decode→glass on device. A newer frame always replaces a waiting one.
+/// On the iPad this runs on Metal 4 (`Metal4Backend`); the iOS Simulator has no Metal 4, so it
 /// gets a minimal Metal 3 backend that exists only so the app can be tested there.
-/// A `CADisplayLink` pinned at 120 Hz only holds ProMotion at 120; it never gates drawing.
-final class StreamRenderer: @unchecked Sendable {
+final class StreamRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     let layer: CAMetalLayer
     private let backend: RenderBackend
     private var textureCache: CVMetalTextureCache!
-    private let renderQueue = DispatchQueue(label: "aether.render", qos: .userInteractive)
-    // Only touched on renderQueue:
-    private var inFlight = false
-    private var pending: (CVPixelBuffer, FrameTiming)?     // single "latest frame" slot, overwritten
-    private var planes: (CVMetalTexture, CVMetalTexture)?  // kept alive until the GPU is done
+    private var link: CAMetalDisplayLink?
+
+    private struct State {
+        var pending: (CVPixelBuffer, FrameTiming)?      // newest decoded frame, overwritten
+        var inFlight = false                            // GPU still drawing the previous one
+        var planes: (CVMetalTexture, CVMetalTexture)?   // kept alive until the GPU is done
+    }
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
     /// Called when a frame actually reaches the glass.
     let onPresented: (@Sendable (FrameTiming, CFTimeInterval) -> Void)?
 
@@ -28,7 +35,8 @@ final class StreamRenderer: @unchecked Sendable {
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
-        layer.maximumDrawableCount = 2                 // lowest latency the layer allows
+        layer.isOpaque = true                          // lets the compositor skip blending it
+        layer.maximumDrawableCount = 3                 // the display link paces; latency stays 1 frame
         layer.presentsWithTransaction = false
         #if targetEnvironment(simulator)
         guard let backend = Metal3Backend(device: device, library: library, layer: layer) else { return nil }
@@ -38,23 +46,46 @@ final class StreamRenderer: @unchecked Sendable {
         self.backend = backend
         self.layer = layer
         self.onPresented = onPresented
+        super.init()
         CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
+
+        let link = CAMetalDisplayLink(metalLayer: layer)
+        link.preferredFrameLatency = 1
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+        link.delegate = self
+        self.link = link
+        let box = Unchecked(link)
+        let thread = Thread {
+            box.value.add(to: .current, forMode: .default)
+            RunLoop.current.run()
+        }
+        thread.name = "aether.render"
+        thread.qualityOfService = .userInteractive
+        thread.start()
     }
+
+    deinit { link?.invalidate() }
 
     /// Called from the decoder output. Newest frame wins; never queues more than one.
     func submit(_ pixelBuffer: CVPixelBuffer, timing: FrameTiming) {
-        let box = Unchecked(pixelBuffer) // CVPixelBuffer is thread-safe but not marked Sendable
-        renderQueue.async { [self] in
-            if inFlight { pending = (box.value, timing); return }   // replace, don't queue
-            draw(box.value, timing)
-        }
+        state.withLockUnchecked { $0.pending = (pixelBuffer, timing) }
     }
 
-    private func draw(_ pb: CVPixelBuffer, _ timing: FrameTiming) {
+    /// Render thread, once per refresh, with a drawable that will be on glass next refresh.
+    func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        let frame: (CVPixelBuffer, FrameTiming)? = state.withLockUnchecked { s in
+            guard !s.inFlight, let f = s.pending else { return nil }
+            s.pending = nil
+            return f
+        }
+        guard let (pb, timing) = frame else { return }   // nothing new: the last frame stays up
+        draw(pb, timing, into: update.drawable)
+    }
+
+    private func draw(_ pb: CVPixelBuffer, _ timing: FrameTiming, into drawable: CAMetalDrawable) {
         guard let y = texture(pb, plane: 0, format: .r8Unorm),
               let uv = texture(pb, plane: 1, format: .rg8Unorm),
-              let yTex = CVMetalTextureGetTexture(y), let uvTex = CVMetalTextureGetTexture(uv),
-              let drawable = layer.nextDrawable() else { return }
+              let yTex = CVMetalTextureGetTexture(y), let uvTex = CVMetalTextureGetTexture(uv) else { return }
 
         // Aspect-fit: a 16:9 desktop on the 4:3 iPad gets black bars, never stretching.
         let dw = Double(drawable.texture.width), dh = Double(drawable.texture.height)
@@ -64,19 +95,14 @@ final class StreamRenderer: @unchecked Sendable {
         let viewport = MTLViewport(originX: ((dw - w) / 2).rounded(), originY: ((dh - h) / 2).rounded(),
                                    width: w, height: h, znear: 0, zfar: 1)
 
-        planes = (y, uv)
-        inFlight = true
+        state.withLockUnchecked { $0.planes = (y, uv); $0.inFlight = true }
+        var t = timing
+        t.committed = CACurrentMediaTime()
         let onPresented = onPresented
         let submitted = backend.render(y: yTex, uv: uvTex, viewport: viewport, drawable: drawable,
-            presented: { at in onPresented?(timing, at) },
-            gpuDone: { [self] in
-                renderQueue.async { [self] in
-                    inFlight = false
-                    planes = nil
-                    if let next = pending { pending = nil; draw(next.0, next.1) }
-                }
-            })
-        if !submitted { inFlight = false; planes = nil }
+            presented: { [t] at in onPresented?(t, at) },
+            gpuDone: { [self] in state.withLockUnchecked { $0.inFlight = false; $0.planes = nil } })
+        if !submitted { state.withLockUnchecked { $0.inFlight = false; $0.planes = nil } }
     }
 
     private func texture(_ pb: CVPixelBuffer, plane: Int, format: MTLPixelFormat) -> CVMetalTexture? {
@@ -87,7 +113,6 @@ final class StreamRenderer: @unchecked Sendable {
         return tex
     }
 }
-
 /// One NV12 → BGRA pass into a drawable, then present. Called only on the render queue.
 private protocol RenderBackend: AnyObject {
     /// Returns false if nothing was submitted (then neither callback fires).

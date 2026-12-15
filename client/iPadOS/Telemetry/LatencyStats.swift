@@ -28,7 +28,8 @@ struct LatencyStats: Sendable {
             .init(name: "Capture + encode", p50: 4.7, p95: 4.8),
             .init(name: "Network (½ RTT)", p50: 1.1, p95: 2.0),
             .init(name: "Decode", p50: 1.4, p95: 1.8),
-            .init(name: "Display", p50: 4.2, p95: 8.3),
+            .init(name: "Wait for refresh", p50: 2.1, p95: 4.0),
+            .init(name: "Render → glass", p50: 8.3, p95: 9.0),
             .init(name: "Total", p50: 11.4, p95: 16.9),
         ],
         fps: 120, codec: "HEVC", rttMs: 2.2)
@@ -65,13 +66,16 @@ struct FrameTiming: Sendable {
     var encodeMs: Double
     var arrived: Double
     var decoded: Double = 0
+    /// GPU work submitted (after waiting for the refresh slot).
+    var committed: Double = 0
 }
 
 /// Thread-safe sink for per-frame timings. Written from the network/decode thread and the Metal
 /// completion handler; read by the HUD four times a second.
 final class Telemetry: Sendable {
     private struct State {
-        var encode = StageRecorder(), decode = StageRecorder(), display = StageRecorder(), total = StageRecorder()
+        var encode = StageRecorder(), decode = StageRecorder(), wait = StageRecorder(), glass = StageRecorder(),
+            total = StageRecorder()
         var halfRttMs = 0.0
         var presented = 0
         var lastSnapshot = Date()
@@ -90,7 +94,9 @@ final class Telemetry: Sendable {
         state.withLock { s in
             s.encode.record(t.encodeMs)
             s.decode.record(decodeMs)
-            s.display.record(displayMs)
+            // Display = waiting for the next refresh slot + rendering, then compositor → glass.
+            s.wait.record(max(0, (t.committed - t.decoded) * 1000))
+            s.glass.record(max(0, (presentedTime - t.committed) * 1000))
             s.total.record(t.encodeMs + s.halfRttMs + decodeMs + displayMs)
             s.presented += 1
         }
@@ -108,7 +114,8 @@ final class Telemetry: Sendable {
                     s.encode.stage("Capture + encode"),
                     .init(name: "Network (½ RTT)", p50: s.halfRttMs, p95: s.halfRttMs),
                     s.decode.stage("Decode"),
-                    s.display.stage("Display"),
+                    s.wait.stage("Wait for refresh"),
+                    s.glass.stage("Render → glass"),
                     s.total.stage("Total"),
                 ],
                 fps: fps, codec: s.codec, rttMs: s.halfRttMs * 2)
