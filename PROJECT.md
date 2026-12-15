@@ -1,0 +1,232 @@
+# Pane — Native Ultra-Low-Latency Remote Desktop for iPadOS
+
+> Working name **Pane**: a pane of glass you look through into another computer.
+> Renaming is cheap until the first TestFlight build (see `README.md` → Renaming).
+
+## 0. North star
+
+**A remote desktop that feels like the iPad *is* the computer, wrapped in native Liquid Glass.**
+The remote desktop goes edge to edge. The UI is a few glass controls that float over it,
+morph between states, and disappear when you don't need them. It uses the full
+M4 iPad Pro 13": 120 Hz ProMotion, Tandem OLED XDR, hardware AV1/HEVC decode,
+Wi-Fi 6E, Magic Keyboard, trackpad, Pencil Pro, and Stage Manager.
+
+Two things matter equally:
+1. **Feel**: latency, frame pacing, and input fidelity.
+2. **Beauty**: a native Liquid Glass interface, clear and calm, with nothing extra.
+
+## 1. Goals
+
+- Native iPadOS 26+ app built in SwiftUI with Liquid Glass. UIKit only where input or Metal needs it. No WebView.
+- Hosts: Windows 10/11 (first) and macOS 14+ (second).
+- 120 fps on ProMotion, using `CAMetalDisplayLink` for frame pacing.
+- Hardware encode and decode end to end. Zero CPU copies in the video hot path.
+- Metal rendering from `CVMetalTextureCache`.
+- Magic Keyboard, trackpad, touch, and Apple Pencil (pressure, tilt, hover, barrel roll).
+- Tailscale-native: direct peer-to-peer. Identity comes from the tailnet (LocalAPI `WhoIs`) plus TLS key pinning.
+- A small, clean codebase with none of the game-streaming extras.
+
+## 2. Non-goals
+
+Browser client · VNC/RDP as primary protocol · game-streaming extras · cloud relay by default ·
+App Store first (TestFlight/sideload first) · copying GPL code (Sunshine/Moonlight are GPL: we may
+*read* them for ideas, never paste).
+
+## 3. Target hardware
+
+- **Client**: iPad Pro 13" M4 (1 TB, 16 GB). Decodes AV1, HEVC, and H.264 in hardware, 10-bit, HDR. Tandem OLED with 1600 nits peak HDR. Wi-Fi 6E. Magic Keyboard. Pencil Pro.
+- **Hosts**: Windows 10/11 with NVIDIA (NVENC), Intel (QSV), or AMD (AMF). macOS 14+ on Apple silicon or Intel.
+
+### How Pane uses the M4
+
+| Capability | How Pane uses it |
+|---|---|
+| 120 Hz ProMotion | `CAMetalDisplayLink` with `preferredFrameRateRange = 120...120` while streaming, and adaptive rate when idle (saves battery) |
+| HW AV1 decode | AV1 is preferred when the host can encode it (RTX 40+, Arc, RDNA3+). It gives the best quality per bit at the same latency |
+| 10-bit / XDR | HEVC Main10 + EDR `CAMetalLayer` (`wantsExtendedDynamicRangeContent`) for HDR desktops (later) |
+| Native resolution | 2752×2064 native panel. Stream at native size when bandwidth allows, so text stays sharp at 1:1 |
+| Stage Manager / multi-window | Each window is one session. Pane follows window resizes and the host resizes its virtual display to match |
+| External display | Stream to an external monitor while the iPad is the trackpad, keyboard, and Pencil surface (later) |
+| Pencil Pro | Hover preview, pressure/tilt/azimuth, barrel roll, squeeze → tool palette |
+| Wi-Fi 6E | Detect the 6 GHz link and raise the bitrate ceiling |
+
+## 4. Competitive bar
+
+Pane must match or beat Sunshine Foundation + Moonlight / VoidLink, and Jump Desktop (Fluid).
+
+Where we win:
+- **Native Liquid Glass UI.** Competitors use ported or custom chrome.
+- **Real 120 Hz desktop streaming**, tuned for text and UI, not just games.
+- **The best Magic Keyboard and trackpad fidelity** on iPad: true pointer capture, every system shortcut sent to the host.
+- **First-class Pencil input** to Windows Ink and macOS tablet events.
+- **Tailscale-native pairing**: no relay, no port forwarding, no PIN dance.
+
+### Honest latency definition
+
+The spec asks for "sub-10 ms stream latency". We define it precisely so we can measure it:
+
+- **Stream latency** = host capture timestamp → frame *submitted for present* on iPad.
+  **Target: p50 < 10 ms, p95 < 14 ms at 1080p120 on a direct LAN/Tailscale path.**
+- **Glass-to-glass** = photon on host monitor → photon on iPad. This includes scanout (≤ 8.3 ms at 120 Hz) and host display pipeline.
+  **Target: p50 < 20 ms**, measured with a photodiode or 240 fps+ camera.
+
+The budget in §9 adds up to ~13–19 ms glass-to-glass. Both numbers are reported, and neither is passed off as the other.
+
+## 5. Architecture
+
+```
+Host:   Capture (GPU) ─► HW Encoder (slices) ─► Packetize + FEC ─► QUIC DATAGRAM ─┐
+                                                                               │  Tailscale (WireGuard, direct)
+iPad:   ProMotion ◄─ Metal draw ◄─ CVMetalTextureCache ◄─ VideoToolbox ◄─ Reassemble ◄┘
+
+iPad:   Keyboard / Trackpad / Touch / Pencil ─► Input encoder ─► reliable QUIC stream ─► Host injection
+```
+
+Principles:
+- Video goes on unreliable QUIC datagrams. Input, clipboard, and control go on reliable streams.
+- **No jitter buffer.** A lost packet must never delay a newer frame. Newest frame wins.
+- FEC (Reed–Solomon per frame) instead of retransmission. Request a keyframe or a reference-frame invalidation on unrecoverable loss.
+- Drop frames rather than buffer them. Lower the resolution or bitrate before adding latency.
+- Direct Tailscale paths only by default. If the path is DERP-relayed, show it clearly in the HUD and lower quality.
+
+## 6. Liquid Glass design system (the main goal)
+
+Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContainer`,
+`.glassEffectID(_:in:)` for morphing, `.buttonStyle(.glass / .glassProminent)`,
+`.backgroundExtensionEffect()`, and the system toolbars/sidebars, which become glass automatically.
+
+### Principles
+1. **Content first.** While streaming, the desktop fills the whole screen. Glass appears only on demand and never sits on top of the content permanently.
+2. **One control surface.** A single small glass **Orb** floats at the edge. You can drag it to any corner and it snaps there. Tap it and it *morphs* (shared `glassEffectID`) into the **Control Bar**. Nothing else floats.
+3. **Glass is for controls, never for content.** No glass on top of glass. Use the system tint sparingly and only for the primary action.
+4. **Motion has meaning.** Morph, don't pop. Use spring animations, and respect Reduce Motion and Reduce Transparency (glass falls back to solid materials).
+5. **Every control is reachable by keyboard.** A configurable "escape chord" (default ⌘⎋) summons the Control Bar without sending keys to the host.
+
+### Screens
+- **Library (home).** `NavigationSplitView`: a glass sidebar lists tailnet devices (online state, OS icon, direct/DERP badge). Detail is a grid of **host cards**: a live blurred thumbnail of the host's last frame behind a glass label. One tap connects. A card zooms into the session (matched geometry → full screen).
+- **Session.** Full-bleed Metal view. The Orb sits in one corner.
+  - **Control Bar** (morphs from the Orb): Display picker · Input mode (Trackpad / Touch / Pencil) · Keyboard · Clipboard · Quality · HUD toggle · Disconnect.
+  - **Latency HUD**: a tiny glass capsule showing `8.7 ms · 120 fps · AV1 · direct`. Tap to expand into per-stage p50/p95 sparklines.
+- **Pairing.** A sheet: "Install Pane Host on your PC" → the host appears automatically over Tailscale → confirm the matching 4-emoji fingerprint on both screens. No codes to type.
+- **Settings.** A standard grouped `Form`. It's boring on purpose.
+
+### Input feel
+- **Trackpad**: pointer lock (`prefersPointerLocked`) streams raw deltas with host-side acceleration. Without lock, absolute positioning. Two-finger scroll sends high-resolution, pixel-precise wheel deltas with momentum.
+- **Keyboard**: `pressesBegan/Ended` with `UIKey.keyCode` (HID usage) is sent straight to scancodes. Capture ⌘-Tab, ⌘-Space, and Globe shortcuts where iPadOS allows. Hardware Esc on the Magic Keyboard.
+- **Touch**: Direct mode (tap = click, long-press = right-click, two-finger pan = scroll) or Trackpad mode (the whole screen is a relative touchpad).
+- **Pencil**: Windows Ink (`InjectSyntheticPointerInput` PT_PEN) and macOS tablet `CGEvent`s. Hover shows a ghost cursor.
+
+## 7. Components
+
+### 7.1 Host core (Rust) — `host/core`
+Session lifecycle · capture/encode orchestration · Quinn QUIC server with datagram pacing ·
+input dispatch · clipboard · telemetry. Rules: no blocking I/O on the async runtime
+(capture and encode run on dedicated OS threads and hand off over lock-free channels), no CPU copies
+in the video path, all protocol types versioned.
+
+### 7.2 Windows host — `host/windows`
+- Capture: DXGI Desktop Duplication (dirty rects, cursor sent as a separate overlay), with Windows Graphics Capture as fallback.
+- Encode: NVENC → QuickSync → AMF. D3D11 textures stay on the GPU. Low-latency presets: no B-frames, infinite GOP with intra-refresh, slices, CBR with a VBV of about one frame.
+- Virtual display: an IddCx driver so we can create a display that exactly matches the iPad resolution at 120 Hz (later; can use an existing MIT/Apache IDD at first).
+- Input: `SendInput` for keys and mouse, synthetic pointer injection for pen and touch.
+
+### 7.3 macOS host — `host/macos`
+ScreenCaptureKit → VideoToolbox (`kVTCompressionPropertyKey_RealTime`, low-latency rate control
+`kVTVideoEncoderSpecification_EnableLowLatencyRateControl`) with IOSurface throughout.
+Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capture overhead than Windows.
+
+### 7.4 iPadOS client (Swift) — `client/iPadOS`
+- **Transport**: Network.framework `NWProtocolQUIC` (`isDatagram = true`, `maxDatagramFrameSize`) carrying ALPN `pane/1`.
+- **Decode**: `VTDecompressionSession` with hardware required, `kVTDecodeFrame_EnableAsynchronousDecompression` off (we want lowest latency, not throughput), and real-time hint.
+- **Render**: `CAMetalLayer` driven by `CAMetalDisplayLink` (iOS 17+). The decoded `CVPixelBuffer` goes to `CVMetalTextureCache` → one YUV→RGB render pass → present immediately. *Not* `AVSampleBufferDisplayLayer` for the primary path, because it has its own timing queue that we can't fully control. Keep it only as a fallback.
+- **ProMotion**: `CADisableMinimumFrameDurationOnPhone` in Info.plist (harmless on iPad) and a 120 Hz frame-rate range on the display link.
+- **Input**: see §6. Controllers via GameController (later).
+- **Telemetry**: per-stage timings, p50/p95, shown in the HUD.
+
+## 8. Wire protocol
+
+### 8.1 Transport
+- QUIC (Quinn host / Network.framework client), TLS 1.3, ALPN `pane/1`.
+- Self-signed certs. Each side pins the other's SPKI hash after pairing. The tailnet identity (`WhoIs` on the host) is checked on every connect.
+- Streams: one bidirectional **control** stream (protobuf, length-prefixed), one **input** stream, and audio (later). Video uses QUIC **DATAGRAM** frames.
+
+### 8.2 Video datagram header (v1, 32 bytes, big-endian)
+
+| Off | Type | Field | Notes |
+|---|---|---|---|
+| 0 | u8 | version | `1` |
+| 1 | u8 | flags | bit0 keyframe · bit1 FEC present · bits2-3 codec (0 H.264, 1 HEVC, 2 AV1) · bit4 HDR · bits5-7 reserved |
+| 2 | u16 | stream_id | display / session stream |
+| 4 | u32 | frame_id | monotonic, wraps |
+| 8 | u16 | shard_index | `< data_shards` = data, otherwise parity |
+| 10 | u16 | data_shards | number of data shards in the frame |
+| 12 | u16 | parity_shards | 0 if no FEC |
+| 14 | u16 | payload_len | real bytes in this shard (parity/last shard is padded) |
+| 16 | u64 | capture_ts_us | host monotonic clock |
+| 24 | u64 | encode_ts_us | host monotonic clock |
+| 32 | u8[] | payload | |
+
+**Changes from the original spec draft, and why:**
+- `packet_count` became `data_shards` + `parity_shards`. FEC can't work unless the receiver knows the block shape.
+- `payload_len` shrank from u32 to u16. A datagram can never exceed 64 KB, and the 2 bytes saved pay for `parity_shards`.
+
+**Shard size**: Tailscale's tunnel MTU is 1280. After inner IP/UDP, QUIC short header, AEAD tag, and DATAGRAM framing, about 1200 B is left. Subtract the 32 B header and roughly **1150–1180 B of payload per shard** remains. The real value is computed at runtime from `Connection::max_datagram_size()` and never hard-coded.
+
+**Rules**: every datagram is self-contained. The receiver tolerates reordering and loss. When a newer frame completes, every older incomplete frame is dropped. VideoToolbox decodes whole access units, so "never wait for a complete frame" means **never wait for an *older* frame, and decode the moment a frame becomes recoverable** (data shards, or data plus parity, are enough). It does not mean partial-frame decoding.
+
+### 8.3 Control messages (protobuf) — `protocol/proto/pane.proto`
+`Hello`, `PairRequest`, `PairResponse`, `SessionStart`, `VideoConfig`, `KeyframeRequest`,
+`InputEvent`, `ClipboardUpdate`, `AudioConfig`, `StatsReport`, `Disconnect`.
+Each message is wrapped in an `Envelope` that carries `protocol_version`.
+
+### 8.4 Input events
+Key down/up (HID usage + modifiers + optional text) · pointer move (absolute/relative), buttons,
+high-res scroll · touch begin/move/end with pressure, tilt, and radius · pencil hover, pressure, tilt,
+azimuth, barrel roll · gamepad state.
+
+## 9. Latency budget (1080p120)
+
+| Stage | Budget |
+|---|---|
+| Capture | 1–2 ms |
+| Encode | 2–4 ms |
+| Network | 0.5–2 ms |
+| Decode | 1–2 ms |
+| Metal draw | 0.5–1 ms |
+| Display scanout | ≤ 8.3 ms |
+
+Rules: no queue between decode and draw (one "latest frame" slot that gets overwritten). Never block on
+vsync before submitting. Instrument every stage. Report p50 and p95. Validate with a photodiode or high-speed camera.
+
+## 10. Milestones
+
+| M | Scope | Where |
+|---|---|---|
+| **M0** | Repo, protocol crate (header, reassembly, FEC) with tests, `.proto`, client skeleton | Windows ✅ |
+| **M1** | Windows host: DXGI capture → NVENC H.264 → QUIC datagrams. CLI loopback receiver that decodes and saves frames | Windows |
+| **M2** | iPad: QUIC connect → VideoToolbox → Metal at 120 Hz. Latency HUD. **First pixels on the iPad** | Mac (Xcode build + device install) |
+| **M3** | Input: keyboard, trackpad pointer lock, touch modes. Clipboard | Windows (host) + Mac (client) |
+| **M4** | Liquid Glass polish: Library, Orb → Control Bar morph, pairing over Tailscale | Mac |
+| **M5** | HEVC/AV1, 1440p/native-res, multi-monitor, reconnect without dropping the session | both |
+| Later | Pencil Pro, audio, file drag-drop, virtual displays (IDD), HDR/EDR, controllers, macOS host, multi-window | |
+
+**Work split**: everything in Rust (protocol, host core, Windows host, test tools) is built and tested on this Windows PC.
+Swift is *written* here, but building and running it needs Xcode on the MacBook Air. Every Swift
+change is batched so one Mac session can build, fix, and install it. The Swift header parser is
+checked against the same golden test vector as the Rust one (`protocol/testdata/`).
+
+## 11. Repository layout
+
+```
+pane/
+├── PROJECT.md · README.md
+├── docs/            architecture.md · protocol.md · latency-budget.md
+├── protocol/        Rust crate `pane-protocol` + proto/pane.proto + testdata/
+├── host/
+│   ├── core/        session, QUIC server, pacing (Rust)
+│   ├── windows/     DXGI + NVENC/QSV/AMF + SendInput
+│   ├── macos/       ScreenCaptureKit + VideoToolbox + CGEvent
+│   └── cli/         pane-host binary + test receiver
+└── client/iPadOS/   project.yml (XcodeGen) + App/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/
+```
+(`vendor/glass` from the original draft was removed. Nothing there was licensed for inclusion.)
