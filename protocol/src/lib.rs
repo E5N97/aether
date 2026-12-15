@@ -3,7 +3,9 @@
 //! * [`header`] — the 32-byte v1 video datagram header (see PROJECT.md §8.2).
 //! * [`packetize`] — split an encoded access unit into self-contained datagrams.
 //! * [`reassembly`] — loss/reorder-tolerant, newest-frame-wins frame reassembly.
+//! * [`audio`] — the 16-byte PCM audio datagram header (first byte 0xA5, never a video version).
 
+pub mod audio;
 pub mod control;
 pub mod fec;
 pub mod header;

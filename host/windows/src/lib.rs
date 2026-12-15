@@ -2,6 +2,7 @@
 //! Every image stays on the GPU; only the compressed bitstream reaches the CPU.
 
 pub mod amf;
+pub mod audio;
 pub mod capture;
 pub mod convert;
 pub mod display;
@@ -9,6 +10,8 @@ pub mod pipeline;
 pub mod tray;
 pub mod input;
 pub mod vdd;
+pub mod edid;
+pub mod cursor;
 
 pub use pipeline::{EncodedFrame, Pipeline, PipelineConfig};
 

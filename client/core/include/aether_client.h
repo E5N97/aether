@@ -64,6 +64,16 @@ AetherSession *aether_connect(const char *addr, const AetherOptions *options, co
                               AetherFrameCallback on_frame, AetherEventCallback on_event);
 void aether_request_keyframe(AetherSession *session);
 
+// Audio: 48 kHz stereo signed 16-bit, interleaved; `frames` sample frames (normally 240 = 5 ms),
+// so `pcm` holds frames * 2 samples, valid only during the callback. `seq` increments by one per
+// frame (a gap = lost frames); `capture_us` is the host clock. Runs on the network thread with the
+// ctx given to aether_connect. Set it right after aether_connect (thread-safe); NULL = off.
+typedef void (*AetherAudioCallback)(void *ctx, uint32_t seq, uint64_t capture_us, const int16_t *pcm, size_t frames);
+void aether_set_audio_callback(AetherSession *s, AetherAudioCallback cb);
+
+// true: the iPad locked its pointer (no iPad cursor), so the host draws the PC cursor into the video.
+void aether_set_host_cursor(AetherSession *session, bool host_draws);
+
 // Input. Keys are USB HID usages (page 0x07); modifiers: shift 1, ctrl 2, alt 4, cmd 8, caps 16.
 void aether_send_key(AetherSession *session, uint32_t hid_usage, bool down, uint32_t modifiers);
 void aether_send_pointer(AetherSession *session, float x, float y);          // 0..1 of the stream

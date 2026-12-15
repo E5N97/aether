@@ -1,11 +1,13 @@
 //! DXGI Desktop Duplication. Wakes the instant DWM composes a new desktop image and hands back
-//! the GPU texture plus the QPC time it was presented — that is our capture timestamp.
+//! the GPU texture plus the QPC time it was presented: that is our capture timestamp. Cursor
+//! position and shape changes come with it (the desktop image itself has no cursor).
 
+use crate::cursor::Shape;
 use windows::core::{Interface, Result};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::{
     IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
-    DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
 };
 
 pub struct Capture {
@@ -13,19 +15,32 @@ pub struct Capture {
     output: IDXGIOutput1,
     device: ID3D11Device,
     holding: bool,
+    shape_buf: Vec<u8>,
+}
+
+/// Cursor news from one acquire.
+#[derive(Default)]
+pub struct Pointer {
+    /// (visible, x, y): new position (top-left of the cursor image), if it changed.
+    pub position: Option<(bool, i32, i32)>,
+    pub shape: Option<Shape>,
+    /// When the cursor last changed (QPC), 0 if it did not.
+    pub qpc: i64,
 }
 
 pub enum Next {
     /// New desktop image. Valid until `release()`; `present_qpc` = when DWM presented it.
-    Frame { texture: ID3D11Texture2D, present_qpc: i64 },
-    /// Nothing changed within the timeout (or only the pointer moved).
+    Frame { texture: ID3D11Texture2D, present_qpc: i64, pointer: Pointer },
+    /// Only the cursor changed.
+    Pointer(Pointer),
+    /// Nothing changed within the timeout.
     Idle,
 }
 
 impl Capture {
     pub fn new(device: &ID3D11Device, output: &IDXGIOutput1) -> Result<Self> {
         let dup = unsafe { output.DuplicateOutput(device)? };
-        Ok(Capture { dup, output: output.clone(), device: device.clone(), holding: false })
+        Ok(Capture { dup, output: output.clone(), device: device.clone(), holding: false, shape_buf: Vec::new() })
     }
 
     pub fn next(&mut self, timeout_ms: u32) -> Result<Next> {
@@ -43,11 +58,35 @@ impl Capture {
             Err(e) => return Err(e),
         }
         self.holding = true;
+
+        let mut pointer = Pointer::default();
+        if info.LastMouseUpdateTime != 0 {
+            pointer.qpc = info.LastMouseUpdateTime;
+            let p = info.PointerPosition;
+            pointer.position = Some((p.Visible.as_bool(), p.Position.x, p.Position.y));
+        }
+        if info.PointerShapeBufferSize > 0 {
+            self.shape_buf.resize(info.PointerShapeBufferSize as usize, 0);
+            let mut needed = 0u32;
+            let mut si = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+            let ok = unsafe {
+                self.dup.GetFramePointerShape(
+                    self.shape_buf.len() as u32,
+                    self.shape_buf.as_mut_ptr() as *mut _,
+                    &mut needed,
+                    &mut si,
+                )
+            };
+            if ok.is_ok() {
+                pointer.shape = Some(Shape { kind: si.Type, width: si.Width, height: si.Height, pitch: si.Pitch, data: self.shape_buf.clone() });
+            }
+        }
+
         if info.LastPresentTime == 0 {
-            return Ok(Next::Idle); // pointer-only update; cursor is sent separately (M3)
+            return Ok(if pointer.position.is_some() || pointer.shape.is_some() { Next::Pointer(pointer) } else { Next::Idle });
         }
         let texture = res.unwrap().cast::<ID3D11Texture2D>()?;
-        Ok(Next::Frame { texture, present_qpc: info.LastPresentTime })
+        Ok(Next::Frame { texture, present_qpc: info.LastPresentTime, pointer })
     }
 
     /// Give the image back to DWM. Call as soon as the GPU work reading it has been queued.

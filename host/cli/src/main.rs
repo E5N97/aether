@@ -135,6 +135,9 @@ enum Cmd {
         /// Move the host pointer to the centre of the stream (input path check).
         #[arg(long, hide = true)]
         test_input: bool,
+        /// Write the received audio to this WAV file (48 kHz stereo s16), and report its level.
+        #[arg(long, hide = true)]
+        audio_out: Option<PathBuf>,
     },
 }
 
@@ -205,14 +208,14 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Serve { enc, bind, fec, fec_min } => serve(enc, bind, fec, fec_min).await,
-        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input } => {
+        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out } => {
             let mut mode = aether_client::Mode::default();
             if let Some(v) = virtual_display {
                 let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
                 let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
                 mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only };
             }
-            recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input)
+            recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out)
         }
     }
 }
@@ -374,9 +377,10 @@ async fn session(
 
     // A display of the iPad's own size and refresh rate, so Windows lays out for it 1:1.
     let mut virtual_display = None;
+    let device = name.to_string();
     if start.virtual_display && start.width > 0 && start.height > 0 {
         let (w, h, hz, only) = (start.width, start.height, start.refresh_hz.clamp(30, 240), start.only_display);
-        match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
+        match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only, &device).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
             Ok((vd, info)) => {
                 println!("  virtual display {} {}x{} @ {} Hz{}", info.device_name, info.width, info.height, info.refresh_hz, if only { ", other monitors off" } else { "" });
                 cfg.display = info.index;
@@ -419,13 +423,16 @@ async fn session(
         detail: format!("{} {}x{} @ {} fps", enc.codec.name(), vc.width, vc.height, vc.fps),
     });
     ctl::write(&mut send, Msg::VideoConfig(vc)).await?;
+    let audio = start_audio(&mut send, conn).await; // PC sound → audio datagrams; None if unavailable
 
     let force = pipeline.force_idr.clone();
+    let draw_cursor = pipeline.draw_cursor.clone();
     let control = tokio::spawn(async move {
         let mut inj = rect.map(input::Injector::new);
         loop {
             match ctl::read(&mut recv).await {
                 Ok(Msg::KeyframeRequest(_)) => force.store(true, Ordering::Release),
+                Ok(Msg::CursorMode(m)) => draw_cursor.store(m.host_draws, Ordering::Relaxed),
                 Ok(Msg::Input(ev)) => {
                     if let (Some(inj), Some(e)) = (inj.as_mut(), ev.event) {
                         inject(inj, e);
@@ -465,6 +472,7 @@ async fn session(
         }
     }
     control.abort();
+    drop(audio);
     drop(pipeline);
     if let Some(vd) = virtual_display {
         // Restoring the user's monitors blocks for a moment.
@@ -472,6 +480,39 @@ async fn session(
     }
     println!("client disconnected");
     Ok(())
+}
+
+/// Announce the audio stream and start WASAPI loopback capture; every 5 ms frame goes out as an
+/// audio datagram straight from the capture thread. Audio is optional: on failure, log and stream
+/// video only.
+async fn start_audio(
+    send: &mut aether_host_core::quinn::SendStream,
+    conn: &aether_host_core::quinn::Connection,
+) -> Option<aether_host_windows::audio::AudioCapture> {
+    use aether_host_windows::audio::AudioCapture;
+    let ac = pb::AudioConfig { sample_rate: 48_000, channels: 2, frame_ms: 5 };
+    if let Err(e) = ctl::write(send, Msg::AudioConfig(ac)).await {
+        println!("  audio off: {e:#}");
+        return None;
+    }
+    let mut sender = aether_host_core::sender::AudioSender::new(conn.clone());
+    let sink: aether_host_windows::audio::FrameSink = Box::new(move |ts, pcm| {
+        let _ = sender.send(ts, pcm); // only fails once the connection is gone
+    });
+    match tokio::task::spawn_blocking(move || AudioCapture::start(sink)).await {
+        Ok(Ok(cap)) => {
+            println!("  audio {}, 5 ms PCM datagrams", cap.description);
+            Some(cap)
+        }
+        Ok(Err(e)) => {
+            println!("  audio unavailable, streaming without sound: {e:#}");
+            None
+        }
+        Err(e) => {
+            println!("  audio unavailable: {e}");
+            None
+        }
+    }
 }
 
 fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
@@ -522,6 +563,65 @@ struct RecvState {
     closed: Option<String>,
     quiet: bool,
     write_error: Option<String>,
+    audio: RecvAudio,
+}
+
+/// Audio seen by the test receiver.
+#[derive(Default)]
+struct RecvAudio {
+    pcm: Vec<i16>,
+    frames: u64,
+    lost: u64,
+    last_seq: Option<u32>,
+    latency: Stage,
+    /// Record samples (only with --audio-out).
+    keep: bool,
+}
+
+impl RecvAudio {
+    fn push(&mut self, seq: u32, capture_us: u64, pcm: &[i16]) {
+        if let Some(last) = self.last_seq {
+            let gap = seq.wrapping_sub(last).wrapping_sub(1);
+            if gap < 1000 { self.lost += gap as u64; }
+        }
+        self.last_seq = Some(seq);
+        self.frames += 1;
+        self.latency.record_us(clock::now_us() as i64 - capture_us as i64);
+        if self.keep { self.pcm.extend_from_slice(pcm); }
+    }
+
+    /// Write a 48 kHz stereo s16 WAV and print what was received.
+    fn report(&self, path: &std::path::Path) -> Result<()> {
+        let data_len = (self.pcm.len() * 2) as u32;
+        let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
+        w.write_all(b"RIFF")?;
+        w.write_all(&(36 + data_len).to_le_bytes())?;
+        w.write_all(b"WAVEfmt ")?;
+        w.write_all(&16u32.to_le_bytes())?;
+        w.write_all(&1u16.to_le_bytes())?; // PCM
+        w.write_all(&2u16.to_le_bytes())?;
+        w.write_all(&48_000u32.to_le_bytes())?;
+        w.write_all(&(48_000u32 * 4).to_le_bytes())?;
+        w.write_all(&4u16.to_le_bytes())?;
+        w.write_all(&16u16.to_le_bytes())?;
+        w.write_all(b"data")?;
+        w.write_all(&data_len.to_le_bytes())?;
+        for s in &self.pcm {
+            w.write_all(&s.to_le_bytes())?;
+        }
+        w.flush()?;
+        let peak = self.pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        let nonzero = self.pcm.iter().filter(|&&s| s != 0).count();
+        let rms = (self.pcm.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / self.pcm.len().max(1) as f64).sqrt();
+        let db = |v: f64| if v > 0.0 { format!("{:.1} dBFS", 20.0 * (v / 32768.0).log10()) } else { "silent".into() };
+        println!(
+            "audio: {} frames ({} sample frames, {:.2} s), lost {}, peak {} ({}), rms {}, non-zero samples {}, capture→received {}",
+            self.frames, self.pcm.len() / 2, self.pcm.len() as f64 / 2.0 / 48_000.0, self.lost, peak, db(peak as f64), db(rms), nonzero,
+            self.latency.summary()
+        );
+        println!("saved {}", path.display());
+        Ok(())
+    }
 }
 
 struct RecvHandler(Arc<Mutex<RecvState>>);
@@ -549,6 +649,10 @@ impl aether_client::Handler for RecvHandler {
         if let Some(w) = s.file.as_mut() {
             if let Err(e) = w.write_all(f.data) { s.write_error = Some(e.to_string()); }
         }
+    }
+
+    fn audio(&mut self, seq: u32, capture_us: u64, pcm: &[i16]) {
+        self.0.lock().unwrap().audio.push(seq, capture_us, pcm);
     }
 
     fn event(&mut self, e: aether_client::Event<'_>) {
@@ -579,9 +683,9 @@ impl aether_client::Handler for RecvHandler {
     }
 }
 
-fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool) -> Result<()> {
+fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>) -> Result<()> {
     let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
-    let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, ..Default::default() }));
+    let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, audio: RecvAudio { keep: audio_out.is_some(), ..Default::default() }, ..Default::default() }));
     let cfg = aether_client::Config {
         addr: addr.to_string(),
         display,
@@ -632,6 +736,9 @@ fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss
     );
     if let Some(p) = out {
         println!("saved {}", p.display());
+    }
+    if let Some(p) = audio_out {
+        s.audio.report(&p)?;
     }
     Ok(())
 }

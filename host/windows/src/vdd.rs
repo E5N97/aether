@@ -35,8 +35,6 @@ use windows::Win32::System::IO::DeviceIoControl;
 const INTERFACE: GUID = GUID::from_u128(0xDA9F8C2B_7E4F_49A1_9D4E_6F2B0E1A0C4D);
 const IOCTL_VDD_COMMAND: u32 = 0x0022_A000; // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_BUFFERED, FILE_WRITE_DATA)
 const IOCTL_VDD_PING: u32 = 0x0022_6004; //    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_READ_ACCESS)
-/// Fixed monitor id, so Windows remembers this display's settings between sessions.
-const MONITOR_GUID: &str = "{6b1f3c2e-5a7d-4e90-9c1a-ae7e4e2a1001}";
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 
@@ -225,15 +223,24 @@ fn restore_file() -> Option<std::path::PathBuf> {
 pub struct VirtualDisplay {
     driver: Driver,
     saved: Layout,
+    naming: Option<Naming>,
     /// `\\.\DISPLAYn` of the virtual monitor.
     pub device_name: String,
 }
 
 impl VirtualDisplay {
     /// Create a `width`×`height`@`refresh` display; with `only`, turn every other display off.
-    pub fn create(width: u32, height: u32, refresh: u32, only: bool) -> Result<VirtualDisplay> {
+    /// `device` names the monitor in Windows ("iPad Pro 13-inch (M4)").
+    pub fn create(width: u32, height: u32, refresh: u32, only: bool, device: &str) -> Result<VirtualDisplay> {
         recover(); // a previous session that died mid-stream
-        let driver = Driver::open()?;
+        let mut driver = Driver::open()?;
+        let naming = match name_monitor(&mut driver, device, width, height) {
+            Ok(n) => Some(n),
+            Err(e) => {
+                eprintln!("display keeps the driver's name: {e:#}");
+                None
+            }
+        };
         let saved = Layout::current()?;
         if let Some(f) = restore_file() {
             let _ = std::fs::write(f, saved.to_bytes());
@@ -241,7 +248,10 @@ impl VirtualDisplay {
         let before: Vec<String> = display::list()?.into_iter().map(|d| d.device_name).collect();
 
         driver.command(&format!("SETMODES {width}x{height}x{refresh}"))?;
-        driver.command(&format!("CREATEMONITOR {MONITOR_GUID}"))?;
+        // A GUID per device: the driver derives the EDID serial from it, so Windows remembers
+        // scale and arrangement separately for each iPad / iPhone.
+        let s = crate::edid::serial(device);
+        driver.command(&format!("CREATEMONITOR {{6b1f3c2e-5a7d-4e90-9c1a-{s:08x}{:04x}}}", width as u16))?;
 
         // Wait for Windows to attach the new monitor to the desktop.
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -255,7 +265,7 @@ impl VirtualDisplay {
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        let vd = VirtualDisplay { driver, saved, device_name };
+        let vd = VirtualDisplay { driver, saved, naming, device_name };
         vd.set_mode(width, height, refresh);
         if only {
             let now = Layout::current()?;
@@ -300,10 +310,147 @@ impl Drop for VirtualDisplay {
             extend_all();
         }
         let _ = self.driver.command("DESTROYMONITOR");
+        if let Some(n) = self.naming.take() {
+            n.restore(&self.driver);
+        }
         if let Some(f) = restore_file() {
             let _ = std::fs::remove_file(f);
         }
     }
+}
+
+/// What naming the monitor changed in the driver's config, so it can be put back.
+struct Naming {
+    edid_path: std::path::PathBuf,
+    backup: Option<Vec<u8>>,
+    was_enabled: bool,
+}
+
+impl Naming {
+    fn restore(self, driver: &Driver) {
+        let _ = match &self.backup {
+            Some(b) => std::fs::write(&self.edid_path, b),
+            None => std::fs::remove_file(&self.edid_path),
+        };
+        if !self.was_enabled {
+            set_custom_edid_flag(false);
+        }
+        let _ = driver.command("RELOAD_DRIVER");
+        eprintln!("display name: restored the driver's own EDID");
+        if let Some(f) = naming_file() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut b = vec![self.was_enabled as u8, self.backup.is_some() as u8];
+        b.extend(self.backup.iter().flatten());
+        b
+    }
+
+    fn from_bytes(edid_path: std::path::PathBuf, b: &[u8]) -> Option<Naming> {
+        Some(Naming { edid_path, was_enabled: *b.first()? != 0, backup: (*b.get(1)? != 0).then(|| b[2..].to_vec()) })
+    }
+}
+
+fn naming_file() -> Option<std::path::PathBuf> {
+    restore_file().map(|f| f.with_file_name("display-name-restore.bin"))
+}
+
+fn reg_value(name: &str) -> Option<Vec<u8>> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_ANY};
+    let key: Vec<u16> = "SOFTWARE\\ZakoTech\\ZakoDisplayAdapter".encode_utf16().chain(Some(0)).collect();
+    let val: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut size = 0u32;
+    unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(val.as_ptr()), RRF_RT_ANY, None, None, Some(&mut size)).ok().ok()?;
+        let mut buf = vec![0u8; size as usize];
+        RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(val.as_ptr()), RRF_RT_ANY, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size))
+            .ok()
+            .ok()?;
+        buf.truncate(size as usize);
+        Some(buf)
+    }
+}
+
+/// The driver's config folder (`VDDPATH`; Sunshine Foundation points it at its config dir).
+fn config_dir() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("ZAKOVDDPATH") {
+        return Some(p.into());
+    }
+    let b = reg_value("VDDPATH")?;
+    let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    Some(String::from_utf16_lossy(&w).into())
+}
+
+/// Set (`on`) or remove the driver's CUSTOMEDID registry override.
+fn set_custom_edid_flag(on: bool) -> bool {
+    use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_DWORD};
+    let key: Vec<u16> = "SOFTWARE\\ZakoTech\\ZakoDisplayAdapter".encode_utf16().chain(Some(0)).collect();
+    let val: Vec<u16> = "CUSTOMEDID".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        if on {
+            let one = 1u32.to_le_bytes();
+            RegSetKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(val.as_ptr()), REG_DWORD.0, Some(one.as_ptr() as *const _), 4).is_ok()
+        } else {
+            RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(val.as_ptr())).is_ok()
+        }
+    }
+}
+
+fn custom_edid_enabled(dir: &std::path::Path) -> bool {
+    if let Some(v) = reg_value("CUSTOMEDID") {
+        return v.first().is_some_and(|&b| b != 0);
+    }
+    std::fs::read_to_string(dir.join("vdd_settings.xml"))
+        .map(|x| x.to_lowercase().replace(char::is_whitespace, "").contains("<customedid>true"))
+        .unwrap_or(false)
+}
+
+/// Serve an EDID named after `device` and reload the driver so the next monitor uses it.
+fn name_monitor(driver: &mut Driver, device: &str, width: u32, height: u32) -> Result<Naming> {
+    if device.is_empty() {
+        bail!("no device name");
+    }
+    if reg_value("CUSTOMEDID").is_some_and(|v| v.first() == Some(&0)) {
+        bail!("custom EDIDs are switched off in the driver's registry settings");
+    }
+    let dir = config_dir().context("driver config folder not found")?;
+    let edid_path = dir.join("user_edid.bin");
+    // Physical size from the panel's pixel density, so Windows recommends a sensible scale.
+    let ppi = if device.starts_with("iPhone") { 460.0 } else { 264.0 };
+    let cm = |px: u32| (px as f64 / ppi * 2.54).round().clamp(1.0, 255.0) as u8;
+    let edid = crate::edid::build(device, cm(width), cm(height));
+    let naming = Naming { backup: std::fs::read(&edid_path).ok(), was_enabled: custom_edid_enabled(&dir), edid_path: edid_path.clone() };
+    if naming.was_enabled && naming.backup.as_deref() == Some(&edid[..]) {
+        return Ok(naming); // already serving this device's EDID
+    }
+    if let Some(f) = naming_file() {
+        std::fs::write(f, naming.to_bytes()).context("save restore point")?;
+    }
+    std::fs::write(&edid_path, edid).context("write user_edid.bin")?;
+    // The driver's own CUSTOMEDID command saves the flag to vdd_settings.xml, which it cannot
+    // write (Program Files) when running as a low-privilege driver host, so the flag is lost on
+    // reload. The registry value of the same name takes precedence and we can set it.
+    if !naming.was_enabled && !set_custom_edid_flag(true) {
+        bail!("could not set the driver's CUSTOMEDID registry value");
+    }
+    driver.command("RELOAD_DRIVER")?;
+    eprintln!("display name: \"{}\" (custom EDID, driver reloaded)", crate::edid::short_name(device));
+    // The reload restarts the device: reopen the control interface once it is back.
+    std::thread::sleep(Duration::from_millis(800));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Ok(d) = Driver::open() {
+            *driver = d;
+            break;
+        }
+        if Instant::now() > deadline {
+            bail!("driver did not come back after reloading");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(naming)
 }
 
 fn extend_all() {
@@ -316,7 +463,10 @@ fn extend_all() {
 /// Safe to call any time: does nothing unless a restore file exists.
 pub fn recover() {
     let Some(f) = restore_file() else { return };
-    let Ok(bytes) = std::fs::read(&f) else { return };
+    let Ok(bytes) = std::fs::read(&f) else {
+        recover_naming();
+        return;
+    };
     eprintln!("restoring displays from an interrupted session");
     if let Ok(d) = Driver::open() {
         let _ = d.command("DESTROYMONITOR");
@@ -327,4 +477,16 @@ pub fn recover() {
         _ => extend_all(),
     }
     let _ = std::fs::remove_file(f);
+    recover_naming();
+}
+
+fn recover_naming() {
+    let (Some(f), Some(dir)) = (naming_file(), config_dir()) else { return };
+    let Ok(b) = std::fs::read(&f) else { return };
+    match (Naming::from_bytes(dir.join("user_edid.bin"), &b), Driver::open()) {
+        (Some(n), Ok(d)) => n.restore(&d),
+        _ => {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }

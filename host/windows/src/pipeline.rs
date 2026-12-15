@@ -2,7 +2,7 @@
 //! the first CCD of the Ryzen (cores share one L3, no cross-CCD hops). Never touches the async
 //! runtime; hands finished access units over a bounded channel (newest wins when full).
 
-use crate::{amf, capture, clock, convert, display};
+use crate::{amf, capture, clock, convert, cursor, display};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -41,6 +41,8 @@ pub struct VideoInfo {
 pub struct Pipeline {
     pub info: VideoInfo,
     pub force_idr: Arc<AtomicBool>,
+    /// Draw the PC cursor into the video (the client has locked its pointer and shows none).
+    pub draw_cursor: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -66,10 +68,12 @@ impl Pipeline {
         let d = displays.get(cfg.display).ok_or("no such display")?.clone();
         let info = VideoInfo { width: d.width & !1, height: d.height & !1, fps: d.refresh_hz.max(30) };
         let force_idr = Arc::new(AtomicBool::new(true));
+        let draw_cursor = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
 
         let (fi, st, w, h, fps) = (force_idr.clone(), stop.clone(), info.width, info.height, info.fps);
+        let dc = draw_cursor.clone();
         let thread = std::thread::Builder::new()
             .name("aether-media".into())
             .spawn(move || {
@@ -81,7 +85,7 @@ impl Pipeline {
                     let enc = amf::Encoder::new(&gpu.device, amf::EncoderConfig { codec: cfg.codec, width: w, height: h, fps, bitrate_bps: cfg.bitrate_bps })?;
                     Ok((gpu, cap, conv, enc))
                 };
-                let (_gpu, mut cap, mut conv, mut enc) = match setup() {
+                let (gpu, mut cap, mut conv, mut enc) = match setup() {
                     Ok(v) => {
                         let _ = ready_tx.send(Ok(()));
                         v
@@ -92,22 +96,82 @@ impl Pipeline {
                     }
                 };
 
+                // Every desktop frame passes through the overlay so the cursor can be drawn on
+                // (or not) at any moment. Without it, frames go straight to the converter.
+                let mut overlay = match cursor::Overlay::new(&gpu.device, &gpu.context) {
+                    Ok(o) => Some(o),
+                    Err(e) => {
+                        eprintln!("cursor overlay unavailable: {e}");
+                        None
+                    }
+                };
+                let mut pointer_visible = false;
+                let mut drawn = false; // was the cursor in the last encoded frame?
                 let mut bitstream = Vec::with_capacity(1 << 20);
                 let mut last_nv12 = None;
                 let mut last_sent = Instant::now();
                 let frame_ms = (1000 / fps).max(1);
                 while !st.load(Ordering::Relaxed) {
+                    let draw = dc.load(Ordering::Relaxed);
+                    let mut apply = |p: &capture::Pointer, ov: &mut cursor::Overlay| {
+                        if let Some((v, x, y)) = p.position {
+                            pointer_visible = v;
+                            ov.pos = (x, y);
+                        }
+                        if let Some(s) = &p.shape {
+                            if let Err(e) = ov.set_shape(s) {
+                                eprintln!("cursor shape: {e}");
+                            }
+                        }
+                    };
                     let (nv12, capture_us) = match cap.next(frame_ms) {
-                        Ok(capture::Next::Frame { texture, present_qpc }) => {
-                            let t = match conv.convert(&texture) {
+                        Ok(capture::Next::Frame { texture, present_qpc, pointer }) => {
+                            let t = match overlay.as_mut() {
+                                Some(ov) => {
+                                    apply(&pointer, ov);
+                                    ov.visible = draw && pointer_visible;
+                                    ov.set_desktop(&texture).and_then(|_| ov.compose()).and_then(|c| conv.convert(&c))
+                                }
+                                None => conv.convert(&texture),
+                            };
+                            cap.release(); // GPU work is queued; hand the image back to DWM now
+                            let t = match t {
                                 Ok(t) => t,
                                 Err(e) => {
                                     eprintln!("convert: {e}");
                                     continue;
                                 }
                             };
-                            cap.release(); // GPU work is queued; hand the image back to DWM now
+                            drawn = draw;
                             (t, clock::qpc_to_us(present_qpc))
+                        }
+                        // Cursor moved over a still desktop: redraw only if it is in the video.
+                        Ok(capture::Next::Pointer(pointer)) => {
+                            let Some(ov) = overlay.as_mut() else { continue };
+                            apply(&pointer, ov);
+                            cap.release();
+                            if !(draw || drawn) || !ov.has_desktop() {
+                                continue;
+                            }
+                            ov.visible = draw && pointer_visible;
+                            drawn = draw;
+                            match ov.compose().and_then(|c| conv.convert(&c)) {
+                                Ok(t) => (t, clock::qpc_to_us(pointer.qpc)),
+                                Err(e) => {
+                                    eprintln!("convert: {e}");
+                                    continue;
+                                }
+                            }
+                        }
+                        // Cursor drawing switched on/off over a still desktop: redraw once.
+                        Ok(capture::Next::Idle) if draw != drawn && overlay.as_ref().is_some_and(|o| o.has_desktop()) => {
+                            let ov = overlay.as_mut().unwrap();
+                            ov.visible = draw && pointer_visible;
+                            drawn = draw;
+                            match ov.compose().and_then(|c| conv.convert(&c)) {
+                                Ok(t) => (t, clock::now_us()),
+                                Err(_) => continue,
+                            }
                         }
                         Ok(capture::Next::Idle) => {
                             let due = cfg.idle_refresh_ms > 0 && last_sent.elapsed() >= Duration::from_millis(cfg.idle_refresh_ms);
@@ -146,7 +210,7 @@ impl Pipeline {
             })?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Pipeline { info, force_idr, stop, thread: Some(thread) }),
+            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, stop, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e.into())

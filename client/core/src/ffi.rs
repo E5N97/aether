@@ -6,6 +6,8 @@
 use crate::{Config, Event, Frame, Handler, Mode, Session, Stats};
 use aether_protocol::control::{pb, Msg};
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 #[repr(C)]
 pub struct AetherFrame {
@@ -27,15 +29,21 @@ pub const AETHER_EVENT_ERROR: i32 = 5; //     text = error; final event
 
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
 pub type EventCb = extern "C" fn(ctx: *mut c_void, kind: i32, text: *const c_char, stats: *const Stats);
+/// `pcm` holds `frames` × 2 interleaved s16 samples (stereo, 48 kHz).
+pub type AudioCb = extern "C" fn(ctx: *mut c_void, seq: u32, capture_us: u64, pcm: *const i16, frames: usize);
 
 struct Ctx(*mut c_void);
 // The context pointer is owned by the caller, who promises it outlives the session.
 unsafe impl Send for Ctx {}
 
+/// The audio callback, settable at any time from any thread (0 = none).
+type AudioSlot = Arc<AtomicUsize>;
+
 struct FfiHandler {
     ctx: Ctx,
     on_frame: FrameCb,
     on_event: EventCb,
+    on_audio: AudioSlot,
     last: Stats,
 }
 
@@ -58,6 +66,15 @@ impl Handler for FfiHandler {
             encode_us: f.encode_us,
         };
         (self.on_frame)(self.ctx.0, &af);
+    }
+
+    fn audio(&mut self, seq: u32, capture_us: u64, pcm: &[i16]) {
+        let p = self.on_audio.load(Ordering::Acquire);
+        if p != 0 {
+            // SAFETY: only ever stored from a valid `AudioCb` in `aether_set_audio_callback`.
+            let cb: AudioCb = unsafe { std::mem::transmute::<usize, AudioCb>(p) };
+            cb(self.ctx.0, seq, capture_us, pcm.as_ptr(), pcm.len() / 2);
+        }
     }
 
     fn event(&mut self, e: Event<'_>) {
@@ -87,7 +104,7 @@ impl Handler for FfiHandler {
 }
 
 /// Opaque session handle.
-pub struct AetherSession(Session);
+pub struct AetherSession(Session, AudioSlot);
 
 /// What to stream. Zero width/height = the host display as it is.
 #[repr(C)]
@@ -139,8 +156,22 @@ pub unsafe extern "C" fn aether_connect(
         only_display: o.only_display,
     };
     let cfg = Config { addr, display: o.display, device_name, os: "iPadOS".into(), loss: None, mode };
-    let h = FfiHandler { ctx: Ctx(ctx), on_frame, on_event, last: Stats::default() };
-    Box::into_raw(Box::new(AetherSession(Session::start(cfg, h))))
+    let on_audio = AudioSlot::default();
+    let h = FfiHandler { ctx: Ctx(ctx), on_frame, on_event, on_audio: on_audio.clone(), last: Stats::default() };
+    Box::into_raw(Box::new(AetherSession(Session::start(cfg, h), on_audio)))
+}
+
+/// Receive audio frames (48 kHz stereo s16, 5 ms each) through `cb`, called on the network
+/// thread with the `ctx` given to `aether_connect`. NULL turns audio delivery off. Thread-safe;
+/// call it right after `aether_connect`, before audio can arrive.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_set_audio_callback(s: *mut AetherSession, cb: Option<AudioCb>) {
+    if let Some(s) = s.as_ref() {
+        s.1.store(cb.map_or(0, |f| f as usize), Ordering::Release);
+    }
 }
 
 /// Ask the host for an IDR (e.g. after the decoder reported an error).
@@ -157,6 +188,18 @@ pub unsafe extern "C" fn aether_request_keyframe(s: *mut AetherSession) {
 unsafe fn input(s: *mut AetherSession, event: pb::input_event::Event) {
     if let Some(s) = s.as_ref() {
         s.0.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(event) }));
+    }
+}
+
+/// Who draws the cursor: `true` when the iPad has locked its pointer and shows none, so the
+/// host draws the PC cursor into the video.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_set_host_cursor(s: *mut AetherSession, host_draws: bool) {
+    if let Some(s) = s.as_ref() {
+        s.0.send(Msg::CursorMode(pb::CursorMode { host_draws }));
     }
 }
 
