@@ -46,9 +46,12 @@ impl Layout {
     }
 }
 
-/// Parity shard count for `data` shards at `percent` overhead (0 → no FEC).
-pub fn parity_for(data: usize, percent: u8) -> usize {
-    if percent == 0 { 0 } else { (data * percent as usize).div_ceil(100).max(1) }
+/// Parity shard count for `data` shards at `percent` overhead (0 → no FEC), never fewer than
+/// `min_parity`. The floor matters for bursty (Wi-Fi) loss: a small P-frame of 3 shards at 20%
+/// would get 1 parity shard and die to any 2-packet burst; a floor sized to the burst length
+/// protects it for a few KB.
+pub fn parity_for(data: usize, percent: u8, min_parity: usize) -> usize {
+    if percent == 0 { 0 } else { (data * percent as usize).div_ceil(100).max(min_parity).max(1) }
 }
 
 #[derive(Default)]

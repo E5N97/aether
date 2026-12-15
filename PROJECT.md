@@ -214,6 +214,25 @@ vsync before submitting. Instrument every stage. Report p50 and p95. Validate wi
 | encoded → reassembled at receiver (packetize, FEC, QUIC, loopback) | 0.28 ms | 0.43 ms | 0.69 ms |
 | **present → received** | **5.24 ms** | **5.90 ms** | 8.49 ms |
 
+**HEVC vs H.264 on VCN 3.0** (same content, 60 Mbit/s): HEVC converted→encoded p50 4.56 ms vs 4.76 ms,
+present→received 5.08 / 6.21 ms (p50/p95). HEVC is the default. It's faster and better quality per bit. The stream
+is 1 IDR followed by P-frames only (infinite GOP verified with ffprobe).
+
+**FEC vs simulated Wi-Fi loss** (Gilbert–Elliott bursty loss at the receiver, 6 s runs; "dropped" = frames that could not be recovered):
+
+| FEC | random 1% | Wi-Fi 2%, bursts of 3 | bad 5%, bursts of 6 |
+|---|---|---|---|
+| none | 187 dropped | 151 | 200 |
+| 10% | 1 | 49 | 112 |
+| 20% | 0 | 18–30 | 70–90 |
+| 20% + min 8 parity | – | 10 | 59 |
+| **30% + min 4 parity (default)** | 0 | **5** | 44 |
+
+FEC costs about 0.1–0.2 ms p50. Proportional FEC alone fails on bursts because small P-frames get one parity shard, so the
+minimum-parity floor matters. On bad links, the remaining drops come from the IDR-request cycle, not from missing parity. Next:
+(1) adaptive FEC driven by client `StatsReport` loss and burst figures, (2) recovering with LTR/reference invalidation instead of a full IDR,
+(3) adaptive bitrate.
+
 Encode time scales with pixel count, so expect about 3.3 ms at 1920×1440 (iPad 4:3) and about 2.6 ms at 1080p. Polling
 `QueryOutput` measured the same as the blocking mode, so blocking is the default. No frames were lost. Every frame
 completed from data shards alone, and parity was never needed on loopback.

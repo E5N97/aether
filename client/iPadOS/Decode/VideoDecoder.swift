@@ -3,9 +3,10 @@ import CoreMedia
 
 /// Hardware-only VideoToolbox decoder. Input: one complete Annex-B access unit per call
 /// (from the reassembler). Output: NV12 IOSurface-backed, Metal-compatible pixel buffers.
-/// H.264 now; HEVC (VPS/SPS/PPS) and AV1 (sequence header OBU) in M5.
+/// H.264 and HEVC (the host default on AMD). AV1 (sequence header OBU) later.
 final class VideoDecoder: @unchecked Sendable {
     typealias Output = @Sendable (CVPixelBuffer, _ frameID: UInt32) -> Void
+    enum Codec: Sendable { case h264, hevc }
     enum DecodeError: Error { case noFormat, formatCreate(OSStatus), session(OSStatus), block(OSStatus) }
 
     private var format: CMVideoFormatDescription?
@@ -14,57 +15,88 @@ final class VideoDecoder: @unchecked Sendable {
 
     init(output: @escaping Output) { self.output = output }
 
-    func decodeH264(annexB: Data, frameID: UInt32) throws {
+    /// NAL unit type and whether it is a parameter set / AUD (stripped from the sample).
+    private static func nalType(_ n: Data, _ codec: Codec) -> UInt8 {
+        guard let b = n.first else { return 0 }
+        return codec == .h264 ? b & 0x1F : (b >> 1) & 0x3F
+    }
+
+    private static func isHeaderNAL(_ t: UInt8, _ codec: Codec) -> Bool {
+        codec == .h264 ? [7, 8, 9].contains(t) : [32, 33, 34, 35].contains(t) // VPS SPS PPS AUD
+    }
+
+    func decode(annexB: Data, codec: Codec, frameID: UInt32) throws {
         let nalus = Self.splitAnnexB(annexB)
-        if let sps = nalus.first(where: { $0.first.map { $0 & 0x1F == 7 } ?? false }),
-           let pps = nalus.first(where: { $0.first.map { $0 & 0x1F == 8 } ?? false }) {
-            try updateFormat(sps: sps, pps: pps)
+        let sets: [Data]
+        switch codec {
+        case .h264: sets = [7, 8].compactMap { t in nalus.first { Self.nalType($0, codec) == t } }
+        case .hevc: sets = [32, 33, 34].compactMap { t in nalus.first { Self.nalType($0, codec) == t } }
+        }
+        if sets.count == (codec == .h264 ? 2 : 3) {
+            try updateFormat(parameterSets: sets, codec: codec)
         }
         guard let format, let session = try ensureSession(format) else { throw DecodeError.noFormat }
 
-        // AVCC: 4-byte big-endian length prefix per NALU, parameter sets stripped.
-        var avcc = Data(capacity: annexB.count + nalus.count * 4)
-        for n in nalus where ![7, 8, 9].contains(n.first! & 0x1F) {
+        // Length-prefixed (4-byte BE) NAL units, parameter sets stripped.
+        var sample = Data(capacity: annexB.count + nalus.count * 4)
+        for n in nalus where !Self.isHeaderNAL(Self.nalType(n, codec), codec) {
             var len = UInt32(n.count).bigEndian
-            withUnsafeBytes(of: &len) { avcc.append(contentsOf: $0) }
-            avcc.append(n)
+            withUnsafeBytes(of: &len) { sample.append(contentsOf: $0) }
+            sample.append(n)
         }
 
         var block: CMBlockBuffer?
-        var status = avcc.withUnsafeBytes { raw -> OSStatus in
-            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: raw.count,
-                                               blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
-                                               dataLength: raw.count, flags: 0, blockBufferOut: &block)
-        }
+        var status = CMBlockBufferCreateWithMemoryBlock(
+            allocator: nil, memoryBlock: nil, blockLength: sample.count, blockAllocator: nil,
+            customBlockSource: nil, offsetToData: 0, dataLength: sample.count, flags: 0, blockBufferOut: &block)
         guard status == noErr, let block else { throw DecodeError.block(status) }
-        status = avcc.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block,
-                                                                      offsetIntoDestination: 0, dataLength: $0.count) }
-        var sample: CMSampleBuffer?
-        var size = avcc.count
-        CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
-                                  sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1,
-                                  sampleSizeArray: &size, sampleBufferOut: &sample)
-        guard let sample else { throw DecodeError.block(status) }
+        status = sample.withUnsafeBytes {
+            CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: $0.count)
+        }
+        guard status == noErr else { throw DecodeError.block(status) }
+
+        var sampleBuffer: CMSampleBuffer?
+        var size = sample.count
+        status = CMSampleBufferCreateReady(
+            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
+            sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1,
+            sampleSizeArray: &size, sampleBufferOut: &sampleBuffer)
+        guard status == noErr, let sampleBuffer else { throw DecodeError.block(status) }
 
         // Synchronous decode: we want each frame out ASAP, not throughput.
-        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [._1xRealTimePlayback],
+        VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [._1xRealTimePlayback],
                                           infoFlagsOut: nil) { [output] status, _, image, _, _ in
             guard status == noErr, let image else { return }
             output(image, frameID)
         }
     }
 
-    private func updateFormat(sps: Data, pps: Data) throws {
+    private func updateFormat(parameterSets: [Data], codec: Codec) throws {
         var fmt: CMFormatDescription?
-        let status = sps.withUnsafeBytes { s in pps.withUnsafeBytes { p in
-            let ptrs = [s.bindMemory(to: UInt8.self).baseAddress!, p.bindMemory(to: UInt8.self).baseAddress!]
-            let sizes = [sps.count, pps.count]
-            return CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                allocator: nil, parameterSetCount: 2, parameterSetPointers: ptrs, parameterSetSizes: sizes,
-                nalUnitHeaderLength: 4, formatDescriptionOut: &fmt)
-        } }
+        // Keep every Data alive while VideoToolbox reads the raw pointers.
+        let arrays = parameterSets.map { [UInt8]($0) }
+        let status: OSStatus = arrays[0].withUnsafeBufferPointer { a in
+            arrays[1].withUnsafeBufferPointer { b in
+                let third = arrays.count > 2 ? arrays[2] : []
+                return third.withUnsafeBufferPointer { c in
+                    var ptrs = [a.baseAddress!, b.baseAddress!]
+                    var sizes = [a.count, b.count]
+                    if codec == .hevc { ptrs.append(c.baseAddress!); sizes.append(c.count) }
+                    switch codec {
+                    case .h264:
+                        return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                            allocator: nil, parameterSetCount: ptrs.count, parameterSetPointers: ptrs,
+                            parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &fmt)
+                    case .hevc:
+                        return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                            allocator: nil, parameterSetCount: ptrs.count, parameterSetPointers: ptrs,
+                            parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &fmt)
+                    }
+                }
+            }
+        }
         guard status == noErr, let fmt else { throw DecodeError.formatCreate(status) }
-        if let session, let old = format, !VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: fmt) || !CMFormatDescriptionEqual(old, otherFormatDescription: fmt) {
+        if let old = format, !CMFormatDescriptionEqual(old, otherFormatDescription: fmt), let session {
             VTDecompressionSessionInvalidate(session)
             self.session = nil
         }

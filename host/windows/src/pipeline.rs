@@ -15,6 +15,7 @@ use windows::Win32::System::Threading::{
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineConfig {
     pub display: usize,
+    pub codec: amf::Codec,
     pub bitrate_bps: u64,
     /// Re-send the last image at least this often when the desktop is static (keeps the client's
     /// stats alive and recovers quickly from loss). 0 = never.
@@ -77,7 +78,7 @@ impl Pipeline {
                     let gpu = display::open(&d)?;
                     let cap = capture::Capture::new(&gpu.device, &gpu.output)?;
                     let conv = convert::Converter::new(&gpu.device, &gpu.context, w, h, fps, 3)?;
-                    let enc = amf::Encoder::new(&gpu.device, amf::EncoderConfig { width: w, height: h, fps, bitrate_bps: cfg.bitrate_bps })?;
+                    let enc = amf::Encoder::new(&gpu.device, amf::EncoderConfig { codec: cfg.codec, width: w, height: h, fps, bitrate_bps: cfg.bitrate_bps })?;
                     Ok((gpu, cap, conv, enc))
                 };
                 let (_gpu, mut cap, mut conv, mut enc) = match setup() {
