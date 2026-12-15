@@ -1,0 +1,59 @@
+//! Packetize + FEC + send as QUIC datagrams, sized from the live path MTU every frame.
+
+use crate::EncodedFrame;
+use aether_protocol::{FrameMeta, Packetizer};
+use bytes::Bytes;
+use quinn::{Connection, SendDatagramError};
+
+pub struct VideoSender {
+    conn: Connection,
+    packetizer: Packetizer,
+    stream_id: u16,
+    next_frame_id: u32,
+    pub datagrams_dropped: u64,
+}
+
+impl VideoSender {
+    pub fn new(conn: Connection, stream_id: u16, fec_percent: u8) -> anyhow::Result<Self> {
+        let mtu = conn.max_datagram_size().ok_or_else(|| anyhow::anyhow!("peer does not support QUIC datagrams"))?;
+        Ok(VideoSender { conn, packetizer: Packetizer::new(mtu).with_fec(fec_percent), stream_id, next_frame_id: 0, datagrams_dropped: 0 })
+    }
+
+    pub fn set_fec_percent(&mut self, p: u8) {
+        self.packetizer.set_fec_percent(p);
+    }
+
+    /// Returns the number of datagrams sent. Never blocks: if the send buffer is full, quinn
+    /// drops the oldest queued datagrams (stale video), which is exactly what we want.
+    pub fn send(&mut self, f: &EncodedFrame) -> Result<usize, SendDatagramError> {
+        if let Some(mtu) = self.conn.max_datagram_size() {
+            self.packetizer.set_max_datagram(mtu);
+        }
+        let meta = FrameMeta {
+            stream_id: self.stream_id,
+            frame_id: self.next_frame_id,
+            keyframe: f.keyframe,
+            codec: f.codec,
+            hdr: false,
+            capture_ts_us: f.capture_us,
+            encode_ts_us: f.encode_done_us,
+        };
+        self.next_frame_id = self.next_frame_id.wrapping_add(1);
+        let mut sent = 0;
+        let mut err = None;
+        let conn = &self.conn;
+        self.packetizer.packetize(&meta, &f.data, |d| {
+            if err.is_some() {
+                return;
+            }
+            match conn.send_datagram(Bytes::copy_from_slice(d)) {
+                Ok(()) => sent += 1,
+                Err(e) => err = Some(e),
+            }
+        });
+        match err {
+            Some(e) => Err(e),
+            None => Ok(sent),
+        }
+    }
+}

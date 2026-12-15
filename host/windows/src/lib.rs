@@ -1,0 +1,37 @@
+//! Windows host: DXGI Desktop Duplication → D3D11 video processor (BGRA→NV12) → AMD AMF (VCN).
+//! Every image stays on the GPU; only the compressed bitstream reaches the CPU.
+
+pub mod amf;
+pub mod capture;
+pub mod convert;
+pub mod display;
+pub mod pipeline;
+
+pub use pipeline::{EncodedFrame, Pipeline, PipelineConfig};
+
+pub mod clock {
+    //! System-wide QPC clock in microseconds — the same timebase DXGI uses for
+    //! `LastPresentTime`, so capture timestamps and local measurements line up exactly.
+    use std::sync::OnceLock;
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+    fn freq() -> i64 {
+        static F: OnceLock<i64> = OnceLock::new();
+        *F.get_or_init(|| {
+            let mut f = 0;
+            unsafe { QueryPerformanceFrequency(&mut f).unwrap() };
+            f
+        })
+    }
+
+    pub fn qpc_to_us(qpc: i64) -> u64 {
+        let f = freq() as i128;
+        (qpc as i128 * 1_000_000 / f) as u64
+    }
+
+    pub fn now_us() -> u64 {
+        let mut c = 0;
+        unsafe { QueryPerformanceCounter(&mut c).unwrap() };
+        qpc_to_us(c)
+    }
+}

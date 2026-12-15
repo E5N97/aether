@@ -1,0 +1,17 @@
+[package]
+name = "aether-host"
+description = "Aether host CLI: serve the desktop, plus test receiver and encoder bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aether-protocol = { path = "../../protocol" }
+aether-host-core = { path = "../core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+
+[target.'cfg(windows)'.dependencies]
+aether-host-windows = { path = "../windows" }
