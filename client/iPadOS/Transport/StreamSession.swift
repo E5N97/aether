@@ -32,11 +32,15 @@ final class StreamPipeline: @unchecked Sendable {
 
     func attach(_ r: StreamRenderer) { renderer.withLock { $0 = r } }
 
-    func connect(address: String, deviceName: String, onEvent: @escaping EventHandler) {
+    /// Size of the video stream in pixels (main actor), for mapping touches onto the PC display.
+    var videoSize = CGSize.zero
+
+    func connect(address: String, options: AetherOptions, deviceName: String, onEvent: @escaping EventHandler) {
         precondition(handle == nil)
         self.onEvent = onEvent
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        handle = aether_connect(address, 0, deviceName, ctx,
+        var options = options
+        handle = aether_connect(address, &options, deviceName, ctx,
             { ctx, frame in
                 guard let ctx, let frame else { return }
                 Unmanaged<StreamPipeline>.fromOpaque(ctx).takeUnretainedValue().handle(frame: frame.pointee)
@@ -56,6 +60,25 @@ final class StreamPipeline: @unchecked Sendable {
     }
 
     static func disconnect(_ h: Unchecked<OpaquePointer>) { aether_disconnect(h.value) }
+
+    // MARK: input (main actor; each call only queues a message for the network thread)
+
+    func key(_ usage: UInt32, down: Bool, modifiers: UInt32) {
+        if let handle { aether_send_key(handle, usage, down, modifiers) }
+    }
+    /// 0..1 of the stream.
+    func pointer(_ x: Float, _ y: Float) {
+        if let handle { aether_send_pointer(handle, x, y) }
+    }
+    func pointerDelta(_ dx: Float, _ dy: Float) {
+        if let handle { aether_send_pointer_delta(handle, dx, dy) }
+    }
+    func button(_ b: UInt32, down: Bool) {
+        if let handle { aether_send_button(handle, b, down) }
+    }
+    func scroll(_ dx: Float, _ dy: Float) {
+        if let handle { aether_send_scroll(handle, dx, dy, true) }
+    }
 
     /// After the app comes back from the background: VideoToolbox sessions do not survive it.
     func resumeAfterBackground() {
@@ -102,6 +125,8 @@ final class StreamSession {
     }
 
     let host: Host
+    /// The address actually used (the saved one, or another the host reported).
+    let address: String
     private(set) var phase: Phase = .connecting
     private(set) var stats = LatencyStats.empty
     private(set) var videoLabel = ""
@@ -110,7 +135,35 @@ final class StreamSession {
     @ObservationIgnored private var hudTimer: Timer?
     @ObservationIgnored private var started = false
 
-    init(host: Host) { self.host = host }
+    init(host: Host, address: String? = nil) {
+        self.host = host
+        self.address = address ?? host.address
+    }
+
+    /// What to ask the host for, from the host's settings and this iPad's panel.
+    static func options(for host: Host, screen: UIScreen?) -> AetherOptions {
+        var o = AetherOptions(display: 0, width: 0, height: 0, refresh_hz: 0, virtual_display: false, only_display: false)
+        guard host.resolution != .mirror else { return o }
+        // Native panel pixels, in the orientation the iPad is held now (screen.bounds follows
+        // the interface orientation; nativeBounds is always portrait).
+        let native = screen?.nativeBounds.size ?? CGSize(width: 2064, height: 2752)
+        let portrait = screen.map { $0.bounds.height > $0.bounds.width } ?? false
+        let long = max(native.width, native.height), short = min(native.width, native.height)
+        var w = portrait ? short : long, h = portrait ? long : short
+        switch host.resolution {
+        case .balanced: w *= 0.75; h *= 0.75
+        case .custom: w = CGFloat(host.customWidth); h = CGFloat(host.customHeight)
+        default: break
+        }
+        // Encoders want even sizes.
+        o.width = UInt32(Int(w.rounded()) & ~1)
+        o.height = UInt32(Int(h.rounded()) & ~1)
+        let maxHz = screen?.maximumFramesPerSecond ?? 120
+        o.refresh_hz = UInt32(min(host.refreshHz, maxHz))
+        o.virtual_display = true
+        o.only_display = host.monitorsOff
+        return o
+    }
 
     var onPresented: @Sendable (FrameTiming, CFTimeInterval) -> Void {
         { [telemetry = pipeline.telemetry] t, at in telemetry.presented(t, at: at) }
@@ -120,7 +173,8 @@ final class StreamSession {
         guard !started else { return }
         started = true
         phase = .connecting
-        pipeline.connect(address: host.address, deviceName: UIDevice.current.name) { [weak self] kind, text, stats in
+        let screen = (UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive } as? UIWindowScene)?.screen
+        pipeline.connect(address: address, options: Self.options(for: host, screen: screen), deviceName: UIDevice.current.name) { [weak self] kind, text, stats in
             Task { @MainActor in self?.handle(kind, text, stats) }
         }
         hudTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -158,6 +212,7 @@ final class StreamSession {
             fingerprint = text
         case AETHER_EVENT_VIDEO:
             videoLabel = "\(text) · \(s.width)×\(s.height) @ \(s.stream_fps)"
+            pipeline.videoSize = CGSize(width: Int(s.width), height: Int(s.height))
             phase = .streaming
         case AETHER_EVENT_ERROR:
             stop()   // frees the core session; its thread has already finished

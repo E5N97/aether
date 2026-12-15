@@ -1,0 +1,310 @@
+import QuartzCore
+import SwiftUI
+import UIKit
+
+/// The stream surface: owns the CAMetalLayer (120 Hz) and turns every iPad input into PC input.
+///
+/// - Trackpad / mouse: the system pointer is hidden and an arrow is drawn at the same spot in the
+///   same frame (the PC's capture carries no cursor), while its position goes to the PC.
+///   Clicks arrive as indirect-pointer touches carrying the button mask: left, right, middle.
+/// - Two-finger trackpad scroll and mouse wheels: smooth scrolling with momentum.
+/// - Finger / Pencil on the glass: move there and hold the left button.
+/// - Magic Keyboard: every key as a USB HID usage; the PC applies its own layout. ⌘ and Ctrl
+///   swap by default, so ⌘C / ⌘V / ⌘Z do what an iPad user expects.
+final class StreamUIView: UIView, UIPointerInteractionDelegate {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    var onPresented: (@Sendable (FrameTiming, CFTimeInterval) -> Void)?
+    private(set) lazy var renderer = StreamRenderer(layer: metalLayer, onPresented: onPresented)
+    private var link: CADisplayLink?
+
+    weak var pipeline: StreamPipeline?
+    var swapCommandControl = true
+
+    private let cursor = CAShapeLayer()
+    private var pointerTouch: UITouch?
+    private var heldButtons: Set<UInt32> = []
+    private var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
+    private var lastScroll = CGPoint.zero
+    private var scrollVelocity = CGPoint.zero
+    private var momentum: CADisplayLink?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        addInteraction(UIPointerInteraction(delegate: self))
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
+        scroll.allowedScrollTypesMask = .all
+        scroll.allowedTouchTypes = []          // scroll events only, never fingers
+        addGestureRecognizer(scroll)
+        setUpCursor()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        link?.invalidate()
+        guard let window else {
+            releaseAll()
+            return
+        }
+        metalLayer.contentsScale = window.screen.nativeScale  // 1:1 pixels on the XDR panel
+        let l = CADisplayLink(target: self, selector: #selector(tick))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        link = l
+        DispatchQueue.main.async { [weak self] in _ = self?.becomeFirstResponder() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        metalLayer.drawableSize = CGSize(width: bounds.width * metalLayer.contentsScale,
+                                         height: bounds.height * metalLayer.contentsScale)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {}
+
+    // MARK: pointer position
+
+    /// Where the video sits in the view (aspect fit, like the renderer).
+    private var videoRect: CGRect {
+        guard let v = pipeline?.videoSize, v.width > 0, v.height > 0 else { return bounds }
+        let s = min(bounds.width / v.width, bounds.height / v.height)
+        let size = CGSize(width: v.width * s, height: v.height * s)
+        return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
+
+    private func movePointer(to p: CGPoint) {
+        let r = videoRect
+        let x = min(max((p.x - r.minX) / r.width, 0), 1)
+        let y = min(max((p.y - r.minY) / r.height, 0), 1)
+        pipeline?.pointer(Float(x), Float(y))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursor.position = CGPoint(x: r.minX + x * r.width, y: r.minY + y * r.height)
+        cursor.isHidden = false
+        CATransaction.commit()
+    }
+
+    @objc private func hovered(_ g: UIHoverGestureRecognizer) {
+        switch g.state {
+        case .began, .changed: movePointer(to: g.location(in: self))
+        default: break
+        }
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        .hidden()   // our arrow replaces the iPad's round pointer
+    }
+
+    private func setUpCursor() {
+        // Classic arrow, tip at (0, 0).
+        let p = UIBezierPath()
+        p.move(to: .zero)
+        p.addLine(to: CGPoint(x: 0, y: 17))
+        p.addLine(to: CGPoint(x: 4.2, y: 13))
+        p.addLine(to: CGPoint(x: 7, y: 19.5))
+        p.addLine(to: CGPoint(x: 9.6, y: 18.4))
+        p.addLine(to: CGPoint(x: 6.9, y: 12.1))
+        p.addLine(to: CGPoint(x: 12.4, y: 12.1))
+        p.close()
+        cursor.path = p.cgPath
+        cursor.fillColor = UIColor.white.cgColor
+        cursor.strokeColor = UIColor.black.cgColor
+        cursor.lineWidth = 1.2
+        cursor.lineJoin = .round
+        cursor.anchorPoint = .zero
+        cursor.bounds = CGRect(x: 0, y: 0, width: 13, height: 20)
+        cursor.shadowColor = UIColor.black.cgColor
+        cursor.shadowOpacity = 0.35
+        cursor.shadowRadius = 1.5
+        cursor.shadowOffset = CGSize(width: 0, height: 1)
+        cursor.zPosition = 10
+        cursor.isHidden = true
+        layer.addSublayer(cursor)
+    }
+
+    // MARK: clicks and touches
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if !isFirstResponder { _ = becomeFirstResponder() }
+        guard pointerTouch == nil, let t = touches.first else { return }
+        stopMomentum()
+        pointerTouch = t
+        movePointer(to: t.location(in: self))
+        updateButtons(t, event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = pointerTouch, touches.contains(t) else { return }
+        movePointer(to: t.location(in: self))
+        updateButtons(t, event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { endPointerTouch(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { endPointerTouch(touches) }
+
+    private func endPointerTouch(_ touches: Set<UITouch>) {
+        guard let t = pointerTouch, touches.contains(t) else { return }
+        pointerTouch = nil
+        setButtons([])
+    }
+
+    private func updateButtons(_ t: UITouch, _ event: UIEvent?) {
+        var want: Set<UInt32> = [0]
+        if t.type == .indirectPointer, let m = event?.buttonMask, !m.isEmpty {
+            want = []
+            if m.contains(.primary) { want.insert(0) }
+            if m.contains(.secondary) { want.insert(1) }
+            if m.contains(.button(3)) { want.insert(2) }
+            if m.contains(.button(4)) { want.insert(3) }
+            if m.contains(.button(5)) { want.insert(4) }
+        }
+        setButtons(want)
+    }
+
+    private func setButtons(_ want: Set<UInt32>) {
+        for b in want.subtracting(heldButtons).sorted() { pipeline?.button(b, down: true) }
+        for b in heldButtons.subtracting(want).sorted() { pipeline?.button(b, down: false) }
+        heldButtons = want
+    }
+
+    // MARK: scrolling
+
+    @objc private func scrolled(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            stopMomentum()
+            lastScroll = .zero
+        case .changed:
+            let t = g.translation(in: self)
+            sendScroll(CGPoint(x: t.x - lastScroll.x, y: t.y - lastScroll.y))
+            lastScroll = t
+        case .ended:
+            scrollVelocity = g.velocity(in: self)
+            startMomentum()
+        default:
+            break
+        }
+    }
+
+    /// Natural scrolling: content follows the fingers. Wheel +y = content down; +x = reveal right.
+    private func sendScroll(_ d: CGPoint) {
+        guard d != .zero else { return }
+        pipeline?.scroll(Float(-d.x), Float(d.y))
+    }
+
+    private func startMomentum() {
+        guard hypot(scrollVelocity.x, scrollVelocity.y) > 150 else { return }
+        let l = CADisplayLink(target: self, selector: #selector(momentumTick(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        momentum = l
+    }
+
+    @objc private func momentumTick(_ l: CADisplayLink) {
+        let dt = max(l.targetTimestamp - l.timestamp, 1.0 / 120)
+        sendScroll(CGPoint(x: scrollVelocity.x * dt, y: scrollVelocity.y * dt))
+        let decay = pow(0.94, dt * 120)   // ≈ UIScrollView's normal deceleration
+        scrollVelocity = CGPoint(x: scrollVelocity.x * decay, y: scrollVelocity.y * decay)
+        if hypot(scrollVelocity.x, scrollVelocity.y) < 25 { stopMomentum() }
+    }
+
+    private func stopMomentum() {
+        momentum?.invalidate()
+        momentum = nil
+    }
+
+    // MARK: keyboard
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = presses.filter { !key($0, down: true) }
+        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = presses.filter { !key($0, down: false) }
+        if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = presses.filter { !key($0, down: false) }
+        if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
+    }
+
+    /// Send one key; true if it was a keyboard key (and so handled here).
+    private func key(_ press: UIPress, down: Bool) -> Bool {
+        guard let k = press.key else { return false }
+        if down {
+            let usage = map(UInt32(k.keyCode.rawValue))
+            heldKeys[k.keyCode] = usage
+            pipeline?.key(usage, down: true, modifiers: 0)
+        } else if let usage = heldKeys.removeValue(forKey: k.keyCode) {
+            pipeline?.key(usage, down: false, modifiers: 0)   // the same key that went down
+        }
+        return true
+    }
+
+    private func map(_ usage: UInt32) -> UInt32 {
+        guard swapCommandControl else { return usage }
+        switch usage {
+        case 0xE3: return 0xE0   // left ⌘ → left Ctrl
+        case 0xE7: return 0xE4   // right ⌘ → right Ctrl
+        case 0xE0: return 0xE3   // left Ctrl → Windows key
+        case 0xE4: return 0xE7
+        default: return usage
+        }
+    }
+
+    /// Nothing stays pressed on the PC when the stream goes away or loses focus.
+    func releaseAll() {
+        for usage in heldKeys.values { pipeline?.key(usage, down: false, modifiers: 0) }
+        heldKeys.removeAll()
+        setButtons([])
+        pointerTouch = nil
+        stopMomentum()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        for usage in heldKeys.values { pipeline?.key(usage, down: false, modifiers: 0) }
+        heldKeys.removeAll()
+        return super.resignFirstResponder()
+    }
+}
+
+final class StreamViewController: UIViewController {
+    let streamView = StreamUIView()
+    override func loadView() { view = streamView }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        _ = streamView.becomeFirstResponder()
+    }
+}
+
+struct StreamView: UIViewControllerRepresentable {
+    var pipeline: StreamPipeline
+    var swapCommandControl = true
+    /// Hands the renderer to the session once the Metal layer exists.
+    var onRenderer: (StreamRenderer) -> Void = { _ in }
+    var onPresented: (@Sendable (FrameTiming, CFTimeInterval) -> Void)?
+
+    func makeUIViewController(context: Context) -> StreamViewController {
+        let vc = StreamViewController()
+        vc.streamView.onPresented = onPresented
+        vc.streamView.pipeline = pipeline
+        vc.streamView.swapCommandControl = swapCommandControl
+        if let r = vc.streamView.renderer { onRenderer(r) }
+        return vc
+    }
+
+    func updateUIViewController(_ vc: StreamViewController, context: Context) {
+        vc.streamView.swapCommandControl = swapCommandControl
+    }
+}

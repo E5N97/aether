@@ -25,6 +25,15 @@ pub struct DisplayInfo {
     pub y: i32,
 }
 
+/// Real pixels everywhere: without this Windows scales a 150%-DPI display's coordinates (a
+/// 2752×2064 iPad display reads as 1835×1376) and absolute pointer positions drift.
+pub fn set_dpi_aware() {
+    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
 fn wstr(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])

@@ -2,37 +2,79 @@ import AetherCore
 import Foundation
 
 /// Live reachability of each saved host, from a QUIC handshake probe (`aether_probe`). A probe
-/// proves the Aether host process is listening, not just that the machine pings; the host drops
-/// it silently and it never disturbs a running session.
+/// proves the Aether host process is listening, not just that the machine pings; it never
+/// disturbs a running session. The host answers with its name and every address it has
+/// (Tailscale and LAN, IPv4 and IPv6); if the saved address stops answering, the others are
+/// tried, so the iPad still finds the PC on the local network when Tailscale is off.
 @MainActor @Observable
 final class HostStatus {
     enum Reachability: Equatable {
         case unknown
-        case online(rttMs: Double)
+        /// `via`: the address that answered.
+        case online(rttMs: Double, via: String)
         case offline
 
         var isOnline: Bool { if case .online = self { true } else { false } }
+        var via: String? { if case .online(_, let v) = self { v } else { nil } }
+    }
+
+    struct Info: Decodable, Equatable, Sendable {
+        var name: String
+        var os: String
+        var virtual_display: Bool
+        var addresses: [HostAddress]
     }
 
     private(set) var states: [Host.ID: Reachability] = [:]
+    private(set) var infos: [Host.ID: Info] = [:]
+    /// Round trip per address, from the last check of each.
+    private(set) var addressRTT: [String: Double] = [:]
+    @ObservationIgnored var onInfo: (Host.ID, Info) -> Void = { _, _ in }
     @ObservationIgnored private var inFlight: Set<Host.ID> = []
 
     func state(_ id: Host.ID) -> Reachability { states[id] ?? .unknown }
+
+    /// Best address to connect to right now: the one that last answered, else the saved one.
+    func bestAddress(_ host: Host) -> String { state(host.id).via ?? host.address }
 
     /// Probe every host in parallel; each result lands as soon as it is known.
     func refresh(_ hosts: [Host]) async {
         await withTaskGroup(of: Void.self) { group in
             for host in hosts where !inFlight.contains(host.id) {
                 inFlight.insert(host.id)
-                let (id, address) = (host.id, host.address)
+                let (id, candidates) = (host.id, host.allAddresses)
                 group.addTask { [weak self] in
-                    let us = await Self.probe(address)
-                    await MainActor.run {
+                    // Saved address first; the rest only if it does not answer.
+                    var result = await Self.probe(candidates[0])
+                    var via = candidates[0]
+                    if result.us < 0, candidates.count > 1 {
+                        if let hit = await Self.firstAnswer(Array(candidates.dropFirst())) { (via, result) = hit }
+                    }
+                    await MainActor.run { [result, via] in
                         guard let self else { return }
                         self.inFlight.remove(id)
-                        self.states[id] = us >= 0 ? .online(rttMs: Double(us) / 1000) : .offline
+                        if result.us >= 0 {
+                            self.states[id] = .online(rttMs: Double(result.us) / 1000, via: via)
+                            self.addressRTT[via] = Double(result.us) / 1000
+                        } else {
+                            self.states[id] = .offline
+                        }
+                        if let info = result.info, self.infos[id] != info {
+                            self.infos[id] = info
+                            self.onInfo(id, info)
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    /// Check each of a host's addresses (for the long-press menu).
+    func probeAll(_ host: Host) async {
+        await withTaskGroup(of: (String, Int64).self) { group in
+            for a in host.allAddresses { group.addTask { (a, await Self.probe(a).us) } }
+            for await (a, us) in group {
+                if us >= 0 { addressRTT[a] = Double(us) / 1000 } else { addressRTT.removeValue(forKey: a) }
             }
         }
     }
@@ -45,11 +87,26 @@ final class HostStatus {
         }
     }
 
+    private nonisolated static func firstAnswer(_ addrs: [String]) async -> (String, (us: Int64, info: Info?))? {
+        await withTaskGroup(of: (String, (us: Int64, info: Info?)).self) { group in
+            for a in addrs { group.addTask { (a, await probe(a)) } }
+            for await (a, r) in group where r.us >= 0 {
+                group.cancelAll()
+                return (a, r)
+            }
+            return nil
+        }
+    }
+
     /// Blocking C call, so it runs on a background thread.
-    private nonisolated static func probe(_ address: String) async -> Int64 {
+    private nonisolated static func probe(_ address: String) async -> (us: Int64, info: Info?) {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
-                cont.resume(returning: aether_probe(address, 1500))
+                var buf = [CChar](repeating: 0, count: 4096)
+                let us = aether_probe(address, 1500, &buf, buf.count)
+                let json = String(cString: buf)
+                let info = json.isEmpty ? nil : try? JSONDecoder().decode(Info.self, from: Data(json.utf8))
+                cont.resume(returning: (us, info))
             }
         }
     }

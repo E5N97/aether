@@ -17,6 +17,7 @@ message Envelope {
     AudioConfig audio_config = 18;
     StatsReport stats = 19;
     Disconnect disconnect = 20;
+    HostInfo host_info = 21;
   }
 }
 
@@ -31,6 +32,22 @@ message Hello {
   uint32 max_height = 6;
   uint32 max_fps = 7;
   bool hdr = 8;
+  bool probe = 9;                // only checking the host is up: reply HostInfo, no session
+}
+
+// Host → client, in reply to a probe Hello (and at session start).
+message HostInfo {
+  string name = 1;               // computer name
+  string os = 2;
+  repeated HostAddress addresses = 3;
+  repeated Display displays = 4;
+  bool virtual_display = 5;      // can create a display at the client's resolution
+}
+
+message HostAddress {
+  string ip = 1;                 // "100.85.176.71", "fd7a:115c:a1e0::1", "192.168.1.20"
+  string kind = 2;               // "tailscale" | "lan"
+  string interface = 3;
 }
 
 message PairRequest { bytes client_spki_sha256 = 1; string tailnet_login = 2; }
@@ -50,6 +67,12 @@ message SessionStart {
   repeated Display displays = 1;  // host → client
   uint32 selected_display = 2;    // client → host
   bytes resume_token = 3;         // reconnect without dropping the session
+  // What the client wants to see. 0 = use the host display as it is.
+  uint32 width = 4;
+  uint32 height = 5;
+  uint32 refresh_hz = 6;
+  bool virtual_display = 7;       // create a virtual display at width×height@refresh
+  bool only_display = 8;          // turn the host's physical monitors off while streaming
 }
 
 message VideoConfig {

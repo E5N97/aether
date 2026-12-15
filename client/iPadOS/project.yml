@@ -30,6 +30,8 @@ targets:
         CFBundleDisplayName: Aether
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
+        # Trackpad/mouse clicks arrive as real pointer touches with button masks (not as fingers).
+        UIApplicationSupportsIndirectInputEvents: true
         UIApplicationSupportsMultipleScenes: true
         UISupportedInterfaceOrientations~ipad:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,

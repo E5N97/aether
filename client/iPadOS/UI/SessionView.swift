@@ -10,7 +10,7 @@ struct SessionView: View {
     @State private var showHUD = true
     @State private var inputMode: InputMode = .trackpad
 
-    init(host: Host) { _session = State(initialValue: StreamSession(host: host)) }
+    init(host: Host, address: String? = nil) { _session = State(initialValue: StreamSession(host: host, address: address)) }
 
     enum InputMode: String, CaseIterable, Identifiable {
         case trackpad = "Trackpad", touch = "Touch", pencil = "Pencil"
@@ -26,7 +26,8 @@ struct SessionView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            StreamView(onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
+            StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
+                       onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
                 .ignoresSafeArea()
 
             GlassEffectContainer(spacing: 12) {
@@ -98,6 +99,7 @@ struct SessionView: View {
         HStack(spacing: 6) {
             Menu {
                 Text(session.videoLabel.isEmpty ? "Display 1" : session.videoLabel)
+                Text("via \(session.address)")
                 if !session.fingerprint.isEmpty {
                     Text("Host key \(session.fingerprint.prefix(16))…")
                 }

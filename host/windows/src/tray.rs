@@ -20,7 +20,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const WM_TRAY: u32 = WM_APP + 1;
 const TIMER_ID: usize = 1;
 const CMD_QUIT: usize = 1;
-const CMD_COPY: usize = 2;
+const CMD_STARTUP: usize = 3;
+/// Copy address i = CMD_ADDR + i.
+const CMD_ADDR: usize = 100;
+const TASK_NAME: &str = "Aether Host";
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Status {
@@ -30,7 +33,8 @@ pub enum Status {
 
 struct Inner {
     status: Status,
-    address: String,
+    /// Every address the iPad can use, best first.
+    addresses: Vec<String>,
     toast: Option<(String, String)>,
     dirty: bool,
 }
@@ -40,9 +44,9 @@ struct Inner {
 pub struct Tray(Arc<Mutex<Inner>>);
 
 impl Tray {
-    /// Start the tray thread. `address` is what the iPad should connect to.
-    pub fn spawn(address: String) -> Tray {
-        let tray = Tray(Arc::new(Mutex::new(Inner { status: Status::Waiting, address, toast: None, dirty: true })));
+    /// Start the tray thread. `addresses`: what the iPad can connect to, best first.
+    pub fn spawn(addresses: Vec<String>) -> Tray {
+        let tray = Tray(Arc::new(Mutex::new(Inner { status: Status::Waiting, addresses, toast: None, dirty: true })));
         let t = tray.clone();
         std::thread::Builder::new().name("aether-tray".into()).spawn(move || unsafe { run(t) }).expect("tray thread");
         tray
@@ -183,7 +187,7 @@ unsafe fn refresh(hwnd: HWND) {
             return;
         }
         i.dirty = false;
-        (i.status.clone(), i.address.clone(), i.toast.take())
+        (i.status.clone(), i.addresses.first().cloned().unwrap_or_else(|| "no network address".into()), i.toast.take())
     };
     let mut nid = base_nid(hwnd);
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
@@ -223,9 +227,9 @@ unsafe fn copy_to_clipboard(hwnd: HWND, text: &str) {
 
 unsafe fn show_menu(hwnd: HWND) {
     let Some(tray) = state() else { return };
-    let (status, address) = {
+    let (status, addresses) = {
         let i = tray.0.lock().unwrap();
-        (i.status.clone(), i.address.clone())
+        (i.status.clone(), i.addresses.clone())
     };
     let Ok(menu) = CreatePopupMenu() else { return };
     let headline = match &status {
@@ -233,11 +237,20 @@ unsafe fn show_menu(hwnd: HWND) {
         Status::Streaming { client, detail } => format!("Streaming to {client} · {detail}"),
     };
     let headline = wstr(&headline);
-    let addr = wstr(&format!("Address: {address}"));
     let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(headline.as_ptr()));
-    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(addr.as_ptr()));
+    if !is_elevated() {
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Not running as administrator: iPad-sized display off"));
+    }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    let _ = AppendMenuW(menu, MF_STRING, CMD_COPY, w!("Copy address"));
+    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Click an address to copy it"));
+    let labels: Vec<Vec<u16>> = addresses.iter().map(|a| wstr(&format!("    {a}"))).collect();
+    for (i, l) in labels.iter().enumerate() {
+        let _ = AppendMenuW(menu, MF_STRING, CMD_ADDR + i, PCWSTR(l.as_ptr()));
+    }
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    let startup = startup_enabled();
+    let flags = if startup { MF_STRING | MF_CHECKED } else { MF_STRING };
+    let _ = AppendMenuW(menu, flags, CMD_STARTUP, w!("Start with Windows"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit Aether host"));
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -245,7 +258,12 @@ unsafe fn show_menu(hwnd: HWND) {
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, hwnd, None);
     let _ = DestroyMenu(menu);
     match cmd.0 as usize {
-        CMD_COPY => copy_to_clipboard(hwnd, &address),
+        CMD_STARTUP => {
+            if let Err(e) = set_startup(!startup) {
+                error_box(&format!("Could not change Start with Windows:\n\n{e}"));
+            }
+        }
+        c if c >= CMD_ADDR && c < CMD_ADDR + addresses.len() => copy_to_clipboard(hwnd, &addresses[c - CMD_ADDR]),
         CMD_QUIT => {
             let _ = Shell_NotifyIconW(NIM_DELETE, &base_nid(hwnd));
             std::process::exit(0);
@@ -308,5 +326,59 @@ pub fn error_box(message: &str) {
     let text = wstr(message);
     unsafe {
         MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Aether host"), MB_OK | MB_ICONERROR);
+    }
+}
+/// Is this process elevated? Creating the iPad-sized virtual display needs it.
+pub fn is_elevated() -> bool {
+    unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
+}
+
+/// Start this program again as administrator (UAC prompt). True if the elevated copy started.
+pub fn relaunch_elevated() -> bool {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = wstr(&exe.to_string_lossy());
+    let r = unsafe { ShellExecuteW(None, w!("runas"), PCWSTR(exe.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
+fn powershell(script: &str) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+}
+
+/// Is the "start at sign-in, as administrator" task registered?
+pub fn startup_enabled() -> bool {
+    powershell(&format!("if (Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"))
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Register (or remove) a scheduled task that starts the host at sign-in with highest
+/// privileges, so it never needs a UAC prompt again. Registering needs an elevated host.
+pub fn set_startup(on: bool) -> Result<(), String> {
+    let script = if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().replace('\'', "''");
+        format!(
+            "$a = New-ScheduledTaskAction -Execute '{exe}'; \
+             $t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
+             $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest; \
+             $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew; \
+             Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null"
+        )
+    } else {
+        format!("Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false")
+    };
+    let o = powershell(&script).map_err(|e| e.to_string())?;
+    if o.status.success() {
+        Ok(())
+    } else if !is_elevated() {
+        Err("Run the Aether host as administrator first.".into())
+    } else {
+        Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
     }
 }

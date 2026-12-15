@@ -49,15 +49,34 @@ enum {
 typedef void (*AetherFrameCallback)(void *ctx, const AetherFrame *frame);
 typedef void (*AetherEventCallback)(void *ctx, int32_t kind, const char *text, const AetherStats *stats);
 
-// addr: "host", "host:port", "100.x.y.z" (port defaults to 9777). Never blocks.
-AetherSession *aether_connect(const char *addr, uint32_t display, const char *device_name, void *ctx,
+typedef struct AetherOptions {
+    uint32_t display;       // host display index
+    uint32_t width;         // 0 = host display as it is
+    uint32_t height;
+    uint32_t refresh_hz;
+    bool virtual_display;   // host creates a display at width x height @ refresh_hz
+    bool only_display;      // host turns its physical monitors off while streaming
+} AetherOptions;
+
+// addr: "host", "host:port", "100.x.y.z", "fd7a::1", "[fd7a::1]:9777" (port defaults to 9777).
+// options may be NULL. Never blocks.
+AetherSession *aether_connect(const char *addr, const AetherOptions *options, const char *device_name, void *ctx,
                               AetherFrameCallback on_frame, AetherEventCallback on_event);
 void aether_request_keyframe(AetherSession *session);
+
+// Input. Keys are USB HID usages (page 0x07); modifiers: shift 1, ctrl 2, alt 4, cmd 8, caps 16.
+void aether_send_key(AetherSession *session, uint32_t hid_usage, bool down, uint32_t modifiers);
+void aether_send_pointer(AetherSession *session, float x, float y);          // 0..1 of the stream
+void aether_send_pointer_delta(AetherSession *session, float dx, float dy);  // relative, pixels
+void aether_send_button(AetherSession *session, uint32_t button, bool down);  // 0 L 1 R 2 M 3 back 4 fwd
+void aether_send_scroll(AetherSession *session, float dx, float dy, bool precise);  // points
+
 // Blocks until the network thread exits; no callbacks after it returns. Not from a callback.
 void aether_disconnect(AetherSession *session);
 // Is the host online? Blocks up to timeout_ms. Returns RTT in microseconds, or -1. Safe mid-session.
-int64_t aether_probe(const char *addr, uint32_t timeout_ms);
-
+// If info is not NULL, receives the host's details as JSON:
+// {"name","os","virtual_display","addresses":[{"ip","kind":"tailscale"|"lan","interface"}]}
+int64_t aether_probe(const char *addr, uint32_t timeout_ms, char *info, size_t info_len);
 #ifdef __cplusplus
 }
 #endif

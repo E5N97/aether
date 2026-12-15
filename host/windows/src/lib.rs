@@ -7,6 +7,8 @@ pub mod convert;
 pub mod display;
 pub mod pipeline;
 pub mod tray;
+pub mod input;
+pub mod vdd;
 
 pub use pipeline::{EncodedFrame, Pipeline, PipelineConfig};
 

@@ -18,5 +18,7 @@ cp -R "$APP" "$STAGE/Payload/"
 VERSION=$(date +%Y%m%d-%H%M)
 IPA="$OUT_DIR/Aether-$VERSION.ipa"
 (cd "$STAGE" && zip -qry "$IPA" Payload)
+# Keep only the newest Aether build in the output folder (other files are left alone).
+find "$OUT_DIR" -maxdepth 1 -type f -name 'Aether-*.ipa' ! -name "Aether-$VERSION.ipa" -print -delete | sed 's/^/removed old build: /'
 rm -rf "$STAGE" "$BUILD"
 echo "IPA $IPA ($(du -h "$IPA" | cut -f1))"

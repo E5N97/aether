@@ -3,7 +3,8 @@
 //! Callbacks run on the session's network thread. Frame data is valid only during the callback.
 //! `aether_disconnect` blocks until that thread has exited, so no callback runs after it returns.
 
-use crate::{Config, Event, Frame, Handler, Session, Stats};
+use crate::{Config, Event, Frame, Handler, Mode, Session, Stats};
+use aether_protocol::control::{pb, Msg};
 use std::ffi::{c_char, c_void, CStr, CString};
 
 #[repr(C)]
@@ -88,16 +89,29 @@ impl Handler for FfiHandler {
 /// Opaque session handle.
 pub struct AetherSession(Session);
 
-/// Start connecting. Never blocks; progress and failure arrive as events. Returns NULL only for
-/// invalid arguments.
+/// What to stream. Zero width/height = the host display as it is.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AetherOptions {
+    pub display: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    /// Host creates a virtual display at width×height@refresh_hz.
+    pub virtual_display: bool,
+    /// Host turns its physical monitors off while streaming.
+    pub only_display: bool,
+}
+
+/// Connect and start streaming. Returns NULL only if `addr` is NULL; connection failures arrive
+/// as an `AETHER_EVENT_ERROR`. `ctx` must stay valid until `aether_disconnect` returns.
 ///
 /// # Safety
-/// `addr` and `device_name` must be valid NUL-terminated strings. `ctx` must stay valid until
-/// `aether_disconnect` returns.
+/// `addr`/`device_name` must be NUL-terminated (device_name may be NULL); `options` may be NULL.
 #[no_mangle]
 pub unsafe extern "C" fn aether_connect(
     addr: *const c_char,
-    display: u32,
+    options: *const AetherOptions,
     device_name: *const c_char,
     ctx: *mut c_void,
     on_frame: FrameCb,
@@ -109,7 +123,22 @@ pub unsafe extern "C" fn aether_connect(
     let addr = CStr::from_ptr(addr).to_string_lossy().into_owned();
     let device_name =
         if device_name.is_null() { "iPad".to_string() } else { CStr::from_ptr(device_name).to_string_lossy().into_owned() };
-    let cfg = Config { addr, display, device_name, os: "iPadOS".into(), loss: None };
+    let o = options.as_ref().copied().unwrap_or(AetherOptions {
+        display: 0,
+        width: 0,
+        height: 0,
+        refresh_hz: 0,
+        virtual_display: false,
+        only_display: false,
+    });
+    let mode = Mode {
+        width: o.width,
+        height: o.height,
+        refresh_hz: o.refresh_hz,
+        virtual_display: o.virtual_display,
+        only_display: o.only_display,
+    };
+    let cfg = Config { addr, display: o.display, device_name, os: "iPadOS".into(), loss: None, mode };
     let h = FfiHandler { ctx: Ctx(ctx), on_frame, on_event, last: Stats::default() };
     Box::into_raw(Box::new(AetherSession(Session::start(cfg, h))))
 }
@@ -125,6 +154,58 @@ pub unsafe extern "C" fn aether_request_keyframe(s: *mut AetherSession) {
     }
 }
 
+unsafe fn input(s: *mut AetherSession, event: pb::input_event::Event) {
+    if let Some(s) = s.as_ref() {
+        s.0.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(event) }));
+    }
+}
+
+/// Keyboard: USB HID usage (page 0x07), modifiers bitmask shift 1, ctrl 2, alt 4, cmd 8, caps 16.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_key(s: *mut AetherSession, hid_usage: u32, down: bool, modifiers: u32) {
+    input(s, pb::input_event::Event::Key(pb::Key { hid_usage, down, modifiers, text: String::new() }));
+}
+
+/// Pointer position, 0..1 of the streamed display.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_pointer(s: *mut AetherSession, x: f32, y: f32) {
+    input(s, pb::input_event::Event::PointerMove(pb::PointerMove { relative: false, x, y }));
+}
+
+/// Relative pointer motion in host pixels (pointer lock / games).
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_pointer_delta(s: *mut AetherSession, dx: f32, dy: f32) {
+    input(s, pb::input_event::Event::PointerMove(pb::PointerMove { relative: true, x: dx, y: dy }));
+}
+
+/// Mouse button: 0 left, 1 right, 2 middle, 3 back, 4 forward.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_button(s: *mut AetherSession, button: u32, down: bool) {
+    input(s, pb::input_event::Event::PointerButton(pb::PointerButton { button, down }));
+}
+
+/// Scroll in points (positive dy = content moves down, i.e. scroll up like a wheel notch away).
+/// `precise` = trackpad (smooth), otherwise wheel notches.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_scroll(s: *mut AetherSession, dx: f32, dy: f32, precise: bool) {
+    input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: false, precise }));
+}
+
 /// Disconnect and free the session. Blocks until the network thread has exited; after it returns
 /// no callback will run. Do not call it from inside a callback.
 ///
@@ -137,19 +218,56 @@ pub unsafe extern "C" fn aether_disconnect(s: *mut AetherSession) {
     }
 }
 
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
 /// Is the host at `addr` online? Blocks up to `timeout_ms`. Returns the round-trip time in µs,
-/// or -1 if it did not answer. Safe to call while a session to the same host is streaming.
+/// or -1 if it did not answer. If `info` is not NULL and the host sent its details, writes them
+/// there as NUL-terminated JSON (truncated to `info_len`):
+/// `{"name":…,"os":…,"virtual_display":bool,"addresses":[{"ip":…,"kind":"tailscale"|"lan","interface":…}]}`.
+/// Safe to call while a session to the same host is streaming.
 ///
 /// # Safety
-/// `addr` must be a valid NUL-terminated string.
+/// `addr` must be NUL-terminated; `info` must point to `info_len` writable bytes or be NULL.
 #[no_mangle]
-pub unsafe extern "C" fn aether_probe(addr: *const c_char, timeout_ms: u32) -> i64 {
+pub unsafe extern "C" fn aether_probe(addr: *const c_char, timeout_ms: u32, info: *mut c_char, info_len: usize) -> i64 {
     if addr.is_null() {
         return -1;
     }
-    let addr = CStr::from_ptr(addr).to_string_lossy();
-    match crate::probe(&addr, std::time::Duration::from_millis(timeout_ms as u64)) {
-        Ok(rtt) => rtt.as_micros().min(i64::MAX as u128) as i64,
-        Err(_) => -1,
+    if !info.is_null() && info_len > 0 {
+        *info = 0;
     }
+    let addr = CStr::from_ptr(addr).to_string_lossy();
+    let Ok(p) = crate::probe(&addr, std::time::Duration::from_millis(timeout_ms as u64)) else { return -1 };
+    if let (Some(i), false) = (&p.info, info.is_null() || info_len == 0) {
+        let addrs: Vec<String> = i
+            .addresses
+            .iter()
+            .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface)))
+            .collect();
+        let j = format!(
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"addresses\":[{}]}}",
+            json_str(&i.name),
+            json_str(&i.os),
+            i.virtual_display,
+            addrs.join(",")
+        );
+        if j.len() < info_len {
+            std::ptr::copy_nonoverlapping(j.as_ptr(), info as *mut u8, j.len());
+            *info.add(j.len()) = 0;
+        }
+    }
+    p.rtt.as_micros().min(i64::MAX as u128) as i64
 }
