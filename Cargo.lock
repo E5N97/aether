@@ -37,6 +37,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "if-addrs",
+ "libc",
  "quinn",
  "rcgen",
  "ring",
