@@ -62,12 +62,12 @@ struct LatencyStats: Sendable, Equatable {
             case .poor: "Poor"
             }
         }
-        /// End-to-end average, end-to-end p95 and frame loss limits (inclusive) for this rating.
+        /// Stream latency (average, p95) and frame loss limits (inclusive) for this rating.
         var limits: (avgMs: Double, p95Ms: Double, lossPercent: Double) {
             switch self {
-            case .excellent: (20, 30, 0.5)
-            case .good: (35, 50, 2)
-            case .fair: (60, 90, 5)
+            case .excellent: (12, 20, 0.5)
+            case .good: (20, 30, 2)
+            case .fair: (35, 50, 5)
             case .poor: (.infinity, .infinity, 100)
             }
         }
@@ -80,11 +80,16 @@ struct LatencyStats: Sendable, Equatable {
         }
     }
 
+    /// What Moonlight / Sunshine overlays add up: host processing + network (one way) + decode,
+    /// i.e. until the frame is ready to show. The display's own refresh (render: one to two 120 Hz
+    /// refreshes on top) is excluded, as in those overlays, so the numbers line up with theirs.
+    var stream: Figure { .init(avg: host.avg + network.avg + decode.avg, p95: host.p95 + network.p95 + decode.p95) }
+
     /// The best rating whose every limit holds.
     var rating: Rating {
         Rating.allCases.first { r in
             let l = r.limits
-            return total.avg <= l.avgMs && total.p95 <= l.p95Ms && lossPercent <= l.lossPercent
+            return stream.avg <= l.avgMs && stream.p95 <= l.p95Ms && lossPercent <= l.lossPercent
         } ?? .poor
     }
 

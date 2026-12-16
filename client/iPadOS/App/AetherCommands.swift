@@ -9,12 +9,15 @@ final class SessionCenter {
     var session: StreamSession?
     var showHUD = true
     /// The HUD's detail panel is open (otherwise just the pill).
-    var hudExpanded = false
+    var hudExpanded = false { didSet { lockChanged() } }
     /// Lock the pointer to the stream: no menu bar or Dock on hover, raw mouse movement, and
     /// the PC draws its own cursor. Falls back to an iPad-drawn cursor if iPadOS refuses the lock.
-    var capturePointer = true
+    var capturePointer = true { didSet { lockChanged() } }
     /// The session's control bar is open.
-    var controlsOpen = false
+    var controlsOpen = false { didSet { lockChanged() } }
+    /// The full-screen session controller (UIKit, outside SwiftUI's updates) follows the lock here.
+    @ObservationIgnored var onPointerLockChange: ((Bool) -> Void)?
+    private func lockChanged() { onPointerLockChange?(pointerLocked) }
     /// What the stream actually does: captured, except while the control bar or the stats panel
     /// is open, so the trackpad can click them (with the pointer captured every click goes to
     /// the PC). Closing them captures it again.

@@ -258,7 +258,7 @@ final class StreamSession {
         ticks += 1
         if ticks % 4 == 0, stats.hasVideo { pipeline.sendStats(stats) }
         if stats.hasVideo {
-            glanceSum.ms += stats.total.avg
+            glanceSum.ms += stats.stream.avg
             glanceSum.fps += stats.fps
             glanceCount += 1
             // First figures after 1 s, then every 5 s.

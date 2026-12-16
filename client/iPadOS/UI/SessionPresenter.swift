@@ -48,6 +48,7 @@ struct SessionPresenter: UIViewControllerRepresentable {
             vc.view.backgroundColor = .black
             vc.overrideUserInterfaceStyle = .dark   // glass over a desktop reads best dark, whatever the system look
             vc.capturePointer = capture
+            SessionCenter.shared.onPointerLockChange = { [weak vc] locked in vc?.capturePointer = locked }
             c.presented = (launch.id, vc)
             // The anchor may not be in a window on the very first update: present next turn.
             DispatchQueue.main.async {
@@ -67,6 +68,7 @@ struct SessionPresenter: UIViewControllerRepresentable {
         } else if launch == nil, let p = c.presented {
             p.vc.dismiss(animated: true)
             c.presented = nil
+            SessionCenter.shared.onPointerLockChange = nil
         }
         c.presented?.vc.capturePointer = capture
     }

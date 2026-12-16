@@ -104,17 +104,20 @@ struct LatencyHUD: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("End-to-end")
+                Text("Stream latency")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(number(stats.total.avg))
+                    Text(number(stats.stream.avg))
                         .font(.system(.largeTitle, design: .rounded, weight: .semibold))
-                        .contentTransition(.numericText(value: stats.total.avg))
+                        .contentTransition(.numericText(value: stats.stream.avg))
                     Text("ms").font(.title3.weight(.medium)).foregroundStyle(.secondary)
                 }
-                Text("p95 \(ms(stats.total.p95)) · capture → glass")
+                Text("host + network + decode, as Moonlight counts it")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("On glass \(ms(stats.total.avg)) · p95 \(ms(stats.total.p95)) (incl. display refresh)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -206,7 +209,7 @@ struct LatencyHUD: View {
 
     private var ratingRules: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Rating (end-to-end, frames lost)")
+            Text("Rating (stream latency, frames lost)")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
             ForEach(LatencyStats.Rating.allCases, id: \.self) { r in

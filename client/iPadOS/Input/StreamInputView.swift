@@ -338,6 +338,28 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
         }
     }
 
+    /// The same shortcuts as key commands that win over iPadOS's own menu (⌥⌘H is Hide Others,
+    /// ⌥⌘W Close All): without priority the system takes them and they never arrive here.
+    override var keyCommands: [UIKeyCommand]? {
+        ["c", "h", "i", "p", "w"].map { letter in
+            let k = UIKeyCommand(input: letter, modifierFlags: [.command, .alternate], action: #selector(aetherShortcut(_:)))
+            k.wantsPriorityOverSystemBehavior = true
+            return k
+        }
+    }
+
+    @objc private func aetherShortcut(_ command: UIKeyCommand) {
+        let c = SessionCenter.shared
+        switch command.input {
+        case "c": c.controlsRequest += 1
+        case "h": withAnimation(.smooth) { c.showHUD.toggle() }
+        case "i": withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }
+        case "p": c.capturePointer.toggle()
+        case "w": c.disconnectRequest += 1
+        default: break
+        }
+    }
+
     /// Send one key; true if it was a keyboard key (and so handled here).
     private func key(_ press: UIPress, down: Bool) -> Bool {
         guard let k = press.key else { return false }
