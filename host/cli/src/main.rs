@@ -505,7 +505,7 @@ async fn tray_action(host: &Arc<Host>, a: tray::Action) {
         Action::Disconnect => host.cancel_current("disconnected from the PC's tray menu"),
         Action::Quit => {
             println!("quitting");
-            host.shutdown("the host is shutting down").await;
+            host.shutdown("the PC host is restarting (update or restart): reconnect in a few seconds").await;
             std::process::exit(if host.service_host { service::EXIT_QUIT as i32 } else { 0 });
         }
         Action::Restart => {
