@@ -42,7 +42,7 @@ struct SessionView: View {
             GlassEffectContainer(spacing: 16) {
                 ZStack(alignment: .top) {
                     if center.showHUD, streaming {
-                        LatencyHUD(stats: session.stats, expanded: $center.hudExpanded, namespace: glass)
+                        LatencyHUD(stats: session.stats, glance: session.glance, expanded: $center.hudExpanded, namespace: glass)
                             .frame(maxWidth: .infinity, alignment: .top)
                             .transition(.blurReplace)
                     }

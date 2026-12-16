@@ -5,6 +5,8 @@ import SwiftUI
 /// compared side by side.
 struct LatencyHUD: View {
     let stats: LatencyStats
+    /// The pill's figures: 5-second averages, so they don't flicker.
+    var glance = StreamSession.Glance()
     @Binding var expanded: Bool
     let namespace: Namespace.ID
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -33,11 +35,11 @@ struct LatencyHUD: View {
             HStack(spacing: 8) {
                 RatingDot(rating: stats.rating, live: stats.hasVideo)
                 if stats.hasVideo {
-                    Text(ms(stats.total.avg))
-                        .contentTransition(.numericText(value: stats.total.avg))
+                    Text(ms(glance.ms))
+                        .contentTransition(.numericText(value: glance.ms))
                     Text("·").foregroundStyle(.tertiary)
-                    Text("\(Int(stats.fps.rounded())) fps")
-                        .contentTransition(.numericText(value: stats.fps.rounded()))
+                    Text("\(Int(glance.fps.rounded())) fps")
+                        .contentTransition(.numericText(value: glance.fps.rounded()))
                         .foregroundStyle(.secondary)
                 } else {
                     Text("Waiting for video…").foregroundStyle(.secondary)
@@ -47,10 +49,10 @@ struct LatencyHUD: View {
             .monospacedDigit()
             .padding(.horizontal, 14).padding(.vertical, 8)
             .contentShape(.capsule)
-            .animation(.smooth, value: stats)
+            .animation(.smooth, value: glance)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Latency \(ms(stats.total.avg)), \(Int(stats.fps.rounded())) frames per second, \(stats.rating.title)")
+        .accessibilityLabel("Latency \(ms(glance.ms)), \(Int(glance.fps.rounded())) frames per second, \(stats.rating.title)")
         .accessibilityHint("Shows details")
     }
 

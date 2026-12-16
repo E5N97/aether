@@ -61,6 +61,11 @@ struct AetherCommands: Commands {
         CommandMenu("Display") {
             Toggle("Show Latency HUD", isOn: Binding(get: { center.showHUD }, set: { center.showHUD = $0 }))
                 .keyboardShortcut("h", modifiers: [.command, .option])
+            // The pill can't be clicked while the pointer belongs to the PC: open the panel from here.
+            Toggle("Show Statistics Details", isOn: Binding(
+                get: { center.hudExpanded },
+                set: { on in withAnimation(.bouncy(duration: 0.45)) { center.hudExpanded = on; if on { center.showHUD = true } } }))
+                .keyboardShortcut("i", modifiers: [.command, .option])
             Divider()
             Picker("Resolution (next connection)", selection: setting(\.resolution, .native)) {
                 ForEach(StreamResolution.allCases) { Text($0.title).tag($0) }
@@ -76,6 +81,14 @@ struct AetherCommands: Commands {
             Toggle("Capture Pointer", isOn: Binding(get: { center.capturePointer }, set: { center.capturePointer = $0 }))
                 .keyboardShortcut("p", modifiers: [.command, .option])
             Toggle("⌘ Acts as Ctrl", isOn: setting(\.swapCommandControl, true))
+            Picker("Pointer Speed", selection: Binding(
+                get: { UserDefaults.standard.object(forKey: "pointerSpeed") as? Double ?? 1.0 },
+                set: { UserDefaults.standard.set($0, forKey: "pointerSpeed") })) {
+                Text("Slow").tag(0.6)
+                Text("Normal").tag(1.0)
+                Text("Fast").tag(1.5)
+                Text("Fastest").tag(2.2)
+            }
         }
     }
 

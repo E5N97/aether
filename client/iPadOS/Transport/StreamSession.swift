@@ -184,6 +184,12 @@ final class StreamSession {
     @ObservationIgnored let pipeline = StreamPipeline()
     @ObservationIgnored private var hudTimer: Timer?
     @ObservationIgnored private var ticks = 0
+    /// The pill's two figures, averaged and refreshed every 5 s so they can be read at a glance
+    /// (the detail panel stays live).
+    struct Glance: Equatable { var ms = 0.0; var fps = 0.0 }
+    private(set) var glance = Glance()
+    @ObservationIgnored private var glanceSum = Glance()
+    @ObservationIgnored private var glanceCount = 0
     @ObservationIgnored private var started = false
     /// Debug: a stand-in session that never connects (UI work in the simulator).
     @ObservationIgnored let demo: Phase?
@@ -251,6 +257,17 @@ final class StreamSession {
         stats = pipeline.telemetry.snapshot(audioBufferMs: audio.bufferedMs, audioUnderruns: audio.underruns)
         ticks += 1
         if ticks % 4 == 0, stats.hasVideo { pipeline.sendStats(stats) }
+        if stats.hasVideo {
+            glanceSum.ms += stats.total.avg
+            glanceSum.fps += stats.fps
+            glanceCount += 1
+            // First figures after 1 s, then every 5 s.
+            if glanceCount >= 20 || (glance.fps == 0 && glanceCount >= 4) {
+                glance = Glance(ms: glanceSum.ms / Double(glanceCount), fps: glanceSum.fps / Double(glanceCount))
+                glanceSum = Glance()
+                glanceCount = 0
+            }
+        }
     }
 
     func stop() {

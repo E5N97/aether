@@ -65,6 +65,8 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
             if !cursor.isHidden {
                 let r = videoRect
                 lockedPos = CGPoint(x: (cursor.position.x - r.minX) / r.width, y: (cursor.position.y - r.minY) / r.height)
+                // Start the PC cursor where the iPad's was; relative moves take over from there.
+                pipeline?.pointer(Float(lockedPos.x), Float(lockedPos.y))
             }
             cursor.isHidden = true
             attachMice()
@@ -109,15 +111,13 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
         }
     }
 
-    /// Raw counts → PC cursor, with gentle acceleration so a trackpad covers the screen easily.
+    /// Raw counts → relative PC mouse movement. Windows then applies its own pointer speed and
+    /// acceleration, exactly as for a mouse plugged into the PC: consistent, with natural weight.
+    /// (Computing acceleration here from individual events made the cursor jittery: trackpad
+    /// events arrive unevenly, so per-event speed is noise.)
     private func moveLocked(dx: CGFloat, dy: CGFloat) {
-        let r = videoRect
-        guard r.width > 0, r.height > 0 else { return }
-        let speed = hypot(dx, dy)
-        let gain = 1 + min(speed / 12, 2.5)
-        lockedPos.x = min(max(lockedPos.x + dx * gain / r.width, 0), 1)
-        lockedPos.y = min(max(lockedPos.y + dy * gain / r.height, 0), 1)
-        pipeline?.pointer(Float(lockedPos.x), Float(lockedPos.y))
+        let s = CGFloat(UserDefaults.standard.object(forKey: "pointerSpeed") as? Double ?? 1.0)
+        pipeline?.pointerDelta(Float(dx * s), Float(dy * s))
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
