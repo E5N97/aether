@@ -145,8 +145,7 @@ struct SessionView: View {
                 .onTapGesture { revealOrb() }
                 .background {
                     Button("Session controls") { setExpanded(true) }
-                        .keyboardShortcut(.escape, modifiers: .command)
-                        .opacity(0)
+                                        .opacity(0)
                 }
                 .accessibilityLabel("Show session controls")
         }
@@ -162,7 +161,7 @@ struct SessionView: View {
     }
 
     /// Fade the orb out a few seconds after the controls close (and after the stream starts), so
-    /// nothing sits over the video. Tap the top-right corner or press ⌘⎋ to bring it back.
+    /// nothing sits over the video. Tap the top-right corner or press ⌥⌘C to bring it back.
     private func scheduleOrbFade() {
         orbFade?.cancel()
         orbFade = Task { @MainActor in
@@ -187,7 +186,6 @@ struct SessionView: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
         .glassEffectID("controls", in: glass)
-        .keyboardShortcut(.escape, modifiers: .command)   // escape chord: ⌘⎋
         .accessibilityLabel("Session controls")
     }
 
@@ -249,7 +247,7 @@ struct SessionView: View {
             Button { setExpanded(false) } label: {
                 Label("Close Controls", systemImage: "chevron.right")
             }
-            .help("Close controls (⌘⎋)")
+            .help("Close controls (⌥⌘C)")
         }
         .labelStyle(.iconOnly)
         .font(.title3)
@@ -259,7 +257,6 @@ struct SessionView: View {
         .padding(.horizontal, 10)
         .glassEffect(.regular, in: .capsule)
         .glassEffectID("controls", in: glass)
-        .keyboardShortcut(.escape, modifiers: .command)
     }
 }
 

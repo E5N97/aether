@@ -324,9 +324,10 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
     private func shortcut(_ k: UIKey) -> (() -> Void)? {
         let m = k.modifierFlags.intersection([.command, .alternate, .control, .shift])
         let c = SessionCenter.shared
-        if m == [.command], k.keyCode == .keyboardEscape { return { c.controlsRequest += 1 } }
+        // (⌘⎋ is iPadOS's Game Mode shortcut, so the controls are ⌥⌘C.)
         guard m == [.command, .alternate] else { return nil }
         switch k.keyCode {
+        case .keyboardC: return { c.controlsRequest += 1 }
         case .keyboardH: return { withAnimation(.smooth) { c.showHUD.toggle() } }
         case .keyboardI: return {
             withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }

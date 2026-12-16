@@ -29,8 +29,10 @@ final class SessionCenter {
     var connectRequest: Host?
 }
 
-/// The iPad menu bar: Aether's commands in Session, Display and Input menus. While streaming,
-/// shortcuts use ⌥⌘ chords only, so ordinary shortcuts (⌘C, ⌘V, ⌘Z) still reach the PC.
+/// The iPad menu bar: Aether's commands in Session, Display and Input menus. The session's ⌥⌘
+/// shortcuts are handled by the stream view itself (it is first responder while streaming); as
+/// menu key commands they were claimed by the menu, whose actions don't reach the full-screen
+/// session. Their keys are shown in the titles. Ordinary shortcuts (⌘C, ⌘V, ⌘Z) go to the PC.
 struct AetherCommands: Commands {
     let library: HostLibrary
     private var center: SessionCenter { .shared }
@@ -56,8 +58,7 @@ struct AetherCommands: Commands {
                 }
             }
             .disabled(center.session != nil || library.hosts.isEmpty)
-            Button("Disconnect", systemImage: "xmark") { center.disconnectRequest += 1 }
-                .keyboardShortcut("w", modifiers: [.command, .option])
+            Button("Disconnect  ⌥⌘W", systemImage: "xmark") { center.disconnectRequest += 1 }
                 .disabled(center.session == nil)
             Divider()
             Menu("Send Keys to PC") {
@@ -69,13 +70,11 @@ struct AetherCommands: Commands {
         }
 
         CommandMenu("Display") {
-            Toggle("Show Latency HUD", isOn: Binding(get: { center.showHUD }, set: { center.showHUD = $0 }))
-                .keyboardShortcut("h", modifiers: [.command, .option])
+            Toggle("Show Latency HUD  ⌥⌘H", isOn: Binding(get: { center.showHUD }, set: { center.showHUD = $0 }))
             // The pill can't be clicked while the pointer belongs to the PC: open the panel from here.
-            Toggle("Show Statistics Details", isOn: Binding(
+            Toggle("Statistics Details  ⌥⌘I", isOn: Binding(
                 get: { center.hudExpanded },
                 set: { on in withAnimation(.bouncy(duration: 0.45)) { center.hudExpanded = on; if on { center.showHUD = true } } }))
-                .keyboardShortcut("i", modifiers: [.command, .option])
             Divider()
             Picker("Resolution (next connection)", selection: setting(\.resolution, .native)) {
                 ForEach(StreamResolution.allCases) { Text($0.title).tag($0) }
@@ -88,8 +87,7 @@ struct AetherCommands: Commands {
         }
 
         CommandMenu("Input") {
-            Toggle("Capture Pointer", isOn: Binding(get: { center.capturePointer }, set: { center.capturePointer = $0 }))
-                .keyboardShortcut("p", modifiers: [.command, .option])
+            Toggle("Capture Pointer  ⌥⌘P", isOn: Binding(get: { center.capturePointer }, set: { center.capturePointer = $0 }))
             Toggle("⌘ Acts as Ctrl", isOn: setting(\.swapCommandControl, true))
             Picker("Pointer Speed", selection: Binding(
                 get: { UserDefaults.standard.object(forKey: "pointerSpeed") as? Double ?? 1.0 },

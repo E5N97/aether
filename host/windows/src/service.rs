@@ -203,7 +203,28 @@ pub fn install(serve_args: &[String]) -> Result<(), String> {
     }
     // The service replaces the "start at sign-in" task; both would fight over the port.
     let _ = crate::tray::set_startup(false);
+    firewall(Some(&dst));
     start()
+}
+
+const FIREWALL_RULE: &str = "Aether Host (service)";
+
+/// Let devices on the local network reach the service's copy of the host (UDP, private networks
+/// only). Windows Firewall rules are per program path; without this only Tailscale (which adds
+/// its own allow rule) gets through, and iPads on the same Wi-Fi fall back to the slower path.
+/// `None` removes the rule.
+fn firewall(program: Option<&std::path::Path>) {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let netsh = |args: &[&str]| {
+        let _ = std::process::Command::new("netsh").args(args).creation_flags(NO_WINDOW).output();
+    };
+    let name = format!("name={FIREWALL_RULE}");
+    netsh(&["advfirewall", "firewall", "delete", "rule", &name]);
+    if let Some(p) = program {
+        let prog = format!("program={}", p.display());
+        netsh(&["advfirewall", "firewall", "add", "rule", &name, "dir=in", "action=allow", &prog, "protocol=UDP", "profile=private", "enable=yes"]);
+    }
 }
 
 /// Stop and delete the service and its copy of the exe. Needs administrator rights.
@@ -211,6 +232,7 @@ pub fn uninstall() -> Result<(), String> {
     if !is_elevated() {
         return Err("removing the service needs administrator rights".into());
     }
+    firewall(None);
     if installed() {
         stop()?;
         let s = open(SERVICE_ALL_ACCESS).map_err(|e| format!("open service: {e}"))?;
