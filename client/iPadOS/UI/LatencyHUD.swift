@@ -154,7 +154,9 @@ struct LatencyHUD: View {
             }
             stage("Decode", moonlight: "Average decoding time", stats.decode)
             stage("Frame queue", moonlight: "Average frame queue delay", stats.queue)
-            stage("Render", moonlight: "Average rendering time (incl. V-sync)", stats.render)
+            // The video layer has no presented callback: say what the figure is instead.
+            stage(stats.renderNote == nil ? "Render" : "Render (est.)",
+                  moonlight: stats.renderNote ?? "Average rendering time (incl. V-sync)", stats.render)
             GridRow {
                 label("Frames lost", moonlight: "Frames dropped by your network connection")
                 Text("\(number(stats.lossPercent)) %").contentTransition(.numericText(value: stats.lossPercent))
@@ -189,6 +191,7 @@ struct LatencyHUD: View {
                  detail: "network \(Int(stats.networkFps.rounded())) fps")
             fact("Bitrate", "\(stats.mbps.formatted(.number.precision(.fractionLength(1)))) Mbit/s", detail: nil)
             fact("Path", stats.path.isEmpty ? "—" : stats.path, detail: nil)
+            fact("Renderer", stats.renderer.isEmpty ? "—" : stats.renderer, detail: "Display menu, next connection")
             fact("FEC", "\(stats.recovered) recovered", detail: "frames rebuilt from parity")
             fact("Audio buffer", ms(stats.audioBufferMs),
                  detail: stats.audioUnderruns == 1 ? "1 underrun" : "\(stats.audioUnderruns) underruns")

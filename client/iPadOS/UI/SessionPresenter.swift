@@ -27,6 +27,8 @@ struct SessionPresenter: UIViewControllerRepresentable {
 
     final class Coordinator {
         var presented: (id: String, vc: SessionHostingController)?
+        /// Closed from inside (Disconnect) before the library cleared its launch: don't re-present.
+        var closed: String?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -40,7 +42,7 @@ struct SessionPresenter: UIViewControllerRepresentable {
     func updateUIViewController(_ anchor: UIViewController, context: Context) {
         let c = context.coordinator
         let capture = SessionCenter.shared.pointerLocked
-        if let launch, c.presented?.id != launch.id {
+        if let launch, c.presented?.id != launch.id, c.closed != launch.id {
             c.presented?.vc.dismiss(animated: false)
             let root = SessionView(host: launch.host, address: launch.address, demo: launch.demo).environment(library)
             let vc = SessionHostingController(rootView: AnyView(root))
@@ -49,6 +51,15 @@ struct SessionPresenter: UIViewControllerRepresentable {
             vc.overrideUserInterfaceStyle = .dark   // glass over a desktop reads best dark, whatever the system look
             vc.capturePointer = capture
             SessionCenter.shared.onPointerLockChange = { [weak vc] locked in vc?.capturePointer = locked }
+            let id = launch.id
+            SessionCenter.shared.onDisconnect = { [weak c] in
+                guard let c, let p = c.presented, p.id == id else { return }
+                p.vc.dismiss(animated: true)
+                c.presented = nil
+                c.closed = id
+                SessionCenter.shared.onPointerLockChange = nil
+                SessionCenter.shared.onDisconnect = nil
+            }
             c.presented = (launch.id, vc)
             // The anchor may not be in a window on the very first update: present next turn.
             DispatchQueue.main.async {
@@ -66,10 +77,12 @@ struct SessionPresenter: UIViewControllerRepresentable {
                 anchor.present(vc, animated: true)
             }
         } else if launch == nil, let p = c.presented {
+            SessionCenter.shared.onDisconnect = nil
             p.vc.dismiss(animated: true)
             c.presented = nil
             SessionCenter.shared.onPointerLockChange = nil
         }
+        if launch == nil { c.closed = nil }
         c.presented?.vc.capturePointer = capture
     }
 

@@ -15,7 +15,12 @@ import SwiftUI
 /// refreshes late: 23 ms decode→glass on device. A newer frame always replaces a waiting one.
 /// On the iPad this runs on Metal 4 (`Metal4Backend`); the iOS Simulator has no Metal 4, so it
 /// gets a minimal Metal 3 backend that exists only so the app can be tested there.
-final class StreamRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
+final class StreamRenderer: NSObject, CAMetalDisplayLinkDelegate, FrameSink, @unchecked Sendable {
+    let kind = RendererKind.metal
+    /// The viewport fits the stream's own pixel size, as the pointer mapping does.
+    var displaySize: CGSize? { nil }
+    /// Exact: the drawable's presented handler reports when it reached the glass.
+    var renderNote: String? { nil }
     let layer: CAMetalLayer
     private let backend: RenderBackend
     private var textureCache: CVMetalTextureCache!

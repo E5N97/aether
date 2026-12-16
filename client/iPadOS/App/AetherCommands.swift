@@ -25,7 +25,10 @@ final class SessionCenter {
     /// The orb is showing (it fades away a few seconds after use, leaving the video alone on screen).
     var orbVisible = true
     // Requests the visible views act on (counters, so repeats still fire).
-    var disconnectRequest = 0
+    var disconnectRequest = 0 { didSet { onDisconnect?() } }
+    /// The full-screen session closes itself through this: the library behind it is covered by a
+    /// UIKit modal, and SwiftUI holds its onChange until it is on screen again.
+    @ObservationIgnored var onDisconnect: (() -> Void)?
     /// Open or close the session's control bar (⌘⎋).
     var controlsRequest = 0
     var addHostRequest = 0
@@ -87,6 +90,11 @@ struct AetherCommands: Commands {
                 Text("60 Hz").tag(60)
             }
             Toggle("Turn Off PC Monitors", isOn: setting(\.monitorsOff, true))
+            Picker("Renderer (next connection)", selection: Binding(
+                get: { RendererKind.current },
+                set: { UserDefaults.standard.set($0.rawValue, forKey: RendererKind.defaultsKey) })) {
+                ForEach(RendererKind.allCases) { Text($0.title).tag($0) }
+            }
         }
 
         CommandMenu("Input") {

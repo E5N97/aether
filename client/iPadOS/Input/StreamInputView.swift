@@ -3,7 +3,8 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-/// The stream surface: owns the CAMetalLayer (120 Hz) and turns every iPad input into PC input.
+/// The stream surface: shows the video (one subclass per renderer, below) and turns every iPad
+/// input into PC input.
 ///
 /// - Trackpad / mouse: the system pointer is hidden and an arrow is drawn at the same spot in the
 ///   same frame (the PC's capture carries no cursor), while its position goes to the PC.
@@ -12,11 +13,12 @@ import UIKit
 /// - Finger / Pencil on the glass: move there and hold the left button.
 /// - Magic Keyboard: every key as a USB HID usage; the PC applies its own layout. ⌘ and Ctrl
 ///   swap by default, so ⌘C / ⌘V / ⌘Z do what an iPad user expects.
-final class StreamUIView: UIView, UIPointerInteractionDelegate {
-    override class var layerClass: AnyClass { CAMetalLayer.self }
-    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+class StreamUIView: UIView, UIPointerInteractionDelegate {
     var onPresented: (@Sendable (FrameTiming, CFTimeInterval) -> Void)?
-    private(set) lazy var renderer = StreamRenderer(layer: metalLayer, onPresented: onPresented)
+    /// Built on first use, after `onPresented` is set.
+    private(set) lazy var renderer: (any FrameSink)? = makeRenderer()
+    /// The subclass's renderer for its layer.
+    func makeRenderer() -> (any FrameSink)? { nil }
     private var link: CADisplayLink?
 
     weak var pipeline: StreamPipeline?
@@ -129,7 +131,8 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
             releaseAll()
             return
         }
-        metalLayer.contentsScale = window.screen.nativeScale  // 1:1 pixels on the XDR panel
+        layer.contentsScale = window.screen.nativeScale  // 1:1 pixels on the XDR panel
+        setNeedsLayout()
         let l = CADisplayLink(target: self, selector: #selector(tick))
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common)
@@ -137,19 +140,14 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
         DispatchQueue.main.async { [weak self] in _ = self?.becomeFirstResponder() }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        metalLayer.drawableSize = CGSize(width: bounds.width * metalLayer.contentsScale,
-                                         height: bounds.height * metalLayer.contentsScale)
-    }
-
     @objc private func tick(_ link: CADisplayLink) {}
 
     // MARK: pointer position
 
-    /// Where the video sits in the view (aspect fit, like the renderer).
+    /// Where the video sits in the view: the same aspect fit the renderer does, of what it shows
+    /// (the video layer's presentation size once it has one, else the stream's pixel size).
     private var videoRect: CGRect {
-        guard let v = pipeline?.videoSize, v.width > 0, v.height > 0 else { return bounds }
+        guard let v = renderer?.displaySize ?? pipeline?.videoSize, v.width > 0, v.height > 0 else { return bounds }
         let s = min(bounds.width / v.width, bounds.height / v.height)
         let size = CGSize(width: v.width * s, height: v.height * s)
         return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
@@ -417,11 +415,51 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
     }
 }
 
+/// Metal: the view's own layer is the CAMetalLayer the renderer draws into.
+final class MetalStreamUIView: StreamUIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+
+    override func makeRenderer() -> (any FrameSink)? { StreamRenderer(layer: metalLayer, onPresented: onPresented) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        metalLayer.drawableSize = CGSize(width: bounds.width * metalLayer.contentsScale,
+                                         height: bounds.height * metalLayer.contentsScale)
+    }
+}
+
+/// Video layer: an AVSampleBufferDisplayLayer under the cursor, as a sublayer so it can be
+/// swapped for a fresh one if its renderer breaks for good.
+final class VideoLayerStreamUIView: StreamUIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.backgroundColor = UIColor.black.cgColor
+        isOpaque = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func makeRenderer() -> (any FrameSink)? { VideoLayerRenderer(host: layer, onPresented: onPresented) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        (renderer as? VideoLayerRenderer)?.layout(frame: bounds, scale: layer.contentsScale)
+    }
+}
+
 final class StreamViewController: UIViewController {
-    let streamView = StreamUIView()
+    let streamView: StreamUIView
     var capturePointer = true {
         didSet { if capturePointer != oldValue { setNeedsUpdateOfPrefersPointerLocked() } }
     }
+    init(renderer: RendererKind) {
+        streamView = renderer == .metal ? MetalStreamUIView() : VideoLayerStreamUIView()
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
     override func loadView() { view = streamView }
     override var prefersPointerLocked: Bool { capturePointer }
     // The full-screen SessionHostingController is the one iPadOS asks; it follows the same setting.
@@ -438,12 +476,13 @@ struct StreamView: UIViewControllerRepresentable {
     var pipeline: StreamPipeline
     var swapCommandControl = true
     var capturePointer = true
-    /// Hands the renderer to the session once the Metal layer exists.
-    var onRenderer: (StreamRenderer) -> Void = { _ in }
+    /// Hands the renderer to the session once its layer exists.
+    var onRenderer: (any FrameSink) -> Void = { _ in }
     var onPresented: (@Sendable (FrameTiming, CFTimeInterval) -> Void)?
 
     func makeUIViewController(context: Context) -> StreamViewController {
-        let vc = StreamViewController()
+        // Read once per session: switching renderers mid-stream would mean a new layer and view.
+        let vc = StreamViewController(renderer: .current)
         vc.streamView.onPresented = onPresented
         vc.streamView.pipeline = pipeline
         vc.streamView.swapCommandControl = swapCommandControl

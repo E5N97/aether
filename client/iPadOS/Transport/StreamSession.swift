@@ -4,7 +4,7 @@ import QuartzCore
 import UIKit
 import os
 
-/// The hot path, off the main thread: Rust core (QUIC, reassembly, FEC) → VideoToolbox → Metal.
+/// The hot path, off the main thread: Rust core (QUIC, reassembly, FEC) → VideoToolbox → display.
 ///
 /// Callbacks from the core arrive on its network thread. Each access unit is decoded right there,
 /// synchronously, and handed to the renderer, with no queue in between.
@@ -14,7 +14,7 @@ final class StreamPipeline: @unchecked Sendable {
     let telemetry = Telemetry()
     /// PC sound. Fed on the network thread; thread-safe.
     let audio = AudioPlayer()
-    private let renderer = OSAllocatedUnfairLock<StreamRenderer?>(initialState: nil)
+    private let renderer = OSAllocatedUnfairLock<(any FrameSink)?>(initialState: nil)
     private var handle: OpaquePointer?          // AetherSession*, touched only on the main actor
     private var onEvent: EventHandler = { _, _, _ in }
     private var decoder: VideoDecoder!
@@ -32,7 +32,13 @@ final class StreamPipeline: @unchecked Sendable {
             onError: { [unowned self] _ in requestKeyframe(throttled: true) })
     }
 
-    func attach(_ r: StreamRenderer) { renderer.withLock { $0 = r } }
+    func attach(_ r: any FrameSink) { renderer.withLock { $0 = r } }
+
+    /// Which renderer shows the stream, and how its on-glass time is known (nil: measured).
+    var rendererInfo: (name: String, note: String?) {
+        guard let r = renderer.withLock({ $0 }) else { return ("", nil) }
+        return (r.kind.shortName, r.renderNote)
+    }
 
     /// Size of the video stream in pixels (main actor), for mapping touches onto the PC display.
     var videoSize = CGSize.zero
@@ -98,7 +104,10 @@ final class StreamPipeline: @unchecked Sendable {
     /// One second of statistics for the host's per-session log.
     func sendStats(_ s: LatencyStats) {
         guard let handle else { return }
-        s.path.withCString { path in
+        // The report has no renderer field (and the protocol is not ours to change here), so the
+        // renderer rides along in the path text: "Tailscale / Video layer" in the host's log.
+        let pathText = [s.path, s.renderer].filter { !$0.isEmpty }.joined(separator: " / ")
+        pathText.withCString { path in
             var c = AetherClientStats(
                 host_ms: Float(s.host.avg), host_p95_ms: Float(s.host.p95),
                 network_ms: Float(s.network.avg),
@@ -112,7 +121,7 @@ final class StreamPipeline: @unchecked Sendable {
                 width: UInt32(s.width), height: UInt32(s.height), refresh_hz: UInt32(s.refreshHz),
                 audio_underruns: UInt32(clamping: s.audioUnderruns),
                 frames_delivered: s.delivered, frames_dropped: s.dropped, frames_recovered: s.recovered,
-                path: s.path.isEmpty ? nil : path)
+                path: pathText.isEmpty ? nil : path)
             aether_send_stats(handle, &c)
         }
     }
@@ -254,7 +263,9 @@ final class StreamSession {
     private func tick() {
         guard phase == .streaming else { return }
         let audio = pipeline.audio.level
-        stats = pipeline.telemetry.snapshot(audioBufferMs: audio.bufferedMs, audioUnderruns: audio.underruns)
+        var s = pipeline.telemetry.snapshot(audioBufferMs: audio.bufferedMs, audioUnderruns: audio.underruns)
+        (s.renderer, s.renderNote) = pipeline.rendererInfo
+        stats = s
         ticks += 1
         if ticks % 4 == 0, stats.hasVideo { pipeline.sendStats(stats) }
         if stats.hasVideo {

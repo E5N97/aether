@@ -9,7 +9,8 @@ import os
 ///   network   half the QUIC round trip (one way, estimated)
 ///   decode    arrival → decoded, here
 ///   queue     decoded → handed to the display (waiting for the next refresh slot), here
-///   render    handed to the display → on glass (GPU + compositor + scan-out), here
+///   render    handed to the display → on glass (GPU + compositor + scan-out), here; exact on
+///             Metal, estimated to the refresh on the video layer (see VideoLayerRenderer)
 /// No cross-clock subtraction happens anywhere, so no clock offset is needed.
 struct LatencyStats: Sendable, Equatable {
     struct Figure: Sendable, Equatable {
@@ -42,6 +43,10 @@ struct LatencyStats: Sendable, Equatable {
     var refreshHz = 0
     var codec = ""
     var path = ""
+    /// "Video layer" or "Metal".
+    var renderer = ""
+    /// Set when "render" is an estimate rather than a measurement: what it is instead.
+    var renderNote: String?
     var audioBufferMs = 0.0
     var audioUnderruns = 0
 
@@ -101,7 +106,7 @@ struct LatencyStats: Sendable, Equatable {
         render: .init(avg: 8.3, p95: 9.0), total: .init(avg: 17.6, p95: 21.3),
         rttMs: 2.2, rttVarMs: 0.4, fps: 120, networkFps: 120, mbps: 62.4, lossPercent: 0,
         delivered: 48_213, dropped: 3, recovered: 41, width: 2752, height: 2064, refreshHz: 120,
-        codec: "HEVC", path: "Tailscale", audioBufferMs: 15, audioUnderruns: 0)
+        codec: "HEVC", path: "Tailscale", renderer: "Video layer", audioBufferMs: 15, audioUnderruns: 0)
 }
 
 /// Fixed-size ring of samples; percentiles computed off the hot path (HUD refresh, 4 Hz).
@@ -148,7 +153,8 @@ struct FrameTiming: Sendable {
     var encodeMs: Double
     var arrived: Double
     var decoded: Double = 0
-    /// GPU work submitted (after waiting for the refresh slot).
+    /// Handed to the display: Metal work committed (after waiting for the refresh slot), or
+    /// enqueued on the video layer.
     var committed: Double = 0
 }
 
