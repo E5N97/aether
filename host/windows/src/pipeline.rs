@@ -111,6 +111,14 @@ impl Pipeline {
                 let mut last_nv12 = None;
                 let mut last_sent = Instant::now();
                 let frame_ms = (1000 / fps).max(1);
+                // Never encode faster than the refresh rate. A cursor move that comes in less than a
+                // frame after the last encode waits: the next desktop frame (if the screen is
+                // changing) carries it anyway; otherwise it goes out when the interval is up. Encoding
+                // every cursor move on its own doubled the frame rate while dragging, halved the bits
+                // per frame and left faint cursor trails behind fast-moving windows.
+                let interval = Duration::from_micros(1_000_000 / fps.max(1) as u64);
+                let mut cursor_pending: Option<u64> = None; // capture time of the waiting cursor move
+                let mut last_capture_error: Option<String> = None;
                 while !st.load(Ordering::Relaxed) {
                     let draw = dc.load(Ordering::Relaxed);
                     let mut apply = |p: &capture::Pointer, ov: &mut cursor::Overlay| {
@@ -124,7 +132,11 @@ impl Pipeline {
                             }
                         }
                     };
-                    let (nv12, capture_us) = match cap.next(frame_ms) {
+                    let wait_ms = match cursor_pending {
+                        Some(_) => (interval.saturating_sub(last_sent.elapsed()).as_millis() as u32).max(1),
+                        None => frame_ms,
+                    };
+                    let (nv12, capture_us) = match cap.next(wait_ms) {
                         Ok(capture::Next::Frame { texture, present_qpc, pointer }) => {
                             let t = match overlay.as_mut() {
                                 Some(ov) => {
@@ -143,6 +155,7 @@ impl Pipeline {
                                 }
                             };
                             drawn = draw;
+                            cursor_pending = None;
                             (t, clock::qpc_to_us(present_qpc))
                         }
                         // Cursor moved over a still desktop: redraw only if it is in the video.
@@ -153,6 +166,11 @@ impl Pipeline {
                             if !(draw || drawn) || !ov.has_desktop() {
                                 continue;
                             }
+                            if last_sent.elapsed() < interval {
+                                cursor_pending.get_or_insert(clock::qpc_to_us(pointer.qpc));
+                                continue;
+                            }
+                            cursor_pending = None;
                             ov.visible = draw && pointer_visible;
                             drawn = draw;
                             match ov.compose().and_then(|c| conv.convert(&c)) {
@@ -161,6 +179,17 @@ impl Pipeline {
                                     eprintln!("convert: {e}");
                                     continue;
                                 }
+                            }
+                        }
+                        // A cursor move held back above: its frame interval is up.
+                        Ok(capture::Next::Idle) if cursor_pending.is_some() && last_sent.elapsed() >= interval && overlay.is_some() => {
+                            let ov = overlay.as_mut().unwrap();
+                            ov.visible = draw && pointer_visible;
+                            drawn = draw;
+                            let at = cursor_pending.take().unwrap();
+                            match ov.compose().and_then(|c| conv.convert(&c)) {
+                                Ok(t) => (t, at),
+                                Err(_) => continue,
                             }
                         }
                         // Cursor drawing switched on/off over a still desktop: redraw once.
@@ -181,11 +210,20 @@ impl Pipeline {
                             }
                         }
                         Err(e) => {
-                            eprintln!("capture: {e}");
+                            // E.g. the secure desktop of a UAC prompt, which only a SYSTEM host
+                            // may capture: keep retrying, log each distinct error once.
+                            let msg = e.to_string();
+                            if last_capture_error.as_ref() != Some(&msg) {
+                                eprintln!("capture: {msg} (retrying)");
+                                last_capture_error = Some(msg);
+                            }
                             std::thread::sleep(Duration::from_millis(100));
                             continue;
                         }
                     };
+                    if last_capture_error.take().is_some() {
+                        eprintln!("capture: recovered");
+                    }
                     let convert_done_us = clock::now_us();
                     let idr = fi.swap(false, Ordering::AcqRel);
                     match enc.encode(&nv12, idr, &mut bitstream) {

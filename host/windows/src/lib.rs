@@ -4,7 +4,12 @@
 pub mod amf;
 pub mod audio;
 pub mod capture;
+pub mod config;
 pub mod convert;
+pub mod desktop;
+pub mod paths;
+pub mod service;
+pub mod sys;
 pub mod display;
 pub mod pipeline;
 pub mod tray;

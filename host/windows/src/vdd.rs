@@ -9,7 +9,7 @@
 //! A session: save the current display layout → set the mode list → create the monitor → wait
 //! for Windows to attach it → (optionally) make it the only active display. Dropping the
 //! [`VirtualDisplay`] restores the saved layout and destroys the monitor. The saved layout is
-//! also written to `%LOCALAPPDATA%\Aether\display-restore.bin`, so [`recover`] can put the
+//! also written to `display-restore.bin` in the data directory ([`crate::paths`]), so [`recover`] can put the
 //! user's monitors back if the host died mid-session.
 
 use crate::display::{self, DisplayInfo};
@@ -214,9 +214,23 @@ impl Layout {
 }
 
 fn restore_file() -> Option<std::path::PathBuf> {
-    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Aether");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join("display-restore.bin"))
+    Some(crate::paths::data_dir().join("display-restore.bin"))
+}
+
+/// Restore points written by a host from before the move to `%ProgramData%\Aether` (it used
+/// `%LOCALAPPDATA%\Aether`): adopt them so [`recover`] finds them.
+fn adopt_legacy_restore_files() {
+    let (Some(old), Some(new)) = (crate::paths::legacy_dir(), restore_file()) else { return };
+    let Some(new_dir) = new.parent() else { return };
+    if old == new_dir {
+        return;
+    }
+    for name in ["display-restore.bin", "display-name-restore.bin"] {
+        let (from, to) = (old.join(name), new_dir.join(name));
+        if from.exists() && !to.exists() && std::fs::copy(&from, &to).is_ok() {
+            let _ = std::fs::remove_file(&from);
+        }
+    }
 }
 
 /// A live virtual display. Dropping it restores the user's displays.
@@ -462,6 +476,7 @@ fn extend_all() {
 /// Put the user's displays back after a session that never cleaned up (crash, kill, power).
 /// Safe to call any time: does nothing unless a restore file exists.
 pub fn recover() {
+    adopt_legacy_restore_files();
     let Some(f) = restore_file() else { return };
     let Ok(bytes) = std::fs::read(&f) else {
         recover_naming();

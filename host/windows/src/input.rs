@@ -110,9 +110,72 @@ fn virtual_key(usage: u32) -> Option<VIRTUAL_KEY> {
     })
 }
 
+/// `SendInput` only reaches the desktop that has input. When it fails (a UAC prompt or the lock
+/// screen switched to the secure desktop), move this thread to the input desktop and retry once,
+/// as Sunshine does. Only a SYSTEM host may enter the secure desktop.
 fn send(inputs: &[INPUT]) {
-    unsafe {
-        SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    let n = || unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+    if n() == inputs.len() {
+        return;
+    }
+    if let Ok(Some(name)) = crate::desktop::follow_input_desktop() {
+        eprintln!("input: now on the {name} desktop");
+        n();
+    }
+}
+
+/// Every injector call runs on one dedicated thread, which can follow the input desktop with
+/// `SetThreadDesktop` (async tasks hop between runtime threads, so they cannot).
+pub struct InputThread {
+    tx: Option<std::sync::mpsc::Sender<Box<dyn FnOnce(&mut Injector) + Send>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InputThread {
+    pub fn spawn(rect: Option<Rect>) -> InputThread {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce(&mut Injector) + Send>>();
+        let thread = std::thread::Builder::new()
+            .name("aether-input".into())
+            .spawn(move || {
+                let _ = crate::desktop::follow_input_desktop();
+                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new() };
+                let mut checked = std::time::Instant::now();
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                        Ok(f) => f(&mut inj),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    // Cheap periodic check, so the first event after a desktop switch is not lost.
+                    if checked.elapsed() >= std::time::Duration::from_millis(250) {
+                        checked = std::time::Instant::now();
+                        if crate::desktop::switched() {
+                            if let Ok(Some(name)) = crate::desktop::follow_input_desktop() {
+                                eprintln!("input: now on the {name} desktop");
+                            }
+                        }
+                    }
+                }
+                drop(inj); // releases held keys/buttons on this thread's desktop
+            })
+            .expect("input thread");
+        InputThread { tx: Some(tx), thread: Some(thread) }
+    }
+
+    /// Queue `f` on the input thread.
+    pub fn run(&self, f: impl FnOnce(&mut Injector) + Send + 'static) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Box::new(f));
+        }
+    }
+}
+
+impl Drop for InputThread {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
