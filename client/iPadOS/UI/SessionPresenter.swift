@@ -13,9 +13,14 @@ final class SessionHostingController: UIHostingController<AnyView> {
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
     override var prefersStatusBarHidden: Bool { true }
+    /// iPhone: the stream is a landscape desktop, so the phone turns sideways for it.
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        traitCollection.userInterfaceIdiom == .phone ? .landscape : .all
+    }
 }
 
-/// Presents `SessionView` in a `SessionHostingController` while `launch` is set.
+/// Presents `SessionView` in a `SessionHostingController` while `launch` is set, zooming out of
+/// the host card that launched it (and back into it on disconnect).
 struct SessionPresenter: UIViewControllerRepresentable {
     let launch: Launch?
     let library: HostLibrary
@@ -37,18 +42,39 @@ struct SessionPresenter: UIViewControllerRepresentable {
         let capture = SessionCenter.shared.capturePointer
         if let launch, c.presented?.id != launch.id {
             c.presented?.vc.dismiss(animated: false)
-            let root = SessionView(host: launch.host, address: launch.address).environment(library)
+            let root = SessionView(host: launch.host, address: launch.address, demo: launch.demo).environment(library)
             let vc = SessionHostingController(rootView: AnyView(root))
             vc.modalPresentationStyle = .fullScreen
             vc.view.backgroundColor = .black
+            vc.overrideUserInterfaceStyle = .dark   // glass over a desktop reads best dark, whatever the system look
             vc.capturePointer = capture
             c.presented = (launch.id, vc)
             // The anchor may not be in a window on the very first update: present next turn.
-            DispatchQueue.main.async { anchor.present(vc, animated: true) }
+            DispatchQueue.main.async {
+                if Self.canZoom(anchor), UIAccessibility.isReduceMotionEnabled == false {
+                    let options = UIViewController.Transition.ZoomOptions()
+                    // Swipes belong to the PC desktop; never dismiss the session by gesture.
+                    options.interactiveDismissShouldBegin = { _ in false }
+                    let id = launch.host.id
+                    vc.preferredTransition = .zoom(options: options) { _ in
+                        MainActor.assumeIsolated { ZoomSources.shared.view(for: id) }
+                    }
+                } else {
+                    vc.modalTransitionStyle = .crossDissolve
+                }
+                anchor.present(vc, animated: true)
+            }
         } else if launch == nil, let p = c.presented {
             p.vc.dismiss(animated: true)
             c.presented = nil
         }
         c.presented?.vc.capturePointer = capture
+    }
+
+    /// A zoom only reads well when nothing rotates: an iPhone held upright turns sideways for
+    /// the session, so it gets a cross-fade instead.
+    @MainActor private static func canZoom(_ anchor: UIViewController) -> Bool {
+        guard anchor.traitCollection.userInterfaceIdiom == .phone else { return true }
+        return anchor.view.window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape ?? false
     }
 }

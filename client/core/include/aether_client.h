@@ -71,6 +71,22 @@ void aether_request_keyframe(AetherSession *session);
 typedef void (*AetherAudioCallback)(void *ctx, uint32_t seq, uint64_t capture_us, const int16_t *pcm, size_t frames);
 void aether_set_audio_callback(AetherSession *s, AetherAudioCallback cb);
 
+// One second of client statistics (ms unless noted); the host logs them per session.
+typedef struct AetherClientStats {
+    float host_ms, host_p95_ms;       // capture -> encoded on the PC
+    float network_ms;                 // encoded -> received (one way)
+    float decode_ms, decode_p95_ms;
+    float queue_ms, queue_p95_ms;     // decoded -> handed to the display
+    float render_ms, render_p95_ms;   // handed to the display -> on glass
+    float total_ms, total_p95_ms;     // capture -> on glass
+    float rtt_ms, rtt_var_ms;
+    float fps, mbps, loss_percent, audio_buffer_ms;
+    uint32_t width, height, refresh_hz, audio_underruns;
+    uint64_t frames_delivered, frames_dropped, frames_recovered;
+    const char *path;                 // "LAN", "Tailscale", ... (may be NULL)
+} AetherClientStats;
+void aether_send_stats(AetherSession *session, const AetherClientStats *stats);
+
 // true: the iPad locked its pointer (no iPad cursor), so the host draws the PC cursor into the video.
 void aether_set_host_cursor(AetherSession *session, bool host_draws);
 

@@ -191,6 +191,70 @@ unsafe fn input(s: *mut AetherSession, event: pb::input_event::Event) {
     }
 }
 
+/// One second of client-side statistics (milliseconds unless noted), reported to the host,
+/// which logs them per session. Mirrors `StatsReport`.
+#[repr(C)]
+pub struct AetherClientStats {
+    pub host_ms: f32,
+    pub host_p95_ms: f32,
+    pub network_ms: f32,
+    pub decode_ms: f32,
+    pub decode_p95_ms: f32,
+    pub queue_ms: f32,
+    pub queue_p95_ms: f32,
+    pub render_ms: f32,
+    pub render_p95_ms: f32,
+    pub total_ms: f32,
+    pub total_p95_ms: f32,
+    pub rtt_ms: f32,
+    pub rtt_var_ms: f32,
+    pub fps: f32,
+    pub mbps: f32,
+    pub loss_percent: f32,
+    pub audio_buffer_ms: f32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub audio_underruns: u32,
+    pub frames_delivered: u64,
+    pub frames_dropped: u64,
+    pub frames_recovered: u64,
+    /// "LAN", "Tailscale", … (NUL-terminated, may be NULL).
+    pub path: *const c_char,
+}
+
+/// # Safety
+/// `s` must come from `aether_connect`; `st` must point to a valid `AetherClientStats`.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_stats(s: *mut AetherSession, st: *const AetherClientStats) {
+    let (Some(s), Some(st)) = (s.as_ref(), st.as_ref()) else { return };
+    let t = |p50: f32, p95: f32| Some(pb::StageTiming { p50_ms: p50, p95_ms: p95 });
+    let path = if st.path.is_null() { String::new() } else { std::ffi::CStr::from_ptr(st.path).to_string_lossy().into_owned() };
+    s.0.send(Msg::Stats(pb::StatsReport {
+        host: t(st.host_ms, st.host_p95_ms),
+        network: t(st.network_ms, st.network_ms),
+        decode: t(st.decode_ms, st.decode_p95_ms),
+        queue: t(st.queue_ms, st.queue_p95_ms),
+        render: t(st.render_ms, st.render_p95_ms),
+        end_to_end: t(st.total_ms, st.total_p95_ms),
+        rtt_ms: st.rtt_ms,
+        rtt_var_ms: st.rtt_var_ms,
+        fps: st.fps,
+        mbps: st.mbps,
+        loss_percent: st.loss_percent,
+        width: st.width,
+        height: st.height,
+        refresh_hz: st.refresh_hz,
+        frames_delivered: st.frames_delivered,
+        frames_dropped: st.frames_dropped,
+        frames_recovered: st.frames_recovered,
+        audio_buffer_ms: st.audio_buffer_ms,
+        audio_underruns: st.audio_underruns,
+        path,
+        ..Default::default()
+    }));
+}
+
 /// Who draws the cursor: `true` when the iPad has locked its pointer and shows none, so the
 /// host draws the PC cursor into the video.
 ///

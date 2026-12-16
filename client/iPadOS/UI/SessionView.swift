@@ -1,56 +1,74 @@
 import SwiftUI
 
-/// Full-bleed remote desktop. The only chrome is the glass Orb, which morphs into the Control Bar.
+/// Full-bleed remote desktop. Chrome: the latency pill at the top and the glass orb in the
+/// corner, which morphs into the control bar.
 struct SessionView: View {
     @State private var session: StreamSession
     /// Close the session (the library dismisses the full-screen controller).
     private func dismiss() { SessionCenter.shared.disconnectRequest += 1 }
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
     @State private var expanded = false
     @State private var center = SessionCenter.shared
-    private var showHUD: Bool { center.showHUD }
-    @State private var inputMode: InputMode = .trackpad
 
-    init(host: Host, address: String? = nil) { _session = State(initialValue: StreamSession(host: host, address: address)) }
-
-    enum InputMode: String, CaseIterable, Identifiable {
-        case trackpad = "Trackpad", touch = "Touch", pencil = "Pencil"
-        var id: Self { self }
-        var symbol: String {
-            switch self {
-            case .trackpad: "rectangle.and.hand.point.up.left"
-            case .touch: "hand.tap"
-            case .pencil: "applepencil"
-            }
-        }
+    init(host: Host, address: String? = nil, demo: StreamSession.Phase? = nil) {
+        _session = State(initialValue: StreamSession(host: host, address: address, demo: demo))
     }
 
+    private var streaming: Bool { session.phase == .streaming }
+    private var failed: Bool { if case .failed = session.phase { true } else { false } }
+
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
                        capturePointer: center.capturePointer,
                        onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
                 .ignoresSafeArea()
 
-            GlassEffectContainer(spacing: 12) {
-                VStack(alignment: .trailing, spacing: 12) {
-                    if expanded { controlBar } else { orb }
-                    if showHUD, session.phase == .streaming { LatencyHUD(stats: session.stats) }
+            // The host's colours until the first frame arrives, then the desktop fades in.
+            if !streaming {
+                HostMesh(palette: HostPalette(seed: session.host.id), animated: true)
+                    .overlay(.black.opacity(0.35))
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+
+            statusCard
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            GlassEffectContainer(spacing: 16) {
+                ZStack(alignment: .top) {
+                    if center.showHUD, streaming {
+                        LatencyHUD(stats: session.stats, expanded: $center.hudExpanded, namespace: glass)
+                            .frame(maxWidth: .infinity, alignment: .top)
+                            .transition(.blurReplace)
+                    }
+                    controls
+                        .frame(maxWidth: .infinity, alignment: .topTrailing)
                 }
             }
-            .padding(20)
-
-            statusOverlay
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.6), value: session.phase)
+        .animation(.smooth(duration: 0.35), value: center.showHUD)
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
         .background(.black)
+        .preferredColorScheme(.dark)
         .peripheralBubbles()
+        .sensoryFeedback(.success, trigger: streaming) { _, now in now }
+        .sensoryFeedback(.error, trigger: failed) { _, now in now }
         .onAppear {
             center.session = session
             session.start()
+            #if DEBUG
+            if session.demo != nil, UserDefaults.standard.string(forKey: "AetherDemo") == "controls" { expanded = true }
+            #endif
         }
         .onDisappear {
             if center.session === session { center.session = nil }
@@ -61,81 +79,210 @@ struct SessionView: View {
         }
     }
 
-    @ViewBuilder private var statusOverlay: some View {
+    // MARK: connecting / failed
+
+    @ViewBuilder private var statusCard: some View {
         switch session.phase {
         case .connecting:
-            HStack(spacing: 12) {
-                ProgressView()
-                Text("Connecting to \(session.host.name)…")
-            }
-            .font(.headline)
-            .padding(.horizontal, 22).padding(.vertical, 14)
-            .glassEffect(.regular, in: .capsule)
-            .transition(.blurReplace)
+            ConnectingCard(session: session, cancel: dismiss)
+                .transition(.blurReplace.combined(with: .scale(0.92)))
         case .failed(let reason):
-            VStack(spacing: 14) {
-                Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(.orange)
-                Text("Couldn't reach \(session.host.name)").font(.title3.weight(.semibold))
-                Text(reason).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    .lineLimit(4)
-                HStack(spacing: 12) {
-                    Button("Close") { dismiss() }.buttonStyle(.glass)
-                    Button("Try Again") { session.retry() }.buttonStyle(.glassProminent)
-                }
-                .padding(.top, 4)
-            }
-            .padding(28)
-            .frame(maxWidth: 420)
-            .glassEffect(.regular, in: .rect(cornerRadius: 28))
-            .transition(.blurReplace)
+            failure(reason)
+                .transition(.blurReplace.combined(with: .scale(0.92)))
         case .streaming, .ended:
             EmptyView()
         }
     }
 
+    private func failure(_ reason: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 40, weight: .medium))
+                .foregroundStyle(.orange)
+                .symbolEffect(.bounce, options: .nonRepeating, value: failed)
+            Text("Couldn't reach \(session.host.name)")
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text(reason)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineLimit(5)
+            HStack(spacing: 12) {
+                Button("Close") { dismiss() }
+                    .buttonStyle(.glass)
+                Button("Try Again") { session.retry() }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+            .padding(.top, 6)
+        }
+        .padding(28)
+        .frame(maxWidth: 420)
+        .glassEffect(.regular, in: .rect(cornerRadius: 32))
+    }
+
+    // MARK: orb ⇄ control bar
+
+    @ViewBuilder private var controls: some View {
+        if expanded { controlBar } else { orb }
+    }
+
+    private func setExpanded(_ on: Bool) {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .bouncy(duration: 0.45, extraBounce: 0.08)) { expanded = on }
+    }
+
     private var orb: some View {
-        Button { withAnimation(.bouncy) { expanded = true } } label: {
-            Image(systemName: "circle.grid.2x2")
-                .font(.title3)
-                .frame(width: 48, height: 48)
+        Button { setExpanded(true) } label: {
+            Image(systemName: "ellipsis")
+                .font(.title3.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
         .glassEffectID("controls", in: glass)
         .keyboardShortcut(.escape, modifiers: .command)   // escape chord: ⌘⎋
+        .accessibilityLabel("Session controls")
     }
 
     private var controlBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Menu {
-                Text(session.videoLabel.isEmpty ? "Display 1" : session.videoLabel)
-                Text("via \(session.address)")
-                if !session.fingerprint.isEmpty {
-                    Text("Host key \(session.fingerprint.prefix(16))…")
+                Section(session.host.name) {
+                    Label(session.videoLabel.isEmpty ? "Waiting for video" : session.videoLabel, systemImage: "display")
+                    Label("\(session.path) · \(session.address)", systemImage: "network")
+                    if !session.fingerprint.isEmpty {
+                        Label("Host key \(session.fingerprint.prefix(16))…", systemImage: "lock.shield")
+                    }
                 }
-            } label: { Label("Display", systemImage: "display") }
-
-            Picker("Input", selection: $inputMode) {
-                ForEach(InputMode.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
+            } label: {
+                Label("Session Info", systemImage: "info.circle")
             }
-            .pickerStyle(.segmented)
-            .frame(width: 220)
 
-            Button("Keyboard", systemImage: "keyboard") {}
-            Button("Clipboard", systemImage: "doc.on.clipboard") {}
-            Button("HUD", systemImage: "gauge.with.dots.needle.67percent") { withAnimation(.snappy) { center.showHUD.toggle() } }
-            Divider().frame(height: 24)
-            Button("Disconnect", systemImage: "xmark", role: .destructive) { dismiss() }
-            Button("Collapse", systemImage: "chevron.up") { withAnimation(.bouncy) { expanded = false } }
+            Menu {
+                ForEach(PCShortcut.all) { k in
+                    Button { k.send(to: session.pipeline) } label: {
+                        Label(k.title, systemImage: k.symbol)
+                        Text(k.keys)
+                    }
+                }
+            } label: {
+                Label("Send Keys", systemImage: "command")
+            }
+
+            Button {
+                withAnimation(.smooth) { center.showHUD.toggle() }
+            } label: {
+                Label(center.showHUD ? "Hide Statistics" : "Show Statistics",
+                      systemImage: center.showHUD ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.0percent")
+                    .contentTransition(.symbolEffect(.replace))
+            }
+
+            if !Device.isPhone {
+                Button {
+                    center.capturePointer.toggle()
+                } label: {
+                    Label(center.capturePointer ? "Release Pointer" : "Capture Pointer",
+                          systemImage: center.capturePointer ? "cursorarrow.square" : "cursorarrow")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+
+            Divider().frame(height: 22).padding(.horizontal, 4)
+
+            Button(role: .destructive) { dismiss() } label: {
+                Label("Disconnect", systemImage: "power")
+            }
+            .tint(.red)
+
+            Button { setExpanded(false) } label: {
+                Label("Close Controls", systemImage: "chevron.right")
+            }
         }
         .labelStyle(.iconOnly)
         .font(.title3)
         .buttonStyle(.borderless)
-        .padding(.horizontal, 14).padding(.vertical, 8)
+        .tint(.white)
+        .frame(height: 44)
+        .padding(.horizontal, 10)
         .glassEffect(.regular, in: .capsule)
         .glassEffectID("controls", in: glass)
         .keyboardShortcut(.escape, modifiers: .command)
     }
 }
 
-#Preview { SessionView(host: HostLibrary.preview.hosts[0]) }
+
+/// "Connecting" card: the host, a pulse, and three steps (reach → secure → stream).
+private struct ConnectingCard: View {
+    let session: StreamSession
+    let cancel: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var step: Int { session.handshakeDone ? 1 : 0 }
+    private var stepText: String {
+        session.handshakeDone ? "Starting the stream…" : "Connecting via \(session.path == "LAN" ? "local network" : session.path)…"
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                if !reduceMotion {
+                    ForEach(0..<2) { i in
+                        Circle()
+                            .stroke(.white.opacity(0.5), lineWidth: 1.5)
+                            .frame(width: 84, height: 84)
+                            .phaseAnimator([false, true]) { v, on in
+                                v.scaleEffect(on ? 1.9 : 1).opacity(on ? 0 : 0.7)
+                            } animation: { on in
+                                on ? .easeOut(duration: 1.8).delay(Double(i) * 0.9) : .linear(duration: 0)
+                            }
+                    }
+                }
+                Image(systemName: session.host.symbol)
+                    .font(.system(size: 34, weight: .light))
+                    .frame(width: 84, height: 84)
+                    .glassEffect(.regular, in: .circle)
+            }
+            .frame(height: 120)
+            .accessibilityHidden(true)
+
+            VStack(spacing: 6) {
+                Text(session.host.name)
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                Text(stepText)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.opacity)
+                    .animation(.smooth, value: stepText)
+                Text(session.address)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.tertiary)
+            }
+
+            HStack(spacing: 6) {
+                ForEach(0..<3) { i in
+                    Capsule()
+                        .fill(i <= step ? AnyShapeStyle(.white) : AnyShapeStyle(.white.opacity(0.2)))
+                        .frame(width: i == step ? 28 : 10, height: 6)
+                }
+            }
+            .animation(.bouncy, value: step)
+            .accessibilityHidden(true)
+
+            Button("Cancel", action: cancel)
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 36).padding(.vertical, 28)
+        .frame(maxWidth: 360)
+        .glassEffect(.regular, in: .rect(cornerRadius: 36))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Connecting to \(session.host.name)")
+    }
+}
+
+#Preview { SessionView(host: HostLibrary.preview.hosts[0], demo: .streaming) }

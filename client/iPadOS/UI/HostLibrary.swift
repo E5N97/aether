@@ -16,9 +16,9 @@ struct HostAddress: Codable, Hashable, Sendable {
 enum StreamResolution: String, Codable, CaseIterable, Identifiable, Sendable {
     case native, balanced, custom, mirror
     var id: Self { self }
-    var title: String {
+    @MainActor var title: String {
         switch self {
-        case .native: "Match iPad"
+        case .native: "Match \(Device.noun)"
         case .balanced: "Balanced (75%)"
         case .custom: "Custom"
         case .mirror: "Mirror PC display"
@@ -45,7 +45,7 @@ struct Host: Identifiable, Hashable, Codable, Sendable {
     /// ⌘ on the iPad keyboard acts as Ctrl on the PC (⌘C copies), Ctrl becomes the Windows key.
     var swapCommandControl = true
 
-    var symbol: String { os == .windows ? "pc" : "macbook" }
+    var symbol: String { os == .windows ? "display" : "macbook" }
 
     init(id: String = UUID().uuidString, name: String, os: OS, address: String) {
         self.id = id
@@ -74,6 +74,40 @@ struct Host: Identifiable, Hashable, Codable, Sendable {
     var allAddresses: [String] {
         var seen = Set<String>()
         return ([address] + knownAddresses.map(\.ip)).filter { seen.insert($0).inserted }
+    }
+
+    /// How `ip` reaches this host: "Tailscale", "LAN" or "WAN" (for the HUD and the host's log).
+    func pathKind(_ ip: String) -> String {
+        if let k = knownAddresses.first(where: { $0.ip == ip })?.kind { return k == "tailscale" ? "Tailscale" : "LAN" }
+        return Self.guessPath(ip)
+    }
+
+    static func guessPath(_ address: String) -> String {
+        var a = address.lowercased()
+        if a.hasPrefix("["), let end = a.firstIndex(of: "]") {
+            a = String(a[a.index(after: a.startIndex)..<end])
+        } else if a.filter({ $0 == ":" }).count == 1, let c = a.firstIndex(of: ":") {
+            a = String(a[..<c])   // host:port
+        }
+        if a.hasSuffix(".ts.net") || a.hasPrefix("fd7a:115c:a1e0") { return "Tailscale" }
+        let o = a.split(separator: ".").compactMap { Int($0) }
+        if o.count == 4 {
+            if o[0] == 100, (64...127).contains(o[1]) { return "Tailscale" }
+            if o[0] == 10 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && (16...31).contains(o[1]))
+                || (o[0] == 169 && o[1] == 254) || o[0] == 127 { return "LAN" }
+            return "WAN"
+        }
+        if a.contains(":") { return a.hasPrefix("fe80") || a.hasPrefix("fd") || a.hasPrefix("fc") ? "LAN" : "WAN" }
+        return a.contains(".") ? "WAN" : "LAN"   // bare names resolve on the local network
+    }
+
+    /// "Tailscale" / "Local network" / "Internet", for the library.
+    func pathLabel(_ ip: String) -> String {
+        switch pathKind(ip) {
+        case "Tailscale": "Tailscale"
+        case "LAN": "Local network"
+        default: "Internet"
+        }
     }
 }
 
@@ -125,9 +159,13 @@ final class HostLibrary {
         defaults.set(data, forKey: Self.key)
     }
 
-    /// Sample data for Xcode Previews.
-    static let preview = HostLibrary(hosts: [
-        Host(name: "Studio PC", os: .windows, address: "100.85.176.71"),
-        Host(name: "MacBook Air", os: .macOS, address: "100.70.134.19"),
-    ])
+    /// Sample data for Xcode Previews and the `-AetherDemo` launch argument. Documentation
+    /// addresses (RFC 5737): nothing ever answers on them.
+    static var preview: HostLibrary {
+        HostLibrary(hosts: [
+            Host(id: "demo-studio", name: "Studio PC", os: .windows, address: "100.64.0.10"),
+            Host(id: "demo-office", name: "Office Workstation", os: .windows, address: "192.168.1.20"),
+            Host(id: "demo-mac", name: "MacBook Air", os: .macOS, address: "192.0.2.30"),
+        ])
+    }
 }

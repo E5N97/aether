@@ -98,6 +98,21 @@ final class HostStatus {
         }
     }
 
+    /// One-off check of an address (the editor's "Test Connection"): RTT in ms and the host's name.
+    nonisolated static func check(_ address: String) async -> (rttMs: Double, name: String?)? {
+        let r = await probe(address)
+        return r.us >= 0 ? (Double(r.us) / 1000, r.info?.name) : nil
+    }
+
+    #if DEBUG
+    /// Fixed states for the `-AetherDemo` launch argument (nothing is probed).
+    func showDemo(_ hosts: [Host]) {
+        for (i, h) in hosts.enumerated() {
+            states[h.id] = i == 2 ? .offline : .online(rttMs: i == 0 ? 2.3 : 14.0, via: h.address)
+        }
+    }
+    #endif
+
     /// Blocking C call, so it runs on a background thread.
     private nonisolated static func probe(_ address: String) async -> (us: Int64, info: Info?) {
         await withCheckedContinuation { cont in

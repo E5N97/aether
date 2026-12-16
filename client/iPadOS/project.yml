@@ -9,7 +9,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    TARGETED_DEVICE_FAMILY: "2"          # iPad only
+    TARGETED_DEVICE_FAMILY: "1,2"        # iPhone and iPad
     SUPPORTS_MACCATALYST: NO
     DEVELOPMENT_TEAM: ""                 # set on the Mac
     EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64   # Apple-silicon only, like the Rust core
@@ -33,6 +33,8 @@ targets:
         # Trackpad/mouse clicks arrive as real pointer touches with button masks (not as fingers).
         UIApplicationSupportsIndirectInputEvents: true
         UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations~iphone:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
            UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

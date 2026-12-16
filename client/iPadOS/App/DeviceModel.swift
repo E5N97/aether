@@ -14,10 +14,10 @@ enum DeviceModel {
     }
 
     /// Full name, e.g. "iPad Pro 13-inch (M4)".
-    static var name: String { names[identifier]?.full ?? UIDevice.current.model }
+    @MainActor static var name: String { names[identifier]?.full ?? UIDevice.current.model }
 
     /// At most 13 characters, for the EDID monitor name Windows shows ("iPad Pro M4").
-    static var shortName: String { names[identifier]?.short ?? String(UIDevice.current.model.prefix(13)) }
+    @MainActor static var shortName: String { names[identifier]?.short ?? String(UIDevice.current.model.prefix(13)) }
 
     private static let names: [String: (full: String, short: String)] = {
         var m: [String: (String, String)] = [:]

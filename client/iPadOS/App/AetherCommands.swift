@@ -8,6 +8,8 @@ final class SessionCenter {
     /// The session streaming now, if any.
     var session: StreamSession?
     var showHUD = true
+    /// The HUD's detail panel is open (otherwise just the pill).
+    var hudExpanded = false
     /// Lock the pointer to the stream: no menu bar or Dock on hover, raw mouse movement, and
     /// the PC draws its own cursor. Falls back to an iPad-drawn cursor if iPadOS refuses the lock.
     var capturePointer = true
@@ -49,13 +51,9 @@ struct AetherCommands: Commands {
                 .disabled(center.session == nil)
             Divider()
             Menu("Send Keys to PC") {
-                Button("Windows Key") { send([0xE3]) }
-                Button("Alt + Tab") { send([0xE2, 0x2B]) }
-                Button("Task Manager (Ctrl + Shift + Esc)") { send([0xE0, 0xE1, 0x29]) }
-                Button("Close Window (Alt + F4)") { send([0xE2, 0x3D]) }
-                Button("Show Desktop (Win + D)") { send([0xE3, 0x07]) }
-                Button("Screenshot (Win + Shift + S)") { send([0xE3, 0xE1, 0x16]) }
-                Button("Lock PC (Win + L)") { send([0xE3, 0x0F]) }
+                ForEach(PCShortcut.all) { k in
+                    Button("\(k.title) (\(k.keys))") { if let s = center.session { k.send(to: s.pipeline) } }
+                }
             }
             .disabled(center.session == nil)
         }
@@ -81,9 +79,28 @@ struct AetherCommands: Commands {
         }
     }
 
+}
+
+/// Key chords for the PC that a touch screen (or an iPad keyboard) cannot type directly.
+struct PCShortcut: Identifiable, Sendable {
+    let title: String
+    let keys: String
+    let symbol: String
+    let usages: [UInt32]
+    var id: String { title }
+
+    static let all: [PCShortcut] = [
+        .init(title: "Start Menu", keys: "Win", symbol: "square.grid.2x2", usages: [0xE3]),
+        .init(title: "Switch Apps", keys: "Alt + Tab", symbol: "square.on.square", usages: [0xE2, 0x2B]),
+        .init(title: "Task Manager", keys: "Ctrl + Shift + Esc", symbol: "list.bullet.rectangle", usages: [0xE0, 0xE1, 0x29]),
+        .init(title: "Close Window", keys: "Alt + F4", symbol: "xmark.rectangle", usages: [0xE2, 0x3D]),
+        .init(title: "Show Desktop", keys: "Win + D", symbol: "menubar.dock.rectangle", usages: [0xE3, 0x07]),
+        .init(title: "Screenshot", keys: "Win + Shift + S", symbol: "camera.viewfinder", usages: [0xE3, 0xE1, 0x16]),
+        .init(title: "Lock PC", keys: "Win + L", symbol: "lock", usages: [0xE3, 0x0F]),
+    ]
+
     /// Press the keys in order, release in reverse: a chord on the PC.
-    private func send(_ usages: [UInt32]) {
-        guard let p = center.session?.pipeline else { return }
+    @MainActor func send(to p: StreamPipeline) {
         for u in usages { p.key(u, down: true, modifiers: 0) }
         for u in usages.reversed() { p.key(u, down: false, modifiers: 0) }
     }

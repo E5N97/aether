@@ -4,12 +4,17 @@
 //!   aether-host bench  -d 0 -s 10        capture+encode locally, print per-stage latency
 //!   aether-host serve  -d 0              wait for a client (port 9777)
 //!   aether-host recv   127.0.0.1:9777    test receiver: stats + optional .h264 dump
+//!   aether-host service install          run as a Windows service (UAC prompts work remotely)
+//!   aether-host sessions                 performance of recent sessions
+
+mod sessions;
 
 use aether_host_core::control as ctl;
 use aether_host_core::stats::Stage;
 use aether_host_core::{sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
 use aether_host_core::addrs;
-use aether_host_windows::{clock, display, input, tray, vdd, Pipeline, PipelineConfig};
+use aether_host_windows::config::{auto_bitrate_mbps, Config};
+use aether_host_windows::{clock, display, input, paths, service, tray, vdd, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
 use aether_client::LossSim;
 use aether_protocol::Codec;
@@ -18,7 +23,7 @@ use clap::{Parser, Subcommand};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,9 +40,10 @@ struct EncodeArgs {
     /// Display index (see `displays`).
     #[arg(short, long, default_value_t = 0)]
     display: usize,
-    /// Target bitrate in Mbit/s.
-    #[arg(short, long, default_value_t = 60)]
-    bitrate: u64,
+    /// Target bitrate in Mbit/s. `serve` default: the tray setting (Auto = from resolution and
+    /// refresh rate); `bench` default: 60.
+    #[arg(short, long)]
+    bitrate: Option<u64>,
     /// Do not pin the media thread to CCD0.
     #[arg(long)]
     no_pin: bool,
@@ -105,8 +111,26 @@ enum Cmd {
         /// Minimum FEC parity shards per frame (protects small frames from loss bursts).
         #[arg(long, default_value_t = 4)]
         fec_min: usize,
+        /// Started by the Windows service (as SYSTEM).
+        #[arg(long, hide = true)]
+        service: bool,
     },
-    /// Check whether a host is online (what the iPad library does), without starting a session.
+    /// Run the host as a Windows service (LocalSystem), so UAC prompts, the lock screen and the
+    /// sign-in screen can be seen and used remotely.
+    Service {
+        #[command(subcommand)]
+        action: ServiceCmd,
+    },
+    /// Performance of recent sessions (from the per-session logs).
+    Sessions {
+        /// How many sessions to list.
+        #[arg(long, default_value_t = 20)]
+        last: usize,
+        /// Show one session second by second (path, file name or part of it).
+        #[arg(long)]
+        detail: Option<String>,
+    },
+    /// Check whether a host is online (what the iPad/iPhone library does), without starting a session.
     Probe { addr: String },
     /// Test receiver: connect, reassemble, report latency, optionally save the H.264 stream.
     Recv {
@@ -126,7 +150,7 @@ enum Cmd {
         /// Only print the final summary (plus one machine-readable RESULT line).
         #[arg(short, long)]
         quiet: bool,
-        /// Ask for a virtual display of this size, e.g. 2752x2064@120 (what the iPad sends).
+        /// Ask for a virtual display of this size, e.g. 2752x2064@120 (what an iPad sends).
         #[arg(long)]
         virtual_display: Option<String>,
         /// With --virtual-display: turn the physical monitors off while streaming.
@@ -141,47 +165,103 @@ enum Cmd {
     },
 }
 
-fn pipeline_cfg(e: EncodeArgs) -> PipelineConfig {
-    PipelineConfig { display: e.display, codec: e.codec.amf(), bitrate_bps: e.bitrate * 1_000_000, idle_refresh_ms: 0, pin_ccd0: !e.no_pin }
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Install (or update) the service and start it. Copies this exe to
+    /// %ProgramFiles%\Aether. Arguments after `--` go to `serve`, e.g. `-- --bind [::]:9778`.
+    Install {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        serve_args: Vec<String>,
+    },
+    /// Stop and remove the service.
+    Uninstall {
+        /// Afterwards, start the user's copy of the host again (used by the tray menu).
+        #[arg(long, hide = true)]
+        relaunch_user: bool,
+    },
+    Start,
+    Stop,
+    Status,
+    /// The service process itself (started by Windows).
+    #[command(hide = true)]
+    Run {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        serve_args: Vec<String>,
+    },
+}
+
+fn pipeline_cfg(e: EncodeArgs, bitrate_mbps: u64) -> PipelineConfig {
+    PipelineConfig { display: e.display, codec: e.codec.amf(), bitrate_bps: bitrate_mbps * 1_000_000, idle_refresh_ms: 0, pin_ccd0: !e.no_pin }
 }
 
 fn to_core(f: aether_host_windows::EncodedFrame, codec: Codec) -> EncodedFrame {
     EncodedFrame { data: f.data, keyframe: f.keyframe, codec, capture_us: f.capture_us, encode_done_us: f.encode_done_us }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     display::set_dpi_aware();
     let double_clicked = std::env::args().len() == 1;
     let cmd = Cli::parse().cmd.unwrap_or(Cmd::Serve {
-        enc: EncodeArgs { display: 0, bitrate: 60, no_pin: false, codec: CodecArg::Hevc },
+        enc: EncodeArgs { display: 0, bitrate: None, no_pin: false, codec: CodecArg::Hevc },
         bind: SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), DEFAULT_PORT),
         fec: 30,
         fec_min: 4,
+        service: false,
     });
+    // The service process belongs to the service control manager, not to an async runtime.
+    if let Cmd::Service { action: ServiceCmd::Run { serve_args } } = cmd {
+        return service::run_dispatcher(serve_args).map_err(anyhow::Error::msg);
+    }
+    if double_clicked && service::running() {
+        tray::info_box(
+            "Aether host is already running as a Windows service.\n\nUse its icon in the notification area; turn \"Run as service\" off there to run it as a normal program.",
+        );
+        return Ok(());
+    }
     if double_clicked && !tray::is_elevated() {
-        // The iPad-sized virtual display needs administrator rights (as Sunshine's service has).
+        // The device-sized virtual display needs administrator rights (as Sunshine's service has).
         // If the user declines the UAC prompt, carry on without it.
         if tray::relaunch_elevated() {
             return Ok(());
         }
     }
-    if double_clicked {
-        // Double-click: live in the tray, not a console window.
-        if let Some(log) = tray::detach_console() {
-            println!("Aether host log ({})", log.display());
+    let service_host = matches!(cmd, Cmd::Serve { service: true, .. });
+    if double_clicked || service_host {
+        // No console (double-click closes it; the service has none): log to a file, live in the tray.
+        let log = paths::log_file();
+        if tray::log_to_file(&log) {
+            println!("Aether host {} log, {} ({})", env!("CARGO_PKG_VERSION"), aether_host_windows::sys::local_time_string(), log.display());
         }
     }
-    let result = run(cmd).await;
-    if let (Err(e), true) = (&result, double_clicked) {
-        eprintln!("error: {e:#}");
-        tray::error_box(&format!("Aether host could not start:\n\n{e:#}"));
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let result = rt.block_on(run(cmd));
+    if let Err(e) = &result {
+        if double_clicked || service_host {
+            eprintln!("error: {e:#}");
+        }
+        if double_clicked {
+            tray::error_box(&format!("Aether host could not start:\n\n{e:#}"));
+        }
     }
     result
 }
 
 async fn run(cmd: Cmd) -> Result<()> {
     match cmd {
+        Cmd::Service { action } => service_cmd(action),
+        Cmd::Sessions { last, detail } => {
+            let dirs = paths::sessions_dirs();
+            match detail {
+                Some(name) => match sessions::find(&dirs, &name) {
+                    Some(p) => sessions::print_detail(&p),
+                    None => bail!("no session log matching \"{name}\""),
+                },
+                None => {
+                    sessions::print_table(&dirs, last);
+                    Ok(())
+                }
+            }
+        }
         Cmd::Displays => {
             for d in display::list()? {
                 println!(
@@ -207,7 +287,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Serve { enc, bind, fec, fec_min } => serve(enc, bind, fec, fec_min).await,
+        Cmd::Serve { enc, bind, fec, fec_min, service } => serve(enc, bind, fec, fec_min, service).await,
         Cmd::Recv { addr, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out } => {
             let mut mode = aether_client::Mode::default();
             if let Some(v) = virtual_display {
@@ -220,16 +300,45 @@ async fn run(cmd: Cmd) -> Result<()> {
     }
 }
 
+fn service_cmd(action: ServiceCmd) -> Result<()> {
+    let r = match action {
+        ServiceCmd::Install { serve_args } => service::install(&serve_args).map(|_| {
+            println!("Service \"{}\" installed and running ({}).", service::SERVICE_NAME, service::installed_exe().display());
+            println!("The host now runs as SYSTEM in the signed-in session; UAC prompts and the lock screen work remotely.");
+        }),
+        ServiceCmd::Uninstall { relaunch_user } => service::uninstall().map(|_| {
+            println!("Service removed.");
+            if relaunch_user {
+                // Turned off from the tray: start the user's own copy again, as a double-click would.
+                let exe = Config::load().installed_from.filter(|p| std::path::Path::new(p).exists());
+                let exe = exe.unwrap_or_else(|| std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned());
+                if let Err(e) = aether_host_windows::sys::spawn_as_console_user(&format!("\"{exe}\"")) {
+                    println!("could not start {exe} for the signed-in user: {e}");
+                }
+            }
+        }),
+        ServiceCmd::Start => service::start().map(|_| println!("Service started.")),
+        ServiceCmd::Stop => service::stop().map(|_| println!("Service stopped.")),
+        ServiceCmd::Status => {
+            println!("{}: {}", service::SERVICE_NAME, service::status_text());
+            Ok(())
+        }
+        ServiceCmd::Run { .. } => unreachable!("handled in main"),
+    };
+    r.map_err(anyhow::Error::msg)
+}
+
 async fn bench(enc: EncodeArgs, seconds: u64) -> Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let bitrate = enc.bitrate.unwrap_or(60);
     let p = tokio::task::spawn_blocking(move || {
-        Pipeline::start(pipeline_cfg(enc), Box::new(move |f| {
+        Pipeline::start(pipeline_cfg(enc, bitrate), Box::new(move |f| {
             let _ = tx.send(f);
         }))
     })
     .await?
     .map_err(|e| anyhow::anyhow!("{e}"))?;
-    println!("AMF {} {}×{} @ {} fps, {} Mbit/s — move something on that display…", enc.codec.name(), p.info.width, p.info.height, p.info.fps, enc.bitrate);
+    println!("AMF {} {}×{} @ {} fps, {} Mbit/s — move something on that display…", enc.codec.name(), p.info.width, p.info.height, p.info.fps, bitrate);
 
     let (mut cap, mut encd, mut total) = (Stage::default(), Stage::default(), Stage::default());
     let (mut frames, mut bytes, mut keys) = (0u64, 0u64, 0u64);
@@ -256,57 +365,206 @@ async fn bench(enc: EncodeArgs, seconds: u64) -> Result<()> {
     Ok(())
 }
 
+/// Ends a session from outside: a newer connection, the tray's Disconnect, host shutdown.
+struct Cancel {
+    notify: tokio::sync::Notify,
+    reason: Mutex<String>,
+}
+
+impl Cancel {
+    fn new() -> Arc<Cancel> {
+        Arc::new(Cancel { notify: tokio::sync::Notify::new(), reason: Mutex::new(String::new()) })
+    }
+
+    fn cancel(&self, reason: &str) {
+        *self.reason.lock().unwrap() = reason.to_string();
+        self.notify.notify_one();
+    }
+}
+
 /// Shared by every connection the host accepts.
 struct Host {
     enc: EncodeArgs,
     fec: u8,
     fec_min: usize,
     tray: tray::Tray,
-    /// Cancel signal of the session currently streaming; a new client takes over from it.
-    current: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
+    service_host: bool,
+    /// The session currently streaming; a new client takes over from it.
+    current: Mutex<Option<Arc<Cancel>>>,
     /// One encoder pipeline at a time.
     pipeline: tokio::sync::Mutex<()>,
+    /// Quitting / restarting: refuse new sessions.
+    shutting_down: AtomicBool,
 }
 
-async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize) -> Result<()> {
+impl Host {
+    fn cancel_current(&self, reason: &str) {
+        if let Some(c) = self.current.lock().unwrap().as_ref() {
+            c.cancel(reason);
+        }
+    }
+
+    /// End the session (the virtual display is removed and the user's monitors restored) and
+    /// take the icon away, before the process exits.
+    async fn shutdown(&self, reason: &str) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.cancel_current(reason);
+        let _ = tokio::time::timeout(Duration::from_secs(8), self.pipeline.lock()).await;
+        tray::remove();
+    }
+}
+
+/// Bind the port, retrying for a few seconds: a host that is restarting, or that the service is
+/// taking over from, may still hold it.
+async fn bind_server(bind: SocketAddr) -> Result<transport::Server> {
+    let mut tries = 0;
+    loop {
+        match transport::server(bind) {
+            Ok(s) => return Ok(s),
+            Err(e) if tries < 20 => {
+                if tries == 0 {
+                    println!("port {} busy ({e:#}); retrying", bind.port());
+                }
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, service_host: bool) -> Result<()> {
     vdd::recover(); // monitors left off by a session that crashed
-    let server = transport::server(bind)?;
+    let server = bind_server(bind).await?;
     let all = addrs::list();
     let mut shown: Vec<String> = all.iter().map(|a| a.ip.to_string()).collect();
     if shown.is_empty() {
         shown.extend(tailscale_ip().map(|ip| ip.to_string()));
     }
     let address = shown.first().cloned();
-    println!("Aether host is running on port {}. Leave this window open.", bind.port());
+    if service_host {
+        println!("Aether host is running as a service (SYSTEM, session {}) on port {}.", aether_host_windows::sys::session_id(), bind.port());
+    } else {
+        println!("Aether host is running on port {}. Leave this window open.", bind.port());
+    }
     match &address {
-        Some(ip) => println!("On the iPad, add this host with the address  {ip}"),
-        None => println!("No Tailscale or LAN address found; the iPad will not be able to reach this PC."),
+        Some(ip) => println!("On the iPad or iPhone, add this host with the address  {ip}"),
+        None => println!("No Tailscale or LAN address found; devices will not be able to reach this PC."),
     }
     for a in &all {
         println!("  {:<9} {:<40} {}", a.kind.as_str(), a.ip, a.interface);
     }
     match vdd::check() {
-        Ok(()) => println!("Virtual display (iPad resolution): available"),
-        Err(e) => println!("Virtual display (iPad resolution): not available: {e:#}"),
+        Ok(()) => println!("Virtual display (device resolution): available"),
+        Err(e) => println!("Virtual display (device resolution): not available: {e:#}"),
     }
-    println!("Waiting for the iPad to connect...  (host key {})", &transport::fingerprint_hex(&server.cert_fingerprint)[..16]);
+    println!("Settings and session logs: {}", paths::data_dir().display());
+    println!("Waiting for a device to connect...  (host key {})", &transport::fingerprint_hex(&server.cert_fingerprint)[..16]);
+    let (act_tx, mut actions) = tokio::sync::mpsc::unbounded_channel::<tray::Action>();
+    let tx = act_tx.clone();
     let host = Arc::new(Host {
         enc,
         fec,
         fec_min,
-        tray: tray::Tray::spawn(shown),
+        tray: tray::Tray::spawn(shown, service_host, move |a| {
+            let _ = tx.send(a);
+        }),
+        service_host,
         current: Default::default(),
         pipeline: Default::default(),
+        shutting_down: AtomicBool::new(false),
     });
-    // Every connection gets its own task, so online checks are answered even mid-stream.
-    while let Some(incoming) = server.endpoint.accept().await {
-        let host = host.clone();
-        tokio::spawn(async move {
-            let Ok(conn) = incoming.await else { return };
-            handle(conn, host).await;
+    if service_host {
+        // The service is stopping (or moving to another session): end cleanly.
+        service::watch_stop_event(move || {
+            println!("service asked the host to stop");
+            let _ = act_tx.send(tray::Action::Quit);
         });
     }
+    // Every connection gets its own task, so online checks are answered even mid-stream.
+    loop {
+        tokio::select! {
+            incoming = server.endpoint.accept() => {
+                let Some(incoming) = incoming else { break };
+                let host = host.clone();
+                tokio::spawn(async move {
+                    let Ok(conn) = incoming.await else { return };
+                    handle(conn, host).await;
+                });
+            }
+            Some(a) = actions.recv() => tray_action(&host, a).await,
+        }
+    }
     Ok(())
+}
+
+/// A command from the tray menu (or the service's stop event).
+async fn tray_action(host: &Arc<Host>, a: tray::Action) {
+    use tray::Action;
+    match a {
+        Action::Disconnect => host.cancel_current("disconnected from the PC's tray menu"),
+        Action::Quit => {
+            println!("quitting");
+            host.shutdown("the host is shutting down").await;
+            std::process::exit(if host.service_host { service::EXIT_QUIT as i32 } else { 0 });
+        }
+        Action::Restart => {
+            println!("restarting");
+            host.shutdown("the host is restarting").await;
+            if host.service_host {
+                std::process::exit(service::EXIT_RESTART as i32); // the service starts it again
+            }
+            let exe = std::env::current_exe().unwrap_or_default();
+            if let Err(e) = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn() {
+                eprintln!("restart: {e}");
+            }
+            std::process::exit(0);
+        }
+        Action::Service(true) => {
+            // Install elevated (UAC prompt unless already administrator). The service starts a
+            // SYSTEM host that takes the port over as soon as this one exits.
+            let r = tokio::task::spawn_blocking(|| aether_host_windows::sys::run_self_elevated(&["service", "install"])).await;
+            match r {
+                Ok(Ok(0)) => {
+                    println!("service installed; handing over to it");
+                    host.shutdown("the host is switching to service mode").await;
+                    std::process::exit(0);
+                }
+                Ok(Ok(code)) => error_box_async(format!("Could not install the Aether host service (exit code {code}).\n\nRun `aether-host service install` in an administrator terminal to see why.")),
+                Ok(Err(e)) => error_box_async(format!("Could not install the Aether host service: {e}")),
+                Err(e) => error_box_async(format!("Could not install the Aether host service: {e}")),
+            }
+        }
+        Action::Service(false) => {
+            if host.service_host {
+                // The uninstaller stops the service, which stops this host (cleanly, via the stop
+                // event), then starts the user's own copy of the host again. Run it from that copy:
+                // the one in Program Files is about to be deleted.
+                let exe = Config::load()
+                    .installed_from
+                    .filter(|p| std::path::Path::new(p).exists())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                if let Err(e) = std::process::Command::new(&exe).args(["service", "uninstall", "--relaunch-user"]).creation_flags(CREATE_NO_WINDOW).spawn() {
+                    error_box_async(format!("Could not remove the service: {e}"));
+                }
+            } else {
+                match tokio::task::spawn_blocking(|| aether_host_windows::sys::run_self_elevated(&["service", "uninstall"])).await {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(code)) => error_box_async(format!("Could not remove the Aether host service (exit code {code}).")),
+                    Ok(Err(e)) => error_box_async(format!("Could not remove the Aether host service: {e}")),
+                    Err(e) => error_box_async(format!("Could not remove the Aether host service: {e}")),
+                }
+            }
+        }
+    }
+}
+
+fn error_box_async(msg: String) {
+    eprintln!("{msg}");
+    std::thread::spawn(move || tray::error_box(&msg));
 }
 
 async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
@@ -323,7 +581,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         _ => return conn.close(0u32.into(), b"bad hello"),
     };
     if hello.probe {
-        // Online check from the iPad library: say who and where we are, no session.
+        // Online check from the device's library: say who and where we are, no session.
         let _ = ctl::write(&mut send, Msg::HostInfo(host_info())).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
         return;
@@ -332,27 +590,29 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         Ok(Ok(Msg::SessionStart(s))) => s,
         _ => return conn.close(0u32.into(), b"bad hello"),
     };
+    if host.shutting_down.load(Ordering::SeqCst) {
+        return conn.close(0u32.into(), b"host shutting down");
+    }
+    let name = if hello.device_name.is_empty() { "Device".to_string() } else { hello.device_name.clone() };
     println!(
-        "{} ({}) connected from {}, display {}, wants {}x{}@{} virtual={} only={}",
-        hello.device_name, hello.os, conn.remote_address(), start.selected_display, start.width, start.height, start.refresh_hz,
-        start.virtual_display, start.only_display
+        "{} {name} ({}) connected from {}, display {}, wants {}x{}@{} virtual={} only={}",
+        aether_host_windows::sys::local_time_string(), hello.os, conn.remote_address(), start.selected_display, start.width, start.height,
+        start.refresh_hz, start.virtual_display, start.only_display
     );
 
-    // Take over from any session still running (e.g. the same iPad reconnecting after a blip).
-    let cancel = Arc::new(tokio::sync::Notify::new());
+    // Take over from any session still running (e.g. the same device reconnecting after a blip).
+    let cancel = Cancel::new();
     if let Some(old) = host.current.lock().unwrap().replace(cancel.clone()) {
-        old.notify_one();
+        old.cancel(&format!("replaced by a new connection from {name}"));
     }
     let _pipeline = host.pipeline.lock().await;
     if host.current.lock().unwrap().as_ref().is_some_and(|c| !Arc::ptr_eq(c, &cancel)) {
         return conn.close(0u32.into(), b"superseded"); // an even newer client arrived meanwhile
     }
 
-    let name = if hello.device_name.is_empty() { "iPad".to_string() } else { hello.device_name.clone() };
-    if let Err(e) = session(&conn, send, recv, start, &host, &name, cancel.clone()).await {
-        println!("session ended: {e:#}");
-    } else {
-        println!("{name} disconnected");
+    match session(&conn, send, recv, start, &hello, &host, &name, cancel.clone()).await {
+        Ok(reason) => println!("{name} disconnected: {reason}"),
+        Err(e) => println!("session ended: {e:#}"),
     }
     conn.close(0u32.into(), b"bye");
     let mut cur = host.current.lock().unwrap();
@@ -362,23 +622,91 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     }
 }
 
+/// What the control stream tells the session loop.
+enum ControlEvent {
+    Stats(pb::StatsReport),
+    /// The client said goodbye (`Disconnect`): end now.
+    Bye(String),
+    /// The control stream failed; the connection is probably closing.
+    Lost(String),
+}
+
+/// The host's own figures since the last stats line.
+struct HostWindow {
+    since: Instant,
+    frames: u64,
+    keyframes: u64,
+    bytes: u64,
+    encode: Stage,
+    capture_to_encoded: Stage,
+    send: Stage,
+    kf_requests_seen: u64,
+    audio_frames_seen: u64,
+}
+
+impl HostWindow {
+    fn new() -> HostWindow {
+        HostWindow {
+            since: Instant::now(),
+            frames: 0,
+            keyframes: 0,
+            bytes: 0,
+            encode: Stage::default(),
+            capture_to_encoded: Stage::default(),
+            send: Stage::default(),
+            kf_requests_seen: 0,
+            audio_frames_seen: 0,
+        }
+    }
+
+    fn take(&mut self, kf_requests: u64, audio_frames: u64) -> sessions::HostSecond {
+        let secs = self.since.elapsed().as_secs_f32();
+        let (e, c, s) = (self.encode.summary(), self.capture_to_encoded.summary(), self.send.summary());
+        let out = sessions::HostSecond {
+            secs: (secs * 100.0).round() / 100.0,
+            frames_encoded: self.frames,
+            keyframes: self.keyframes,
+            encode_p50: e.p50 as f32,
+            encode_p95: e.p95 as f32,
+            capture_to_encoded_p50: c.p50 as f32,
+            capture_to_encoded_p95: c.p95 as f32,
+            send_p50: s.p50 as f32,
+            video_mbps: if secs > 0.0 { self.bytes as f32 * 8.0 / secs / 1e6 } else { 0.0 },
+            keyframe_requests: kf_requests - self.kf_requests_seen,
+            audio_frames: audio_frames - self.audio_frames_seen,
+        };
+        let (kr, af) = (kf_requests, audio_frames);
+        *self = HostWindow::new();
+        self.kf_requests_seen = kr;
+        self.audio_frames_seen = af;
+        out
+    }
+}
+
+/// Stream until the client leaves or something ends the session; returns why it ended.
+#[allow(clippy::too_many_arguments)]
 async fn session(
     conn: &aether_host_core::quinn::Connection,
     mut send: aether_host_core::quinn::SendStream,
     mut recv: aether_host_core::quinn::RecvStream,
     start: pb::SessionStart,
+    hello: &pb::Hello,
     host: &Host,
     name: &str,
-    cancel: Arc<tokio::sync::Notify>,
-) -> Result<()> {
+    cancel: Arc<Cancel>,
+) -> Result<String> {
+    let settings = Config::load();
     let (enc, fec, fec_min) = (host.enc, host.fec, host.fec_min);
-    let mut cfg = pipeline_cfg(enc);
+    let mut cfg = pipeline_cfg(enc, 0);
     cfg.display = start.selected_display as usize;
 
-    // A display of the iPad's own size and refresh rate, so Windows lays out for it 1:1.
+    // A display of the device's own size and refresh rate, so Windows lays out for it 1:1.
     let mut virtual_display = None;
     let device = name.to_string();
-    if start.virtual_display && start.width > 0 && start.height > 0 {
+    let wants_vd = start.virtual_display && start.width > 0 && start.height > 0;
+    if wants_vd && !settings.virtual_display {
+        println!("  virtual display switched off in the host's settings; streaming display {}", cfg.display);
+    } else if wants_vd {
         let (w, h, hz, only) = (start.width, start.height, start.refresh_hz.clamp(30, 240), start.only_display);
         match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only, &device).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
             Ok((vd, info)) => {
@@ -389,17 +717,26 @@ async fn session(
             Err(e) => println!("  virtual display unavailable, streaming display {}: {e:#}", cfg.display),
         }
     }
-    let rect = display::list()?
-        .into_iter()
-        .find(|d| d.index == cfg.display)
-        .map(|d| input::Rect { x: d.x, y: d.y, width: d.width as i32, height: d.height as i32 });
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<EncodedFrame>(8);
+    let shown = display::list()?.into_iter().find(|d| d.index == cfg.display);
+    let rect = shown.as_ref().map(|d| input::Rect { x: d.x, y: d.y, width: d.width as i32, height: d.height as i32 });
+    // Bitrate: the command line, else the tray setting, else automatic for this mode.
+    let (bitrate, bitrate_auto) = match (enc.bitrate, settings.bitrate_mbps) {
+        (Some(b), _) => (b, false),
+        (None, Some(b)) => (b as u64, false),
+        (None, None) => {
+            let (w, h, hz) = shown.as_ref().map(|d| (d.width, d.height, d.refresh_hz)).unwrap_or((1920, 1080, 60));
+            (auto_bitrate_mbps(w, h, hz) as u64, true)
+        }
+    };
+    cfg.bitrate_bps = bitrate * 1_000_000;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(EncodedFrame, u64)>(8);
     let overflowed = Arc::new(AtomicBool::new(false));
     let of = overflowed.clone();
     let wire_codec = enc.codec.wire();
     let pipeline = tokio::task::spawn_blocking(move || {
         Pipeline::start(cfg, Box::new(move |f| {
-            if tx.try_send(to_core(f, wire_codec)).is_err() {
+            let convert_done = f.convert_done_us;
+            if tx.try_send((to_core(f, wire_codec), convert_done)).is_err() {
                 of.store(true, Ordering::Relaxed); // a dropped AU breaks references → resync
             }
         }))
@@ -412,65 +749,158 @@ async fn session(
         width: pipeline.info.width,
         height: pipeline.info.height,
         fps: pipeline.info.fps,
-        bitrate_kbps: (enc.bitrate * 1000) as u32,
+        bitrate_kbps: (bitrate * 1000) as u32,
         hdr: false,
         fec_percent: fec as u32,
         stream_id: 1,
     };
-    println!("  streaming {} {}x{} @ {} fps, {} Mbit/s, FEC {}%", enc.codec.name(), vc.width, vc.height, vc.fps, enc.bitrate, fec);
+    println!(
+        "  streaming {} {}x{} @ {} fps, {} Mbit/s{}, FEC {}%",
+        enc.codec.name(), vc.width, vc.height, vc.fps, bitrate, if bitrate_auto { " (auto)" } else { "" }, fec
+    );
     host.tray.set_status(tray::Status::Streaming {
         client: name.to_string(),
-        detail: format!("{} {}x{} @ {} fps", enc.codec.name(), vc.width, vc.height, vc.fps),
+        detail: format!("{}×{} @ {} Hz · {}", vc.width, vc.height, vc.fps, enc.codec.name()),
     });
     ctl::write(&mut send, Msg::VideoConfig(vc)).await?;
-    let audio = start_audio(&mut send, conn).await; // PC sound → audio datagrams; None if unavailable
+    let mut log = sessions::SessionLog::create(
+        &paths::sessions_dir(),
+        &sessions::Header {
+            time: aether_host_windows::sys::local_time_string(),
+            device: name.to_string(),
+            os: hello.os.clone(),
+            client: conn.remote_address().to_string(),
+            requested: sessions::Requested {
+                display: start.selected_display,
+                width: start.width,
+                height: start.height,
+                refresh_hz: start.refresh_hz,
+                virtual_display: start.virtual_display,
+                only_display: start.only_display,
+            },
+            actual: sessions::Actual {
+                display: cfg.display,
+                width: vc.width,
+                height: vc.height,
+                fps: vc.fps,
+                virtual_display: virtual_display.is_some(),
+                only_display: virtual_display.is_some() && start.only_display,
+            },
+            codec: enc.codec.name().into(),
+            bitrate_mbps: bitrate,
+            bitrate_auto,
+            fec_percent: fec as u32,
+            fec_min,
+            host_version: env!("CARGO_PKG_VERSION").into(),
+            service: host.service_host,
+        },
+    );
+    let audio_frames = Arc::new(AtomicU64::new(0));
+    let audio = start_audio(&mut send, conn, audio_frames.clone()).await; // PC sound → audio datagrams; None if unavailable
 
     let force = pipeline.force_idr.clone();
     let draw_cursor = pipeline.draw_cursor.clone();
+    let kf_requests = Arc::new(AtomicU64::new(0));
+    let kf = kf_requests.clone();
+    let (ev_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<ControlEvent>();
     let control = tokio::spawn(async move {
-        let mut inj = rect.map(input::Injector::new);
+        // Injection runs on its own thread, which follows the input desktop (UAC prompts).
+        let input = input::InputThread::spawn(rect);
         loop {
             match ctl::read(&mut recv).await {
-                Ok(Msg::KeyframeRequest(_)) => force.store(true, Ordering::Release),
+                Ok(Msg::KeyframeRequest(_)) => {
+                    force.store(true, Ordering::Release);
+                    kf.fetch_add(1, Ordering::Relaxed);
+                }
                 Ok(Msg::CursorMode(m)) => draw_cursor.store(m.host_draws, Ordering::Relaxed),
                 Ok(Msg::Input(ev)) => {
-                    if let (Some(inj), Some(e)) = (inj.as_mut(), ev.event) {
-                        inject(inj, e);
+                    if let Some(e) = ev.event {
+                        input.run(move |inj| inject(inj, e));
                     }
                 }
-                Ok(Msg::Disconnect(_)) | Err(_) => break,
+                Ok(Msg::Stats(r)) => {
+                    let _ = ev_tx.send(ControlEvent::Stats(r));
+                }
+                Ok(Msg::Disconnect(d)) => {
+                    let why = if d.reason.is_empty() { "the client disconnected".to_string() } else { format!("the client disconnected: {}", d.reason) };
+                    let _ = ev_tx.send(ControlEvent::Bye(why));
+                    break;
+                }
+                Err(e) => {
+                    let _ = ev_tx.send(ControlEvent::Lost(format!("control stream closed: {e:#}")));
+                    break;
+                }
                 Ok(_) => {}
             }
         }
-        drop(inj.take()); // releases held keys/buttons
+        drop(input); // releases held keys/buttons
     });
 
     let mut sender = VideoSender::new(conn.clone(), 1, fec, fec_min)?;
     let mut send_time = Stage::default();
     let mut last_report = Instant::now();
-    loop {
+    let mut window = HostWindow::new();
+    let mut last_line = Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut lost: Option<String> = None;
+    let reason = loop {
         tokio::select! {
             f = rx.recv() => {
-                let Some(f) = f else { break };
+                let Some((f, convert_done)) = f else { break "the encoder stopped".to_string() };
                 if overflowed.swap(false, Ordering::Relaxed) {
                     pipeline.request_keyframe();
                 }
                 let t0 = clock::now_us();
                 if let Err(e) = sender.send(&f) {
                     eprintln!("send: {e}");
-                    break;
+                    break format!("send failed: {e}");
                 }
-                send_time.record_us((clock::now_us() - t0) as i64);
+                let dt = (clock::now_us() - t0) as i64;
+                send_time.record_us(dt);
+                window.send.record_us(dt);
+                window.frames += 1;
+                window.keyframes += f.keyframe as u64;
+                window.bytes += f.data.len() as u64;
+                window.encode.record_us(f.encode_done_us as i64 - convert_done as i64);
+                window.capture_to_encoded.record_us(f.encode_done_us as i64 - f.capture_us as i64);
                 if last_report.elapsed() >= Duration::from_secs(5) {
                     println!("  packetize+send {}", send_time.summary());
                     send_time.clear();
                     last_report = Instant::now();
                 }
             }
-            _ = conn.closed() => break,
-            _ = cancel.notified() => { println!("  {name} replaced by a new connection"); break }
+            Some(ev) = events.recv() => match ev {
+                ControlEvent::Stats(r) => {
+                    host.tray.set_live(tray::Live {
+                        mbps: r.mbps,
+                        fps: r.fps,
+                        latency_ms: r.end_to_end.as_ref().map(|t| t.p50_ms).unwrap_or(0.0),
+                    });
+                    let h = window.take(kf_requests.load(Ordering::Relaxed), audio_frames.load(Ordering::Relaxed));
+                    log.stats(Some(sessions::Client::from(&r)), h);
+                    last_line = Instant::now();
+                }
+                ControlEvent::Bye(why) => break why,
+                ControlEvent::Lost(why) => lost = Some(why),
+            },
+            _ = tick.tick() => {
+                // A client that sends no stats (older app): still log the host's side.
+                if last_line.elapsed() >= Duration::from_millis(2500) {
+                    let h = window.take(kf_requests.load(Ordering::Relaxed), audio_frames.load(Ordering::Relaxed));
+                    log.stats(None, h);
+                    last_line = Instant::now();
+                }
+            }
+            e = conn.closed() => break lost.take().unwrap_or_else(|| format!("connection closed: {e}")),
+            _ = cancel.notify.notified() => {
+                let why = cancel.reason.lock().unwrap().clone();
+                println!("  {name}: {why}");
+                let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason: why.clone(), keep_session: false })).await;
+                break why;
+            }
         }
-    }
+    };
     control.abort();
     drop(audio);
     drop(pipeline);
@@ -478,8 +908,14 @@ async fn session(
         // Restoring the user's monitors blocks for a moment.
         let _ = tokio::task::spawn_blocking(move || drop(vd)).await;
     }
-    println!("client disconnected");
-    Ok(())
+    let log_path = log.path.clone();
+    let s = log.finish(&reason);
+    let f = |k: &str| s.figures.get(k).map(|v| format!("{:.1}", v.median)).unwrap_or_else(|| "-".into());
+    println!(
+        "  session {:.0} s: fps {} | total {} ms (host {}, network {}, decode {}, queue {}, render {}) | dropped {} | log {}",
+        s.duration_s, f("fps"), f("total"), f("host"), f("network"), f("decode"), f("queue"), f("render"), s.frames_dropped, log_path.display()
+    );
+    Ok(reason)
 }
 
 /// Announce the audio stream and start WASAPI loopback capture; every 5 ms frame goes out as an
@@ -488,6 +924,7 @@ async fn session(
 async fn start_audio(
     send: &mut aether_host_core::quinn::SendStream,
     conn: &aether_host_core::quinn::Connection,
+    frames: Arc<AtomicU64>,
 ) -> Option<aether_host_windows::audio::AudioCapture> {
     use aether_host_windows::audio::AudioCapture;
     let ac = pb::AudioConfig { sample_rate: 48_000, channels: 2, frame_ms: 5 };
@@ -497,7 +934,9 @@ async fn start_audio(
     }
     let mut sender = aether_host_core::sender::AudioSender::new(conn.clone());
     let sink: aether_host_windows::audio::FrameSink = Box::new(move |ts, pcm| {
-        let _ = sender.send(ts, pcm); // only fails once the connection is gone
+        if sender.send(ts, pcm).is_ok() {
+            frames.fetch_add(1, Ordering::Relaxed);
+        } // only fails once the connection is gone
     });
     match tokio::task::spawn_blocking(move || AudioCapture::start(sink)).await {
         Ok(Ok(cap)) => {
@@ -561,6 +1000,10 @@ struct RecvState {
     stall_us: u64,
     last_stats: aether_client::Stats,
     closed: Option<String>,
+    /// Since the last synthetic StatsReport sent to the host.
+    rep_enc: Stage,
+    rep_net: Stage,
+    rep_total: Stage,
     quiet: bool,
     write_error: Option<String>,
     audio: RecvAudio,
@@ -636,9 +1079,9 @@ impl aether_client::Handler for RecvHandler {
         let t = now as i64 - f.capture_us as i64;
         for (st, v) in [(0, e), (1, n), (2, t)] {
             match st {
-                0 => { s.enc.record_us(v); s.all_enc.record_us(v) }
-                1 => { s.net.record_us(v); s.all_net.record_us(v) }
-                _ => { s.total.record_us(v); s.all_total.record_us(v) }
+                0 => { s.enc.record_us(v); s.all_enc.record_us(v); s.rep_enc.record_us(v) }
+                1 => { s.net.record_us(v); s.all_net.record_us(v); s.rep_net.record_us(v) }
+                _ => { s.total.record_us(v); s.all_total.record_us(v); s.rep_total.record_us(v) }
             }
         }
         if let Some(prev) = s.last_arrival {
@@ -695,17 +1138,93 @@ fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss
         mode,
     };
     let session = aether_client::Session::start(cfg, RecvHandler(state.clone()));
+    let stop_reports = AtomicBool::new(false);
+    std::thread::scope(|scope| -> Result<()> {
+        // A synthetic StatsReport every second, as the iPad and iPhone apps send, so the host's
+        // per-session log can be tested without a device. Decode/queue/render are 0 (nothing is
+        // decoded here); "total" is capture → received.
+        scope.spawn(|| {
+            let mut prev = aether_client::Stats::default();
+            let mut at = Instant::now();
+            while !stop_reports.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
+                if at.elapsed() < Duration::from_secs(1) {
+                    continue;
+                }
+                let secs = at.elapsed().as_secs_f32();
+                at = Instant::now();
+                let report = {
+                    let mut s = state.lock().unwrap();
+                    let st = s.last_stats;
+                    let t = |x: &mut Stage| {
+                        let m = x.summary();
+                        x.clear();
+                        Some(pb::StageTiming { p50_ms: m.p50 as f32, p95_ms: m.p95 as f32 })
+                    };
+                    let r = pb::StatsReport {
+                        host: t(&mut s.rep_enc),
+                        network: t(&mut s.rep_net),
+                        end_to_end: t(&mut s.rep_total),
+                        decode: Some(pb::StageTiming::default()),
+                        queue: Some(pb::StageTiming::default()),
+                        render: Some(pb::StageTiming::default()),
+                        rtt_ms: st.rtt_us as f32 / 1000.0,
+                        fps: st.frames.saturating_sub(prev.frames) as f32 / secs,
+                        mbps: st.bytes.saturating_sub(prev.bytes) as f32 * 8.0 / secs / 1e6,
+                        width: st.width,
+                        height: st.height,
+                        refresh_hz: st.stream_fps,
+                        frames_delivered: st.frames,
+                        frames_dropped: st.dropped_frames,
+                        frames_recovered: st.recovered_frames,
+                        loss_percent: if st.datagrams > prev.datagrams {
+                            st.sim_dropped.saturating_sub(prev.sim_dropped) as f32 * 100.0 / (st.datagrams - prev.datagrams) as f32
+                        } else {
+                            0.0
+                        },
+                        path: "test receiver".into(),
+                        ..Default::default()
+                    };
+                    prev = st;
+                    r
+                };
+                session.send(Msg::Stats(report));
+            }
+        });
+        recv_body(&session, &state, seconds, test_input);
+        stop_reports.store(true, Ordering::Relaxed);
+        Ok(())
+    })?;
+    let st = session.stop();
+    recv_report(st, &state, seconds, out, audio_out)
+}
+
+/// Optional input test, then wait out the session (or until it fails).
+fn recv_body(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>, seconds: u64, test_input: bool) {
     if test_input {
         std::thread::sleep(Duration::from_secs(2));
         use aether_protocol::control::pb::input_event::Event as E;
         session.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(E::PointerMove(pb::PointerMove { relative: false, x: 0.5, y: 0.5 })) }));
+        // Host-drawn cursor, swept fast in a circle (cursor ghosting / latency test).
+        session.send(Msg::CursorMode(pb::CursorMode { host_draws: true }));
+        std::thread::sleep(Duration::from_millis(500));
+        let until = Instant::now() + Duration::from_secs(seconds.saturating_sub(4));
+        let t0 = Instant::now();
+        while Instant::now() < until {
+            let a = t0.elapsed().as_secs_f32() * std::f32::consts::TAU * 1.5;
+            let (x, y) = (0.5 + 0.3 * a.cos(), 0.5 + 0.3 * a.sin());
+            session.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(E::PointerMove(pb::PointerMove { relative: false, x, y })) }));
+            std::thread::sleep(Duration::from_millis(4));
+        }
     }
     // Stop early if the session dies (host gone, connect failure).
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline && state.lock().unwrap().closed.is_none() {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let st = session.stop();
+}
+
+fn recv_report(st: aether_client::Stats, state: &Arc<Mutex<RecvState>>, seconds: u64, out: Option<PathBuf>, audio_out: Option<PathBuf>) -> Result<()> {
     let mut s = state.lock().unwrap();
     if let Some(e) = s.closed.take() {
         bail!("{e}");

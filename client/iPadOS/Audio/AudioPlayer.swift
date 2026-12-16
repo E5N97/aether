@@ -70,6 +70,9 @@ final class AudioPlayer: @unchecked Sendable {
         buffer.setAccepting(true)
     }
 
+    /// Any thread: audio buffered ahead of the speaker (ms) and underruns this session.
+    var level: (bufferedMs: Double, underruns: Int) { buffer.level }
+
     /// Network thread. Copies the frame; starts playback on the first one.
     func push(seq: UInt32, pcm: UnsafePointer<Int16>, frames: Int) {
         if buffer.push(seq: seq, pcm: pcm, frames: frames) { start() }
@@ -198,6 +201,12 @@ final class JitterBuffer: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         accepting = on
         if on { started = false }
+    }
+
+    /// Any thread: audio waiting to play (ms) and underruns since the session started.
+    var level: (bufferedMs: Double, underruns: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (Double(writePos - readPos) / 48, underruns)
     }
 
     /// Clear everything (engine stopped).

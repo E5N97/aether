@@ -72,10 +72,35 @@ final class PeripheralMonitor {
         if e.name == current?.name && e.connected == current?.connected { return }
         queue.removeAll { $0.name == name }   // a newer state replaces a queued one
         queue.append(e)
-        if showing == nil { showNext() }
+        // One accessory often arrives as several devices at once (the Magic Keyboard is a named
+        // keyboard, an unnamed "Keyboard" and its trackpad). Collect for a moment, then show
+        // only the named ones.
+        if showing == nil {
+            showing = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                self?.collapseQueue()
+                self?.showNext()
+            }
+        }
+    }
+
+    private static let generic: Set<String> = ["Keyboard", "Mouse", "Trackpad", "Controller", "Gamepad"]
+
+    private func collapseQueue() {
+        for connected in [true, false] {
+            let same = queue.filter { $0.connected == connected }
+            guard same.contains(where: { !Self.generic.contains($0.name) }) else { continue }
+            queue.removeAll { $0.connected == connected && Self.generic.contains($0.name) }
+        }
+        // A generic device that follows its named one already on screen.
+        if let c = current, !Self.generic.contains(c.name) {
+            queue.removeAll { $0.connected == c.connected && Self.generic.contains($0.name) }
+        }
     }
 
     private func showNext() {
+        collapseQueue()
         guard !queue.isEmpty else {
             showing = nil
             withAnimation(.smooth(duration: 0.35)) { current = nil }

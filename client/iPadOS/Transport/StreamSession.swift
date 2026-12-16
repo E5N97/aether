@@ -95,6 +95,28 @@ final class StreamPipeline: @unchecked Sendable {
         if let handle { aether_send_scroll(handle, dx, dy, true) }
     }
 
+    /// One second of statistics for the host's per-session log.
+    func sendStats(_ s: LatencyStats) {
+        guard let handle else { return }
+        s.path.withCString { path in
+            var c = AetherClientStats(
+                host_ms: Float(s.host.avg), host_p95_ms: Float(s.host.p95),
+                network_ms: Float(s.network.avg),
+                decode_ms: Float(s.decode.avg), decode_p95_ms: Float(s.decode.p95),
+                queue_ms: Float(s.queue.avg), queue_p95_ms: Float(s.queue.p95),
+                render_ms: Float(s.render.avg), render_p95_ms: Float(s.render.p95),
+                total_ms: Float(s.total.avg), total_p95_ms: Float(s.total.p95),
+                rtt_ms: Float(s.rttMs), rtt_var_ms: Float(s.rttVarMs),
+                fps: Float(s.fps), mbps: Float(s.mbps), loss_percent: Float(s.lossPercent),
+                audio_buffer_ms: Float(s.audioBufferMs),
+                width: UInt32(s.width), height: UInt32(s.height), refresh_hz: UInt32(s.refreshHz),
+                audio_underruns: UInt32(clamping: s.audioUnderruns),
+                frames_delivered: s.delivered, frames_dropped: s.dropped, frames_recovered: s.recovered,
+                path: s.path.isEmpty ? nil : path)
+            aether_send_stats(handle, &c)
+        }
+    }
+
     /// After the app comes back from the background: VideoToolbox sessions do not survive it.
     func resumeAfterBackground() {
         decoder.reset()
@@ -123,9 +145,14 @@ final class StreamPipeline: @unchecked Sendable {
     }
 
     private func handle(event kind: Int, _ text: String, _ stats: AetherStats) {
-        if kind == AETHER_EVENT_STATS { telemetry.setNetwork(rttMs: Double(stats.rtt_us) / 1000) }
+        if kind == AETHER_EVENT_STATS {
+            telemetry.network(.init(rttMs: Double(stats.rtt_us) / 1000, frames: stats.frames, bytes: stats.bytes,
+                                    recovered: stats.recovered_frames, dropped: stats.dropped_frames,
+                                    width: Int(stats.width), height: Int(stats.height)))
+        }
         if kind == AETHER_EVENT_VIDEO {
             telemetry.setCodec(text)
+            telemetry.setVideo(width: Int(stats.width), height: Int(stats.height), refreshHz: Int(stats.stream_fps))
             audio.start()
         }
         if kind == AETHER_EVENT_CLOSED || kind == AETHER_EVENT_ERROR { audio.stop() }
@@ -146,27 +173,39 @@ final class StreamSession {
     let host: Host
     /// The address actually used (the saved one, or another the host reported).
     let address: String
+    /// "Tailscale", "LAN" or "WAN": how `address` reaches the host.
+    let path: String
     private(set) var phase: Phase = .connecting
+    /// The secure connection is up (host key known); video has not started yet.
+    private(set) var handshakeDone = false
     private(set) var stats = LatencyStats.empty
     private(set) var videoLabel = ""
     private(set) var fingerprint = ""
     @ObservationIgnored let pipeline = StreamPipeline()
     @ObservationIgnored private var hudTimer: Timer?
+    @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var started = false
+    /// Debug: a stand-in session that never connects (UI work in the simulator).
+    @ObservationIgnored let demo: Phase?
 
-    init(host: Host, address: String? = nil) {
+    init(host: Host, address: String? = nil, demo: Phase? = nil) {
         self.host = host
         self.address = address ?? host.address
+        self.path = host.pathKind(address ?? host.address)
+        self.demo = demo
     }
 
-    /// What to ask the host for, from the host's settings and this iPad's panel.
+    /// The stream size this device asks for, in the orientation it will be used.
+    /// iPhone: always landscape (long edge across); a PC desktop in portrait is rarely wanted,
+    /// and the session turns the phone sideways. iPad: the orientation it is held in now.
     static func options(for host: Host, screen: UIScreen?) -> AetherOptions {
         var o = AetherOptions(display: 0, width: 0, height: 0, refresh_hz: 0, virtual_display: false, only_display: false)
         guard host.resolution != .mirror else { return o }
-        // Native panel pixels, in the orientation the iPad is held now (screen.bounds follows
-        // the interface orientation; nativeBounds is always portrait).
+        // Native panel pixels (nativeBounds is always portrait; screen.bounds follows the
+        // interface orientation).
         let native = screen?.nativeBounds.size ?? CGSize(width: 2064, height: 2752)
-        let portrait = screen.map { $0.bounds.height > $0.bounds.width } ?? false
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let portrait = !phone && (screen.map { $0.bounds.height > $0.bounds.width } ?? false)
         let long = max(native.width, native.height), short = min(native.width, native.height)
         var w = portrait ? short : long, h = portrait ? long : short
         switch host.resolution {
@@ -191,24 +230,34 @@ final class StreamSession {
     func start() {
         guard !started else { return }
         started = true
+        if let demo { startDemo(demo); return }
         phase = .connecting
-        let screen = (UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive } as? UIWindowScene)?.screen
+        handshakeDone = false
+        pipeline.telemetry.setPath(path)
+        let screen = currentScreen
         pipeline.connect(address: address, options: Self.options(for: host, screen: screen), deviceName: DeviceModel.name) { [weak self] kind, text, stats in
             Task { @MainActor in self?.handle(kind, text, stats) }
         }
+        ticks = 0
         hudTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.phase == .streaming else { return }
-                self.stats = self.pipeline.telemetry.snapshot()
-            }
+            MainActor.assumeIsolated { self?.tick() }
         }
+    }
+
+    /// 4 Hz: refresh the HUD; once a second, report to the host.
+    private func tick() {
+        guard phase == .streaming else { return }
+        let audio = pipeline.audio.level
+        stats = pipeline.telemetry.snapshot(audioBufferMs: audio.bufferedMs, audioUnderruns: audio.underruns)
+        ticks += 1
+        if ticks % 4 == 0, stats.hasVideo { pipeline.sendStats(stats) }
     }
 
     func stop() {
         hudTimer?.invalidate()
         hudTimer = nil
         started = false
-        guard let h = pipeline.detach() else { return }
+        guard demo == nil, let h = pipeline.detach() else { return }
         let p = pipeline   // must outlive the core thread, which calls back into it
         Task.detached(priority: .userInitiated) {
             StreamPipeline.disconnect(h)
@@ -229,8 +278,9 @@ final class StreamSession {
         switch kind {
         case AETHER_EVENT_CONNECTED:
             fingerprint = text
+            handshakeDone = true
         case AETHER_EVENT_VIDEO:
-            videoLabel = "\(text) · \(s.width)×\(s.height) @ \(s.stream_fps)"
+            videoLabel = "\(text) · \(s.width)×\(s.height) @ \(s.stream_fps) Hz"
             pipeline.videoSize = CGSize(width: Int(s.width), height: Int(s.height))
             phase = .streaming
         case AETHER_EVENT_ERROR:
@@ -240,6 +290,27 @@ final class StreamSession {
             if phase != .ended, started { phase = .failed("The host ended the session.") }
         default:
             break
+        }
+    }
+
+    // MARK: demo (debug UI work only; never touches the network)
+
+    private func startDemo(_ demo: Phase) {
+        phase = demo
+        handshakeDone = demo == .streaming
+        guard demo == .streaming else { return }
+        videoLabel = "HEVC · 2752×2064 @ 120 Hz"
+        fingerprint = "3f9a1c0be44d7a2c9e"
+        stats = .preview
+        hudTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                var s = LatencyStats.preview
+                func j(_ v: Double) -> Double { v * Double.random(in: 0.9...1.1) }
+                s.total.avg = j(s.total.avg); s.host.avg = j(s.host.avg); s.decode.avg = j(s.decode.avg)
+                s.mbps = j(s.mbps); s.fps = Double(Int.random(in: 118...120))
+                self.stats = s
+            }
         }
     }
 }

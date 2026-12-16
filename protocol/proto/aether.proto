@@ -174,6 +174,21 @@ message StatsReport {
   uint64 frames_dropped = 8;
   float loss_percent = 9;
   bool direct_path = 10;  // false = DERP relay
+  // Sent by the client once a second; the host logs them per session.
+  // Moonlight/Sunshine-style figures (averages over the last second) alongside our own stages.
+  StageTiming host = 11;        // capture → encoded on the PC ("host processing latency")
+  StageTiming queue = 12;       // decoded → handed to the display ("frame queue delay")
+  float rtt_ms = 13;            // network round trip ("network latency")
+  float rtt_var_ms = 14;
+  float fps = 15;
+  float mbps = 16;
+  uint32 width = 17;
+  uint32 height = 18;
+  uint32 refresh_hz = 19;
+  uint64 frames_recovered = 20; // rebuilt by FEC
+  float audio_buffer_ms = 21;
+  uint32 audio_underruns = 22;
+  string path = 23;             // "LAN", "Tailscale", "Tailscale relay"
 }
 
 message Disconnect { string reason = 1; bool keep_session = 2; }
