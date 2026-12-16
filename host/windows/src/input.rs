@@ -23,6 +23,8 @@ pub struct Injector {
     rect: Option<Rect>,
     keys: HashSet<u32>,
     buttons: HashSet<u32>,
+    /// Sub-pixel remainder of relative moves, so slow trackpad motion is not rounded away.
+    frac: (f32, f32),
 }
 
 /// HID usage → (set-1 scancode, extended). `None` for usages handled as virtual keys or unknown.
@@ -138,7 +140,7 @@ impl InputThread {
             .name("aether-input".into())
             .spawn(move || {
                 let _ = crate::desktop::follow_input_desktop();
-                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new() };
+                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0) };
                 let mut checked = std::time::Instant::now();
                 loop {
                     match rx.recv_timeout(std::time::Duration::from_millis(250)) {
@@ -188,7 +190,7 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
 
 impl Injector {
     pub fn new(rect: Rect) -> Self {
-        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new() }
+        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0) }
     }
 
     pub fn set_rect(&mut self, rect: Rect) {
@@ -235,7 +237,13 @@ impl Injector {
     }
 
     pub fn move_rel(&mut self, dx: f32, dy: f32) {
-        send(&[mouse(MOUSEEVENTF_MOVE, dx.round() as i32, dy.round() as i32, 0)]);
+        // Relative moves go through Windows' own pointer speed and acceleration, like a real mouse.
+        let (x, y) = (self.frac.0 + dx, self.frac.1 + dy);
+        let (ix, iy) = (x.trunc(), y.trunc());
+        self.frac = (x - ix, y - iy);
+        if ix != 0.0 || iy != 0.0 {
+            send(&[mouse(MOUSEEVENTF_MOVE, ix as i32, iy as i32, 0)]);
+        }
     }
 
     /// 0 left, 1 right, 2 middle, 3 back, 4 forward.
