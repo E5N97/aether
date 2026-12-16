@@ -72,6 +72,7 @@ struct SessionView: View {
             #endif
         }
         .onChange(of: streaming) { _, now in if now { scheduleOrbFade() } }
+        .onChange(of: center.controlsRequest) { setExpanded(!expanded) }
         .onDisappear {
             center.controlsOpen = false
             center.hudExpanded = false

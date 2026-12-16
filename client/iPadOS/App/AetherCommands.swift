@@ -23,6 +23,8 @@ final class SessionCenter {
     var orbVisible = true
     // Requests the visible views act on (counters, so repeats still fire).
     var disconnectRequest = 0
+    /// Open or close the session's control bar (⌘⎋).
+    var controlsRequest = 0
     var addHostRequest = 0
     var connectRequest: Host?
 }

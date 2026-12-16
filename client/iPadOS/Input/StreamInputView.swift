@@ -316,9 +316,36 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
         if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
     }
 
+    /// Keys of Aether's own shortcuts, held until released (never sent to the PC).
+    private var swallowed: Set<UIKeyboardHIDUsage> = []
+
+    /// Aether's shortcuts. This view is first responder and takes every key for the PC, so the
+    /// menu bar's key commands never see them: catch them here first.
+    private func shortcut(_ k: UIKey) -> (() -> Void)? {
+        let m = k.modifierFlags.intersection([.command, .alternate, .control, .shift])
+        let c = SessionCenter.shared
+        if m == [.command], k.keyCode == .keyboardEscape { return { c.controlsRequest += 1 } }
+        guard m == [.command, .alternate] else { return nil }
+        switch k.keyCode {
+        case .keyboardH: return { withAnimation(.smooth) { c.showHUD.toggle() } }
+        case .keyboardI: return {
+            withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }
+        }
+        case .keyboardP: return { c.capturePointer.toggle() }
+        case .keyboardW: return { c.disconnectRequest += 1 }
+        default: return nil
+        }
+    }
+
     /// Send one key; true if it was a keyboard key (and so handled here).
     private func key(_ press: UIPress, down: Bool) -> Bool {
         guard let k = press.key else { return false }
+        if down, let action = shortcut(k) {
+            swallowed.insert(k.keyCode)
+            action()
+            return true
+        }
+        if !down, swallowed.remove(k.keyCode) != nil { return true }
         if down {
             let usage = map(UInt32(k.keyCode.rawValue))
             heldKeys[k.keyCode] = usage
