@@ -43,8 +43,25 @@ final class HostStatus {
             for host in hosts where !inFlight.contains(host.id) {
                 inFlight.insert(host.id)
                 let (id, candidates) = (host.id, host.allAddresses)
+                // Same network as the PC? Then go direct: a LAN address skips Tailscale's VPN
+                // (on iPadOS every packet passes through its app), which costs round-trip time
+                // and adds jitter to video and audio.
+                let lan = host.knownAddresses.filter { $0.kind == "lan" }.sorted { !$0.isIPv6 && $1.isIPv6 }.map(\.ip)
                 group.addTask { [weak self] in
-                    // Saved address first; the rest only if it does not answer.
+                    if let hit = await Self.firstAnswer(lan) {
+                        await MainActor.run { [hit] in
+                            guard let self else { return }
+                            self.inFlight.remove(id)
+                            self.states[id] = .online(rttMs: Double(hit.1.us) / 1000, via: hit.0)
+                            self.addressRTT[hit.0] = Double(hit.1.us) / 1000
+                            if let info = hit.1.info, self.infos[id] != info {
+                                self.infos[id] = info
+                                self.onInfo(id, info)
+                            }
+                        }
+                        return
+                    }
+                    // Otherwise the saved address first; the rest only if it does not answer.
                     var result = await Self.probe(candidates[0])
                     var via = candidates[0]
                     if result.us < 0, candidates.count > 1 {

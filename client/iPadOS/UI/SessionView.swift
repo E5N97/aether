@@ -10,6 +10,7 @@ struct SessionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
     @State private var expanded = false
+    @State private var orbFade: Task<Void, Never>?
     @State private var center = SessionCenter.shared
 
     init(host: Host, address: String? = nil, demo: StreamSession.Phase? = nil) {
@@ -22,7 +23,7 @@ struct SessionView: View {
     var body: some View {
         ZStack {
             StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
-                       capturePointer: center.capturePointer,
+                       capturePointer: center.pointerLocked,
                        onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
                 .ignoresSafeArea()
 
@@ -70,7 +71,12 @@ struct SessionView: View {
             if session.demo != nil, UserDefaults.standard.string(forKey: "AetherDemo") == "controls" { expanded = true }
             #endif
         }
+        .onChange(of: streaming) { _, now in if now { scheduleOrbFade() } }
         .onDisappear {
+            center.controlsOpen = false
+            center.hudExpanded = false
+            center.orbVisible = true
+            orbFade?.cancel()
             if center.session === session { center.session = nil }
             session.stop()
         }
@@ -126,11 +132,48 @@ struct SessionView: View {
     // MARK: orb ⇄ control bar
 
     @ViewBuilder private var controls: some View {
-        if expanded { controlBar } else { orb }
+        if expanded {
+            controlBar
+        } else if center.orbVisible || !streaming {
+            orb
+        } else {
+            // Invisible tap target where the orb was (renders nothing over the video).
+            Color.clear
+                .frame(width: 64, height: 64)
+                .contentShape(.rect)
+                .onTapGesture { revealOrb() }
+                .background {
+                    Button("Session controls") { setExpanded(true) }
+                        .keyboardShortcut(.escape, modifiers: .command)
+                        .opacity(0)
+                }
+                .accessibilityLabel("Show session controls")
+        }
     }
 
     private func setExpanded(_ on: Bool) {
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .bouncy(duration: 0.45, extraBounce: 0.08)) { expanded = on }
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .bouncy(duration: 0.45, extraBounce: 0.08)) {
+            expanded = on
+            center.controlsOpen = on
+            center.orbVisible = true
+        }
+        if !on { scheduleOrbFade() }
+    }
+
+    /// Fade the orb out a few seconds after the controls close (and after the stream starts), so
+    /// nothing sits over the video. Tap the top-right corner or press ⌘⎋ to bring it back.
+    private func scheduleOrbFade() {
+        orbFade?.cancel()
+        orbFade = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, !expanded else { return }
+            withAnimation(.smooth(duration: 0.6)) { center.orbVisible = false }
+        }
+    }
+
+    private func revealOrb() {
+        withAnimation(.bouncy(duration: 0.4)) { center.orbVisible = true }
+        scheduleOrbFade()
     }
 
     private var orb: some View {
@@ -160,6 +203,7 @@ struct SessionView: View {
             } label: {
                 Label("Session Info", systemImage: "info.circle")
             }
+            .help("Session info")
 
             Menu {
                 ForEach(PCShortcut.all) { k in
@@ -171,6 +215,7 @@ struct SessionView: View {
             } label: {
                 Label("Send Keys", systemImage: "command")
             }
+            .help("Send keys to the PC (Windows key, Alt+Tab, …)")
 
             Button {
                 withAnimation(.smooth) { center.showHUD.toggle() }
@@ -179,6 +224,7 @@ struct SessionView: View {
                       systemImage: center.showHUD ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.0percent")
                     .contentTransition(.symbolEffect(.replace))
             }
+            .help(center.showHUD ? "Hide statistics (⌥⌘H)" : "Show statistics (⌥⌘H)")
 
             if !Device.isPhone {
                 Button {
@@ -188,6 +234,7 @@ struct SessionView: View {
                           systemImage: center.capturePointer ? "cursorarrow.square" : "cursorarrow")
                         .contentTransition(.symbolEffect(.replace))
                 }
+                .help(center.capturePointer ? "Release the pointer to the iPad (⌥⌘P)" : "Give the pointer to the PC (⌥⌘P)")
             }
 
             Divider().frame(height: 22).padding(.horizontal, 4)
@@ -196,10 +243,12 @@ struct SessionView: View {
                 Label("Disconnect", systemImage: "power")
             }
             .tint(.red)
+            .help("Disconnect (⌥⌘W)")
 
             Button { setExpanded(false) } label: {
                 Label("Close Controls", systemImage: "chevron.right")
             }
+            .help("Close controls (⌘⎋)")
         }
         .labelStyle(.iconOnly)
         .font(.title3)

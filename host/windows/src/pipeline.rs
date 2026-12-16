@@ -118,6 +118,10 @@ impl Pipeline {
                 // per frame and left faint cursor trails behind fast-moving windows.
                 let interval = Duration::from_micros(1_000_000 / fps.max(1) as u64);
                 let mut cursor_pending: Option<u64> = None; // capture time of the waiting cursor move
+                // Only hold cursor moves back while the desktop itself is changing (a window being
+                // dragged): then the next desktop frame is due within a frame anyway. Over a still
+                // desktop a cursor move goes out at once.
+                let mut last_desktop = Instant::now() - Duration::from_secs(1);
                 let mut last_capture_error: Option<String> = None;
                 while !st.load(Ordering::Relaxed) {
                     let draw = dc.load(Ordering::Relaxed);
@@ -156,6 +160,7 @@ impl Pipeline {
                             };
                             drawn = draw;
                             cursor_pending = None;
+                            last_desktop = Instant::now();
                             (t, clock::qpc_to_us(present_qpc))
                         }
                         // Cursor moved over a still desktop: redraw only if it is in the video.
@@ -166,7 +171,7 @@ impl Pipeline {
                             if !(draw || drawn) || !ov.has_desktop() {
                                 continue;
                             }
-                            if last_sent.elapsed() < interval {
+                            if last_sent.elapsed() < interval && last_desktop.elapsed() < interval * 2 {
                                 cursor_pending.get_or_insert(clock::qpc_to_us(pointer.qpc));
                                 continue;
                             }

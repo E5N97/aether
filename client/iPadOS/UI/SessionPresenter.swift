@@ -39,7 +39,7 @@ struct SessionPresenter: UIViewControllerRepresentable {
 
     func updateUIViewController(_ anchor: UIViewController, context: Context) {
         let c = context.coordinator
-        let capture = SessionCenter.shared.capturePointer
+        let capture = SessionCenter.shared.pointerLocked
         if let launch, c.presented?.id != launch.id {
             c.presented?.vc.dismiss(animated: false)
             let root = SessionView(host: launch.host, address: launch.address, demo: launch.demo).environment(library)

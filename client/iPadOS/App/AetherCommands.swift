@@ -13,6 +13,14 @@ final class SessionCenter {
     /// Lock the pointer to the stream: no menu bar or Dock on hover, raw mouse movement, and
     /// the PC draws its own cursor. Falls back to an iPad-drawn cursor if iPadOS refuses the lock.
     var capturePointer = true
+    /// The session's control bar is open.
+    var controlsOpen = false
+    /// What the stream actually does: captured, except while the control bar or the stats panel
+    /// is open, so the trackpad can click them (with the pointer captured every click goes to
+    /// the PC). Closing them captures it again.
+    var pointerLocked: Bool { capturePointer && !controlsOpen && !hudExpanded }
+    /// The orb is showing (it fades away a few seconds after use, leaving the video alone on screen).
+    var orbVisible = true
     // Requests the visible views act on (counters, so repeats still fire).
     var disconnectRequest = 0
     var addHostRequest = 0

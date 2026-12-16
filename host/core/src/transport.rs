@@ -43,8 +43,34 @@ fn udp_socket(bind: SocketAddr) -> Result<UdpSocket> {
     }
     let _ = s.set_send_buffer_size(SOCKET_BUFFER);
     let _ = s.set_recv_buffer_size(SOCKET_BUFFER);
+    real_time(&s);
     s.bind(&bind.into())?;
     Ok(s.into())
+}
+
+/// Mark the socket's traffic as real-time.
+///
+/// On iPadOS/iOS this matters a lot: by default the Wi-Fi radio dozes between bursts of traffic
+/// and the access point holds packets until its next beacon (~100 ms), so video and audio arrive
+/// in bursts (jittery frames, audio underruns, a big jitter buffer). `SO_NET_SERVICE_TYPE` =
+/// interactive video tells the system this is a live call-like stream, as FaceTime does: it keeps
+/// the radio responsive and tags our upstream packets for the Wi-Fi voice/video queue (WMM).
+#[cfg(target_vendor = "apple")]
+fn real_time(s: &socket2::Socket) {
+    use std::os::fd::AsRawFd;
+    const SO_NET_SERVICE_TYPE: libc::c_int = 0x1116;
+    const NET_SERVICE_TYPE_VI: libc::c_int = 3; // interactive video
+    let v = NET_SERVICE_TYPE_VI;
+    unsafe {
+        libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, SO_NET_SERVICE_TYPE, &v as *const _ as *const libc::c_void, std::mem::size_of_val(&v) as libc::socklen_t);
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn real_time(s: &socket2::Socket) {
+    // DSCP EF (46): Wi-Fi access points put it in the voice queue (WMM). Windows applies it only
+    // with a QoS policy, so this is best effort there.
+    let _ = s.set_tos(46 << 2);
 }
 
 fn endpoint(bind: SocketAddr, server: Option<ServerConfig>) -> Result<Endpoint> {
