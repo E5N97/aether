@@ -341,8 +341,19 @@ final class StreamUIView: UIView, UIPointerInteractionDelegate {
     /// The same shortcuts as key commands that win over iPadOS's own menu (⌥⌘H is Hide Others,
     /// ⌥⌘W Close All): without priority the system takes them and they never arrive here.
     override var keyCommands: [UIKeyCommand]? {
-        ["c", "h", "i", "p", "w"].map { letter in
-            let k = UIKeyCommand(input: letter, modifierFlags: [.command, .alternate], action: #selector(aetherShortcut(_:)))
+        // Titled, so holding ⌘ lists them in iPadOS's shortcut overlay.
+        let c = SessionCenter.shared
+        let items: [(String, String, String)] = [
+            ("c", c.controlsOpen ? "Hide Controls" : "Show Controls", "slider.horizontal.3"),
+            ("i", c.hudExpanded ? "Hide Statistics" : "Show Statistics", "gauge.with.dots.needle.67percent"),
+            ("h", c.showHUD ? "Hide Latency Pill" : "Show Latency Pill", "capsule"),
+            ("p", c.capturePointer ? "Release Pointer to iPad" : "Give Pointer to PC", "cursorarrow"),
+            ("w", "Disconnect", "power"),
+        ]
+        return items.map { letter, title, symbol in
+            let k = UIKeyCommand(title: title, image: UIImage(systemName: symbol), action: #selector(aetherShortcut(_:)),
+                                 input: letter, modifierFlags: [.command, .alternate])
+            k.discoverabilityTitle = title
             k.wantsPriorityOverSystemBehavior = true
             return k
         }
