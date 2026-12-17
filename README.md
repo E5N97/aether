@@ -75,6 +75,8 @@ Hold ⌘ alone for the list. (⌘⎋ belongs to iPadOS Game Mode.)
 [Releases](https://github.com/E5N97/aether/releases) page. The animated installer sets up the
 service, a firewall rule (private networks, UDP 9777), a Start menu entry and an Apps & Features
 uninstaller, and shows the PC's addresses at the end. It is unsigned for now, so SmartScreen warns.
+Quit in the tray stops the service until the next restart; opening Aether from the Start menu
+starts it again (one UAC prompt).
 For a virtual display, install the Zako VDD separately (the installer links to it; it is not
 bundled because its releases are test-signed only).
 
