@@ -316,7 +316,7 @@ canvas#fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
   <div class="body rise">
     <h1>Aether</h1>
     <p class="lede">Stream this PC to your iPad and iPhone, with the lowest latency your network allows.</p>
-    <span class="chip" id="vchip">Version <b id="ver"></b></span>
+    <span class="chip" id="vchip"></span>
     <div class="banner" id="wlive"><svg viewBox="0 0 24 24" fill="none" stroke="#ffaa28" stroke-width="2" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9.5"/></svg><span>A device is streaming from this PC right now. Updating ends that stream for a moment.</span></div>
     <div class="banner bad" id="wnopayload"><svg viewBox="0 0 24 24" fill="none" stroke="#ff6b7d" stroke-width="2" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9.5"/></svg><span>This copy of Aether Setup was built without the Aether host inside it. Build it with host\installer\build.ps1.</span></div>
   </div>
@@ -513,8 +513,10 @@ function addressCard(st) {
 
 function render(st) {
   S = st;
-  $("ver").textContent = st.version;
-  if (st.installed && st.installedVersion) {
+  // The chip is rebuilt whole every time (render runs again when a job finishes).
+  if (!st.installed) {
+    $("vchip").innerHTML = `Version <b>${esc(st.version)}</b>`;
+  } else if (st.installedVersion) {
     $("vchip").innerHTML = st.installedVersion === st.version
       ? `Installed · <b>${esc(st.version)}</b> · reinstalls`
       : `Update <b>${esc(st.installedVersion)}</b> → <b>${esc(st.version)}</b>`;
