@@ -54,6 +54,12 @@ struct SessionView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            if center.shortcutHints {
+                ShortcutHints()
+                    .transition(.scale(0.92).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.6), value: session.phase)
         .animation(.smooth(duration: 0.35), value: center.showHUD)
@@ -333,3 +339,40 @@ private struct ConnectingCard: View {
 }
 
 #Preview { SessionView(host: HostLibrary.preview.hosts[0], demo: .streaming) }
+
+/// The session's shortcuts, shown while ⌘ is held on its own.
+private struct ShortcutHints: View {
+    private let rows: [(String, String, String)] = [
+        ("C", "Controls", "slider.horizontal.3"),
+        ("I", "Statistics", "gauge.with.dots.needle.67percent"),
+        ("H", "Latency pill", "capsule"),
+        ("P", "Capture / release pointer", "cursorarrow"),
+        ("W", "Disconnect", "power"),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Aether shortcuts")
+                .font(.headline)
+            ForEach(rows, id: \.0) { key, title, symbol in
+                HStack(spacing: 12) {
+                    Image(systemName: symbol)
+                        .frame(width: 22)
+                        .foregroundStyle(.secondary)
+                    Text(title)
+                    Spacer(minLength: 24)
+                    Text("⌥⌘\(key)")
+                        .font(.body.monospaced().weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("Other ⌘ shortcuts go to the PC as Ctrl.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(22)
+        .frame(width: 340)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .accessibilityElement(children: .combine)
+    }
+}

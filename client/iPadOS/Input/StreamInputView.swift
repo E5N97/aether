@@ -370,8 +370,30 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     }
 
     /// Send one key; true if it was a keyboard key (and so handled here).
+    /// iPadOS's own ⌘-hold overlay never appears while this view takes every key for the PC,
+    /// so Aether shows its own: ⌘ held alone for a moment lists the session shortcuts; any other
+    /// key (⌘C going to the PC) or letting go hides it.
+    private var hintTimer: DispatchWorkItem?
+
+    private func commandHold(_ k: UIKey, down: Bool) {
+        let c = SessionCenter.shared
+        let isCommand = k.keyCode == .keyboardLeftGUI || k.keyCode == .keyboardRightGUI
+        let isOption = k.keyCode == .keyboardLeftAlt || k.keyCode == .keyboardRightAlt
+        hintTimer?.cancel()
+        hintTimer = nil
+        if down, isCommand, k.modifierFlags.intersection([.alternate, .control, .shift]).isEmpty {
+            let work = DispatchWorkItem { withAnimation(.smooth(duration: 0.3)) { c.shortcutHints = true } }
+            hintTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
+            return
+        }
+        // ⌥ joining (or leaving) the held ⌘ keeps the list up: the user is reaching for ⌥⌘ + letter.
+        if isOption { return }
+        if c.shortcutHints { withAnimation(.smooth(duration: 0.25)) { c.shortcutHints = false } }
+    }
     private func key(_ press: UIPress, down: Bool) -> Bool {
         guard let k = press.key else { return false }
+        commandHold(k, down: down)
         if down, let action = shortcut(k) {
             swallowed.insert(k.keyCode)
             action()

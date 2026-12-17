@@ -24,6 +24,8 @@ pub struct HostAddr {
     pub kind: Kind,
     pub ip: IpAddr,
     pub interface: String,
+    /// The adapter's hardware address (LAN only): what a sleeping PC's network card wakes to.
+    pub mac: Option<String>,
 }
 
 pub fn is_tailscale(ip: &IpAddr) -> bool {
@@ -53,7 +55,8 @@ pub fn list() -> Vec<HostAddr> {
                     _ => return None,
                 }
             };
-            Some(HostAddr { kind, ip, interface: i.name })
+            let mac = if kind == Kind::Lan { mac_of(&i.name) } else { None };
+            Some(HostAddr { kind, ip, interface: i.name, mac })
         })
         .collect();
     out.sort_by_key(|a| (a.kind, a.ip.is_ipv6()));
@@ -67,4 +70,14 @@ pub fn display(ip: &IpAddr) -> String {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => format!("[{v6}]"),
     }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn mac_of(interface: &str) -> Option<String> {
+    mac_address::mac_address_by_name(interface).ok().flatten().map(|m| m.to_string().to_lowercase())
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn mac_of(_: &str) -> Option<String> {
+    None
 }

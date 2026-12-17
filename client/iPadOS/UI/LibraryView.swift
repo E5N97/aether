@@ -79,7 +79,7 @@ struct LibraryView: View {
                 summary
                 LazyVGrid(columns: columns, spacing: compact ? 16 : 24) {
                     ForEach(library.hosts) { host in
-                        HostCard(host: host, state: status.state(host.id), compact: compact) { connect(host) }
+                        HostCard(host: host, state: status.state(host.id), waking: waking.contains(host.id), compact: compact) { connect(host) }
                             .contextMenu { hostActions(host) }
                             .scrollTransition(.interactive, axis: .vertical) { v, phase in
                                 v.opacity(phase.isIdentity ? 1 : 0.6)
@@ -127,8 +127,36 @@ struct LibraryView: View {
 
     private func addHost() { editing = Host(name: "", os: .windows, address: "") }
 
+    /// Hosts being woken: their card says so until they answer (then they connect) or give up.
+    @State private var waking: Set<Host.ID> = []
+
+    /// Wake a sleeping PC, wait for its host to answer (the 5-second status checks, plus a
+    /// faster one here), then connect if ndConnect.
+    private func wake(_ host: Host, andConnect: Bool) {
+        let host = library.host(host.id) ?? host
+        guard let mac = host.wakeMAC, !waking.contains(host.id) else { return }
+        waking.insert(host.id)
+        Task {
+            defer { waking.remove(host.id) }
+            for i in 0..<45 {
+                if i % 5 == 0 { WakeOnLan.wake(mac: mac, lanIPv4: host.lanIPv4) }
+                try? await Task.sleep(for: .seconds(2))
+                await status.refresh([library.host(host.id) ?? host])
+                if status.state(host.id).isOnline {
+                    if andConnect { waking.remove(host.id); connect(host) }
+                    return
+                }
+            }
+        }
+    }
+
     private func connect(_ host: Host, via address: String? = nil) {
         guard activeHost == nil else { return }
+        // Asleep: wake it first, then connect once it answers.
+        if address == nil, status.state(host.id) == .offline, (library.host(host.id) ?? host).wakeMAC != nil {
+            wake(host, andConnect: true)
+            return
+        }
         connectTap += 1
         activeHost = Launch(host: library.host(host.id) ?? host, address: address ?? status.bestAddress(host))
     }
@@ -173,6 +201,9 @@ struct LibraryView: View {
         let host = library.host(host.id) ?? host
         let state = status.state(host.id)
         Button("Connect", systemImage: "play.fill") { connect(host) }
+        if host.wakeMAC != nil, !state.isOnline {
+            Button("Wake PC", systemImage: "sunrise") { wake(host, andConnect: false) }
+        }
         Menu {
             ForEach(host.allAddresses, id: \.self) { ip in
                 let known = host.knownAddresses.first { $0.ip == ip }
@@ -264,6 +295,7 @@ struct LibraryView: View {
 private struct HostCard: View {
     let host: Host
     let state: HostStatus.Reachability
+    var waking = false
     let compact: Bool
     let connect: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -330,7 +362,7 @@ private struct HostCard: View {
     private var detail: String {
         switch state {
         case .online(_, let via): "\(host.pathLabel(via)) · \(via)"
-        case .offline: "Offline · \(host.address)"
+        case .offline: waking ? "Waking… · \(host.address)" : (host.wakeMAC != nil ? "Asleep or off · tap to wake" : "Offline · \(host.address)")
         case .unknown: host.address
         }
     }

@@ -101,7 +101,7 @@ void aether_send_scroll(AetherSession *session, float dx, float dy, bool precise
 void aether_disconnect(AetherSession *session);
 // Is the host online? Blocks up to timeout_ms. Returns RTT in microseconds, or -1. Safe mid-session.
 // If info is not NULL, receives the host's details as JSON:
-// {"name","os","virtual_display","addresses":[{"ip","kind":"tailscale"|"lan","interface"}]}
+// {"name","os","virtual_display","addresses":[{"ip","kind":"tailscale"|"lan","interface","mac"}]}
 int64_t aether_probe(const char *addr, uint32_t timeout_ms, char *info, size_t info_len);
 #ifdef __cplusplus
 }

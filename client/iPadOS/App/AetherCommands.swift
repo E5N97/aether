@@ -24,6 +24,8 @@ final class SessionCenter {
     var pointerLocked: Bool { capturePointer && !controlsOpen && !hudExpanded }
     /// The orb is showing (it fades away a few seconds after use, leaving the video alone on screen).
     var orbVisible = true
+    /// ⌘ held on its own during a session: the shortcut list is showing.
+    var shortcutHints = false
     // Requests the visible views act on (counters, so repeats still fire).
     var disconnectRequest = 0 { didSet { onDisconnect?() } }
     /// The full-screen session closes itself through this: the library behind it is covered by a

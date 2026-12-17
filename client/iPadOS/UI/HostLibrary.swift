@@ -6,6 +6,8 @@ struct HostAddress: Codable, Hashable, Sendable {
     /// "tailscale" | "lan"
     var kind: String
     var interface: String
+    /// LAN adapters only (hosts from before this field have none until their next probe).
+    var mac: String? = nil
 
     var isIPv6: Bool { ip.contains(":") }
     var label: String { (kind == "tailscale" ? "Tailscale" : "Local network") + (isIPv6 ? " · IPv6" : " · IPv4") }
@@ -69,6 +71,11 @@ struct Host: Identifiable, Hashable, Codable, Sendable {
         monitorsOff = try c.decodeIfPresent(Bool.self, forKey: .monitorsOff) ?? true
         swapCommandControl = try c.decodeIfPresent(Bool.self, forKey: .swapCommandControl) ?? true
     }
+
+    /// The PC's LAN network card, for Wake-on-LAN.
+    var wakeMAC: String? { knownAddresses.compactMap(\.mac).first { !$0.isEmpty } }
+    /// Its LAN IPv4 addresses (where the wake packet is aimed).
+    var lanIPv4: [String] { knownAddresses.filter { $0.kind == "lan" && !$0.isIPv6 }.map(\.ip) }
 
     /// The saved address plus every reported one, without duplicates, saved address first.
     var allAddresses: [String] {
