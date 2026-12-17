@@ -1,4 +1,4 @@
-# Aether — Native Ultra-Low-Latency Remote Desktop for iPadOS
+# Aether — Native Ultra-Low-Latency Remote Desktop for iPad and iPhone
 
 > **Aether**: the clear upper air of the ancient sky. It's weightless and invisible, and there's nothing between you and your computer.
 
@@ -7,8 +7,8 @@
 **A remote desktop that feels like the iPad *is* the computer, wrapped in native Liquid Glass.**
 The remote desktop goes edge to edge. The UI is a few glass controls that float over it,
 morph between states, and disappear when you don't need them. It uses the full
-M4 iPad Pro 13": 120 Hz ProMotion, Tandem OLED XDR, hardware AV1/HEVC decode,
-Wi-Fi 6E, Magic Keyboard, trackpad, Pencil Pro, and Stage Manager.
+M4 iPad Pro 13": 120 Hz ProMotion, Tandem OLED XDR, hardware HEVC decode,
+Wi-Fi 7, Magic Keyboard, trackpad, and Stage Manager.
 
 Two things matter equally:
 1. **Feel**: latency, frame pacing, and input fidelity.
@@ -16,13 +16,13 @@ Two things matter equally:
 
 ## 1. Goals
 
-- Native iPadOS 26+ app built in SwiftUI with Liquid Glass. UIKit only where input or Metal needs it. No WebView.
-- Hosts: Windows 10/11 (first) and macOS 14+ (second).
-- 120 fps on ProMotion, using `CAMetalDisplayLink` for frame pacing.
+- Native iPadOS 26+ app built in SwiftUI with Liquid Glass. UIKit only where input or rendering needs it. No WebView.
+- Hosts: Windows 10/11 (shipping) and macOS 14+ (planned). Clients: iPad Pro (primary) and iPhone.
+- 120 fps on ProMotion.
 - Hardware encode and decode end to end. Zero CPU copies in the video hot path.
-- Metal rendering from `CVMetalTextureCache`.
-- Magic Keyboard, trackpad, touch, and Apple Pencil (pressure, tilt, hover, barrel roll).
-- Tailscale-native: direct peer-to-peer. Identity comes from the tailnet (LocalAPI `WhoIs`) plus TLS key pinning.
+- Default renderer: **Air Protocol** (`AVSampleBufferDisplayLayer`, hardware overlay path). Metal (from `CVMetalTextureCache`) is the fallback.
+- Magic Keyboard, trackpad and touch fidelity. (Apple Pencil is planned.)
+- Direct peer-to-peer: LAN when both devices share a network, Tailscale otherwise. (Tailnet identity checks and TLS key pinning are designed in §8.1 but not implemented yet; the client trusts the address it was given.)
 - A small, clean codebase with none of the game-streaming extras.
 
 ## 2. Non-goals
@@ -33,129 +33,136 @@ App Store first (TestFlight/sideload first) · copying GPL code (Sunshine/Moonli
 
 ## 3. Target hardware
 
-- **Client**: iPad Pro 13" M4 (1 TB, 16 GB). Decodes AV1, HEVC, and H.264 in hardware, 10-bit, HDR. Tandem OLED with 1600 nits peak HDR. Wi-Fi 6E. Magic Keyboard. Pencil Pro.
-- **Hosts**: Windows 10/11 with NVIDIA (NVENC), Intel (QSV), or AMD (AMF). macOS 14+ on Apple silicon or Intel.
+- **Client**: iPad Pro 13" M4 (1 TB, 16 GB). Hardware HEVC/H.264 decode, 10-bit, HDR. Tandem OLED. Wi-Fi 7. Magic Keyboard. iPhone is also supported.
+- **Hosts**: Windows 10/11 with AMD (AMF): supported and tested. NVIDIA (NVENC) and Intel (Windows hardware encoder): planned, to be listed "supported, untested" when they land. macOS 14+ planned.
 
 ### How Aether uses the M4
 
 | Capability | How Aether uses it |
 |---|---|
-| 120 Hz ProMotion | `CAMetalDisplayLink` with `preferredFrameRateRange = 120...120` while streaming, and adaptive rate when idle (saves battery) |
-| HW AV1 decode | AV1 is preferred when the host can encode it (RTX 40+, Arc, RDNA3+). It gives the best quality per bit at the same latency |
-| 10-bit / XDR | HEVC Main10 + EDR `CAMetalLayer` (`wantsExtendedDynamicRangeContent`) for HDR desktops (later) |
-| Native resolution | 2752×2064 native panel. Stream at native size when bandwidth allows, so text stays sharp at 1:1 |
-| Stage Manager / multi-window | Each window is one session. Aether follows window resizes and the host resizes its virtual display to match |
-| External display | Stream to an external monitor while the iPad is the trackpad, keyboard, and Pencil surface (later) |
-| Pencil Pro | Hover preview, pressure/tilt/azimuth, barrel roll, squeeze → tool palette |
-| Wi-Fi 6E | Detect the 6 GHz link and raise the bitrate ceiling |
+| 120 Hz ProMotion | Streams at the panel's refresh rate; the Metal renderer paces with `CAMetalDisplayLink` (`preferredFrameRateRange = 120...120`) |
+| HW HEVC decode | HEVC is the current codec. AV1 is a future option once a host encoder supports it |
+| 10-bit / XDR | HEVC Main10 + EDR for HDR desktops (later) |
+| Native resolution | 2752×2064 native panel. Streamed at native size so text stays sharp at 1:1; a per-device virtual display (Zako VDD) matches it on the host |
+| Stage Manager / multi-window | Later |
+| Wi-Fi 6E/7 | LAN streams get double the auto-negotiated bitrate (cap 250 Mbit/s) |
 
 ## 4. Competitive bar
 
-Aether must match or beat Sunshine Foundation + Moonlight / VoidLink, and Jump Desktop (Fluid).
+Aether aims to match or beat Sunshine + Moonlight / VoidLink and Jump Desktop (Fluid).
 
 Where we win:
 - **Native Liquid Glass UI.** Competitors use ported or custom chrome.
 - **Real 120 Hz desktop streaming**, tuned for text and UI, not just games.
-- **The best Magic Keyboard and trackpad fidelity** on iPad: true pointer capture, every system shortcut sent to the host.
-- **First-class Pencil input** to Windows Ink and macOS tablet events.
-- **Tailscale-native pairing**: no relay, no port forwarding, no PIN dance.
+- **Magic Keyboard and trackpad fidelity** on iPad: true pointer capture, system shortcuts sent to the host.
+- **No relay, no PIN dance**: LAN first, Tailscale otherwise; add a PC by address.
 
 ### Honest latency definition
 
-The spec asks for "sub-10 ms stream latency". We define it precisely so we can measure it:
+We define latency precisely so we can measure it:
 
-- **Stream latency** = host capture timestamp → frame *submitted for present* on iPad.
-  **Target: p50 < 5 ms, p95 < 8 ms at 1080p120 on a direct LAN/Tailscale path.**
-  Bar to beat: the user sees **6–9 ms** today with Sunshine Foundation + VoidLink (Moonlight-style
-  stats: host processing + network + decode). The HUD must report the same stages so the numbers can
-  be compared directly. Frame-time consistency (p95 − p50, and dropped frames per minute) counts as much as the mean: "smoother", not just "faster".
-- **Glass-to-glass** = photon on host monitor → photon on iPad. This includes scanout (≤ 8.3 ms at 120 Hz) and host display pipeline.
-  **Target: p50 < 20 ms**, measured with a photodiode or 240 fps+ camera.
-
-The budget in §9 adds up to ~13–19 ms glass-to-glass. Both numbers are reported, and neither is passed off as the other.
+- **Stream latency** = host capture → encode → network → decode (what streaming overlays usually count).
+  Measured **≈ 12.5 ms** at 2752×2064@120 on Wi-Fi 7 LAN (§9). The HUD reports the same stages so numbers compare directly.
+  Frame-time consistency (p95 − p50, dropped frames per minute) counts as much as the mean: "smoother", not just "faster".
+- **Capture → glass** adds the display stage. Measured **≈ 21 ms p50**. It excludes panel response; a photodiode test would replace the estimate.
+- True **glass-to-glass** (photon on host monitor → photon on iPad) adds host scanout and panel response; it needs a photodiode or 240 fps+ camera. Neither number is passed off as the other.
 
 ## 5. Architecture
 
 ```
-Host:   Capture (GPU) ─► HW Encoder (slices) ─► Packetize + FEC ─► QUIC DATAGRAM ─┐
-                                                                               │  Tailscale (WireGuard, direct)
-iPad:   ProMotion ◄─ Metal draw ◄─ CVMetalTextureCache ◄─ VideoToolbox ◄─ Reassemble ◄┘
+Host:   Capture (GPU) ─► HW Encoder ─► Packetize + FEC ─► QUIC DATAGRAM ─┐
+                                                                          │  LAN or Tailscale
+iPad:   Air Protocol (or Metal) ◄─ VideoToolbox ◄─ Reassemble ◄───────────┘
 
-iPad:   Keyboard / Trackpad / Touch / Pencil ─► Input encoder ─► reliable QUIC stream ─► Host injection
+iPad:   Keyboard / Trackpad / Touch ─► Input encoder ─► reliable QUIC stream ─► Host injection
 ```
 
 Principles:
-- Video goes on unreliable QUIC datagrams. Input, clipboard, and control go on reliable streams.
-- **No jitter buffer.** A lost packet must never delay a newer frame. Newest frame wins.
-- FEC (Reed–Solomon per frame) instead of retransmission. Request a keyframe or a reference-frame invalidation on unrecoverable loss.
-- Drop frames rather than buffer them. Lower the resolution or bitrate before adding latency.
-- Direct Tailscale paths only by default. If the path is DERP-relayed, show it clearly in the HUD and lower quality.
+- Video and audio go on unreliable QUIC datagrams. Input, clipboard, and control go on reliable streams.
+- **No jitter buffer for video.** A lost packet must never delay a newer frame. Newest frame wins. (Audio has a small jitter buffer.)
+- FEC (Reed–Solomon per frame) instead of retransmission. Request a keyframe on unrecoverable loss.
+- Drop frames rather than buffer them.
+- LAN path preferred when on the same network, Tailscale otherwise. Sockets are marked real-time (`NET_SERVICE_TYPE_VI` on Apple, DSCP EF on Windows). BBR congestion control.
 
 ## 6. Liquid Glass design system (the main goal)
 
 Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContainer`,
-`.glassEffectID(_:in:)` for morphing, `.buttonStyle(.glass / .glassProminent)`,
-`.backgroundExtensionEffect()`, and the system toolbars/sidebars, which become glass automatically.
+`.glassEffectID(_:in:)` for morphing, `.buttonStyle(.glass / .glassProminent)`, and the system toolbars/sidebars.
 
 ### Principles
-1. **Content first.** While streaming, the desktop fills the whole screen. Glass appears only on demand and never sits on top of the content permanently.
-2. **One control surface.** A single small glass **Orb** floats at the edge. You can drag it to any corner and it snaps there. Tap it and it *morphs* (shared `glassEffectID`) into the **Control Bar**. Nothing else floats.
-3. **Glass is for controls, never for content.** No glass on top of glass. Use the system tint sparingly and only for the primary action.
-4. **Motion has meaning.** Morph, don't pop. Use spring animations, and respect Reduce Motion and Reduce Transparency (glass falls back to solid materials).
-5. **Every control is reachable by keyboard.** A configurable "escape chord" (default ⌘⎋) summons the Control Bar without sending keys to the host.
+1. **Content first.** While streaming, the desktop fills the whole screen. Glass appears only on demand.
+2. **One control surface.** A single small glass **Orb** floats at the edge and morphs (shared `glassEffectID`) into the **Control Bar**. Only the latency pill and peripheral bubbles float besides.
+3. **Glass is for controls, never for content.** No glass on top of glass.
+4. **Motion has meaning.** Morph, don't pop. Spring animations; respect Reduce Motion and Reduce Transparency.
+5. **Every control is reachable by keyboard.** ⌥⌘C summons the Control Bar without sending keys to the host (⌘⎋ belongs to iPadOS Game Mode).
 
 ### Screens
-- **Library (home).** `NavigationSplitView`: a glass sidebar lists tailnet devices (online state, OS icon, direct/DERP badge). Detail is a grid of **host cards**: a live blurred thumbnail of the host's last frame behind a glass label. One tap connects. A card zooms into the session (matched geometry → full screen).
-- **Session.** Full-bleed Metal view. The Orb sits in one corner.
-  - **Control Bar** (morphs from the Orb): Display picker · Input mode (Trackpad / Touch / Pencil) · Keyboard · Clipboard · Quality · HUD toggle · Disconnect.
-  - **Latency HUD**: a tiny glass capsule showing `8.7 ms · 120 fps · AV1 · direct`. Tap to expand into per-stage p50/p95 sparklines.
-- **Pairing.** A sheet: "Install Aether Host on your PC" → the host appears automatically over Tailscale → confirm the matching 4-emoji fingerprint on both screens. No codes to type.
-- **Settings.** A standard grouped `Form`. It's boring on purpose.
+- **Library (home).** Host cards with online state (the app probes each host; tap an asleep PC to wake it). Add a PC by its LAN or Tailscale address; the app learns its other addresses.
+- **Session.** Full-bleed video. The Orb sits in one corner.
+  - **Control Bar** (morphs from the Orb): display, input, keyboard, clipboard, quality, HUD, disconnect.
+  - **Latency HUD**: a glass pill with 5-second averages (an AIR badge when the Air Protocol renderer is active); the statistics panel adds per-stage detail and a rating.
+- **Pairing.** Not built. The original idea (auto-discovery over Tailscale plus a matching emoji fingerprint) remains a goal.
+- **Settings.** A standard grouped `Form`: Display ▸ Renderer, Input ▸ Share Clipboard with PC, Pointer Speed, and so on.
+
+### Shortcuts while streaming
+⌘ maps to Ctrl on the PC by default. ⌥⌘C controls · ⌥⌘I statistics panel · ⌥⌘H latency pill · ⌥⌘P capture/release pointer ·
+⌥⌘W disconnect · ⌥⌘⌫ Ctrl+Alt+Del. Hold ⌘ alone for the list.
 
 ### Input feel
-- **Trackpad**: pointer lock (`prefersPointerLocked`) streams raw deltas with host-side acceleration. Without lock, absolute positioning. Two-finger scroll sends high-resolution, pixel-precise wheel deltas with momentum.
-- **Keyboard**: `pressesBegan/Ended` with `UIKey.keyCode` (HID usage) is sent straight to scancodes. Capture ⌘-Tab, ⌘-Space, and Globe shortcuts where iPadOS allows. Hardware Esc on the Magic Keyboard.
-- **Touch**: Direct mode (tap = click, long-press = right-click, two-finger pan = scroll) or Trackpad mode (the whole screen is a relative touchpad).
-- **Pencil**: Windows Ink (`InjectSyntheticPointerInput` PT_PEN) and macOS tablet `CGEvent`s. Hover shows a ghost cursor.
+- **Trackpad / mouse**: pointer lock (`prefersPointerLocked`) streams raw relative deltas through Windows acceleration, with a Pointer Speed setting. Without lock, absolute positioning. Two-finger scroll sends pixel-precise wheel deltas.
+- **Keyboard**: `pressesBegan/Ended` with `UIKey.keyCode` (HID usage) is sent straight to scancodes. System shortcuts are captured where iPadOS allows.
+- **Touch**: Direct mode (tap = click, long-press = right-click, two-finger pan = scroll) or Trackpad mode.
+- **Pencil**: planned (Windows Ink via `InjectSyntheticPointerInput`, macOS tablet `CGEvent`s).
 
 ## 7. Components
 
 ### 7.1 Host core (Rust) — `host/core`
 Session lifecycle · capture/encode orchestration · Quinn QUIC server with datagram pacing ·
-input dispatch · clipboard · telemetry. Rules: no blocking I/O on the async runtime
+input dispatch · clipboard · session logs · telemetry. Rules: no blocking I/O on the async runtime
 (capture and encode run on dedicated OS threads and hand off over lock-free channels), no CPU copies
 in the video path, all protocol types versioned.
 
-### 7.2 Windows host — `host/windows`
-- Capture: DXGI Desktop Duplication (dirty rects, cursor sent as a separate overlay), with Windows Graphics Capture as fallback.
+### 7.2 Windows host — `host/windows`, `host/cli`
+- Capture: DXGI Desktop Duplication; the cursor is host-drawn.
 - Encode: **AMD AMF direct** (dev PC: Red Devil RX 6800 XT, VCN 3.0) via a hand-written binding to
   `amfrt64.dll`. The BGRA desktop goes to NV12 (BT.709 limited) through the D3D11 video processor, and the NV12 texture is wrapped as an
-  AMFSurface. That's zero-copy, ULTRA_LOW_LATENCY usage, SPEED preset, CBR, VBV of one frame, no B-frames, infinite GOP, IDR only on
-  request. NVENC and QuickSync backends come later behind the same interface.
+  AMFSurface (zero-copy). ULTRA_LOW_LATENCY usage, SPEED preset, CBR, VBV of one frame, no B-frames, infinite GOP, IDR only on
+  request. NVENC and a Windows hardware-encoder fallback are planned behind the same interface.
 - Threads: one media thread (capture → convert → encode) at MMCSS "Pro Audio" + TIME_CRITICAL,
-  pinned to CCD0 of the Ryzen 9 5900X (cores share L3). D3D11 device GPU priority set to 7.
-- Virtual display: an IddCx driver so we can create a display that exactly matches the iPad resolution at 120 Hz (later; can use an existing MIT/Apache IDD at first).
-- Input: `SendInput` for keys and mouse, synthetic pointer injection for pen and touch.
+  pinned to CCD0 of the Ryzen 9 5900X (cores share L3). D3D11 device GPU priority set to 7. The process runs its GPU work in the REALTIME scheduling class.
+- Virtual display (optional): Zako VDD, a per-device display matching the iPad's resolution and refresh. Installed separately: its releases are test-signed only, so the installer links to it rather than bundling it.
+- Audio: WASAPI loopback → 5 ms PCM frames.
+- Input: `SendInput` for keys and mouse; Ctrl+Alt+Del via `SendSAS`. The service enables the Software SAS policy for services at install and restores it at uninstall.
+- Clipboard: text and PNG, two-way, 32 MB cap.
+- Service: runs as LocalSystem so UAC prompts and the lock screen are reachable remotely. Tray menu: status, addresses, disconnect, bitrate, virtual display, logs, service/startup, restart, About.
+- Logs: per-session JSONL in `C:\ProgramData\Aether\sessions` (`aether-host sessions [--last N] [--detail FILE]`).
+- Wake-on-LAN: the host reports its MAC; same network only.
+- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned, so SmartScreen warns.
 
-### 7.3 macOS host — `host/macos`
+### 7.3 macOS host — `host/macos` (planned)
 ScreenCaptureKit → VideoToolbox (`kVTCompressionPropertyKey_RealTime`, low-latency rate control
 `kVTVideoEncoderSpecification_EnableLowLatencyRateControl`) with IOSurface throughout.
-Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capture overhead than Windows.
+Input via `CGEvent`, clipboard via `NSPasteboard`. `CGVirtualDisplay` for virtual displays. Expect higher capture overhead than Windows.
 
-### 7.4 iPadOS client (Swift) — `client/iPadOS`
-- **Transport** (decided in M2): the Rust **client core** (`client/core`, Quinn) linked as `AetherCore.xcframework` through a small C API. It runs the same reassembly + Reed–Solomon code the protocol tests cover, with BBR and buffer tuning identical to the host, so the iPad never runs an untested reimplementation. Network.framework QUIC was the original plan; it hides congestion control and datagram tuning, so it was dropped. The core's network thread (QoS user-interactive) decodes each access unit synchronously as it completes, with no queue between socket and decoder.
-- **Decode**: `VTDecompressionSession` with hardware required, `kVTDecodeFrame_EnableAsynchronousDecompression` off (we want lowest latency, not throughput), and real-time hint.
-- **Render**: **Metal 4** on device (`MTL4CommandQueue`, one reusable command buffer + allocator, argument table, residency set, `MTL4Compiler` pipeline, commit feedback). The iOS Simulator has no Metal 4, so a minimal Metal 3 backend exists only for simulator testing. The decoded `CVPixelBuffer` goes to `CVMetalTextureCache` → one YUV→RGB render pass (aspect-fit) → present immediately; a newer frame replaces a waiting one. `drawable.presentedTime` timestamps the real on-glass moment for the HUD. *Not* `AVSampleBufferDisplayLayer` for the primary path, because it has its own timing queue that we can't fully control. Keep it only as a fallback.
-- **ProMotion**: `CADisableMinimumFrameDurationOnPhone` in Info.plist (harmless on iPad) and a 120 Hz frame-rate range on the display link.
-- **Input**: see §6. Controllers via GameController (later).
-- **Telemetry**: per-stage timings, p50/p95, shown in the HUD.
+### 7.4 iPad / iPhone client (Swift) — `client/iPadOS`
+- **Transport**: the Rust **client core** (`client/core`, Quinn) linked as `AetherCore.xcframework` through a small C API. It runs the same reassembly + Reed–Solomon code the protocol tests cover, with BBR and buffer tuning identical to the host. Network.framework QUIC was dropped because it hides congestion control and datagram tuning. The core's network thread (QoS user-interactive) decodes each access unit synchronously as it completes, with no queue between socket and decoder.
+- **Decode**: `VTDecompressionSession` with hardware required, asynchronous decompression off, real-time hint.
+- **Render (default): Air Protocol.** Decoded buffers are enqueued on an `AVSampleBufferDisplayLayer` (hardware overlay path, `VideoLayerRenderer`). The latency pill shows an AIR badge. Select the renderer under Display ▸ Renderer.
+- **Render (fallback): Metal.** `MTL4CommandQueue` on device (Metal 3 in the simulator): `CVPixelBuffer` → `CVMetalTextureCache` → one YUV→RGB pass (aspect-fit) → present immediately; a newer frame replaces a waiting one. `drawable.presentedTime` timestamps the on-glass moment for the HUD.
+- **ProMotion**: `CADisableMinimumFrameDurationOnPhone` in Info.plist and a 120 Hz frame-rate range.
+- **Audio**: jitter-buffered playback of the 5 ms PCM frames (≈ 41 ms buffer).
+- **Input**: see §6. Peripheral bubbles show connected keyboard/pointer devices. Controllers via GameController (later).
+- **Clipboard**: PC copies land on the iPad immediately and travel on via Universal Clipboard; iPad copies sync when you paste with ⌘V or the Paste to PC button (Input ▸ Share Clipboard with PC). Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow avoids paste prompts for Ctrl+V.
+- **Telemetry**: per-stage timings and 5-second averages shown in the HUD.
+- **Distribution**: sideloaded IPA (SideStore) from GitHub Releases; allow Local Network on first launch.
 
 ## 8. Wire protocol
 
 ### 8.1 Transport
-- QUIC (Quinn on both ends), TLS 1.3, ALPN `aether/1`.
-- Self-signed certs. Each side pins the other's SPKI hash after pairing. The tailnet identity (`WhoIs` on the host) is checked on every connect.
-- Streams: one bidirectional **control** stream (protobuf, length-prefixed), one **input** stream, and audio (later). Video uses QUIC **DATAGRAM** frames.
+- QUIC (Quinn on both ends), TLS 1.3, ALPN `aether/1`, BBR congestion control. Default port UDP 9777, dual-stack IPv6/IPv4.
+- Self-signed host certificate. **Not yet implemented**: SPKI pinning after pairing and the tailnet `WhoIs` check. The client currently skips certificate verification and relies on the LAN/Tailscale path.
+- Streams: reliable streams for control (protobuf, length-prefixed), input and clipboard. Video and audio use QUIC **DATAGRAM** frames.
+- Bitrate: **auto-negotiated** at connect from resolution × refresh (≈ 0.12 bits per pixel), doubled on LAN (cap 250 Mbit/s), or fixed from the tray. FEC is fixed at 30% (minimum 4 parity shards). True runtime-adaptive bitrate and adaptive FEC are planned.
 
 ### 8.2 Video datagram header (v1, 32 bytes, big-endian)
 
@@ -185,27 +192,32 @@ Input via `CGEvent`. `CGVirtualDisplay` for virtual displays. Expect higher capt
 `Hello`, `PairRequest`, `PairResponse`, `SessionStart`, `VideoConfig`, `KeyframeRequest`,
 `InputEvent`, `ClipboardUpdate`, `AudioConfig`, `StatsReport`, `Disconnect`.
 Each message is wrapped in an `Envelope` that carries `protocol_version`.
+(Check `aether.proto` for the current set; pairing messages are defined but unused.)
 
 ### 8.4 Input events
 Key down/up (HID usage + modifiers + optional text) · pointer move (absolute/relative), buttons,
-high-res scroll · touch begin/move/end with pressure, tilt, and radius · pencil hover, pressure, tilt,
-azimuth, barrel roll · gamepad state.
+high-res scroll · touch begin/move/end. Planned: pencil hover, pressure, tilt, azimuth, barrel roll · gamepad state.
 
-## 9. Latency budget (1080p120)
+## 9. Latency
 
-| Stage | Budget |
+### Measured on the real path
+iPad Pro 13" M4, 2752×2064 @ 120 Hz, Wi-Fi 7 LAN, RX 6800 XT host (HEVC):
+
+| Stage | Time |
 |---|---|
-| Capture | 1–2 ms |
-| Encode | 2–4 ms |
-| Network | 0.5–2 ms |
-| Decode | 1–2 ms |
-| Metal draw | 0.5–1 ms |
-| Display scanout | ≤ 8.3 ms |
+| Capture → encoded | ≈ 7 ms |
+| Network, one way (RTT ≈ 3 ms) | 2–3 ms |
+| Decode | ≈ 3 ms |
+| Display | ≈ 8.5 ms |
+| **Capture → glass** | **≈ 21 ms p50** |
+| Stream latency (host + network + decode) | ≈ 12.5 ms |
+
+In-game (Marvel Rivals, 140+ fps) the stream holds a steady 120 fps with encode ≈ 6.7 ms.
 
 Rules: no queue between decode and draw (one "latest frame" slot that gets overwritten). Never block on
-vsync before submitting. Instrument every stage. Report p50 and p95. Validate with a photodiode or high-speed camera.
+vsync before submitting. Instrument every stage. Report p50 and p95.
 
-### Measured (M1, 2026-12-15, dev PC: RX 6800 XT + Ryzen 9 5900X, QUIC loopback, 10 s, 1,329 frames)
+### Old loopback micro-benchmark (M1, 2026-12-15, dev PC: RX 6800 XT + Ryzen 9 5900X, QUIC loopback, 10 s, 1,329 frames)
 
 | 2560×1440 @ 144 Hz, H.264 CBR 60 Mbit/s, FEC 10% | p50 | p95 | p99 |
 |---|---|---|---|
@@ -213,6 +225,8 @@ vsync before submitting. Instrument every stage. Report p50 and p95. Validate wi
 | converted → AMF encoded (VCN 3.0) | 4.7 ms | 4.8 ms | 4.9 ms |
 | encoded → reassembled at receiver (packetize, FEC, QUIC, loopback) | 0.28 ms | 0.43 ms | 0.69 ms |
 | **present → received** | **5.24 ms** | **5.90 ms** | 8.49 ms |
+
+This is host-to-receiver on loopback only (no network, decode or display); it is not comparable to the table above.
 
 **HEVC vs H.264 on VCN 3.0** (same content, 60 Mbit/s): HEVC converted→encoded p50 4.56 ms vs 4.76 ms,
 present→received 5.08 / 6.21 ms (p50/p95). HEVC is the default. It's faster and better quality per bit. The stream
@@ -231,32 +245,29 @@ is 1 IDR followed by P-frames only (infinite GOP verified with ffprobe).
 FEC costs about 0.1–0.2 ms p50. Proportional FEC alone fails on bursts because small P-frames get one parity shard, so the
 minimum-parity floor matters. On bad links, the remaining drops come from the IDR-request cycle, not from missing parity. Next:
 (1) adaptive FEC driven by client `StatsReport` loss and burst figures, (2) recovering with LTR/reference invalidation instead of a full IDR,
-(3) adaptive bitrate.
+(3) true runtime-adaptive bitrate (today's bitrate is only auto-negotiated at connect).
 
-Encode time scales with pixel count, so expect about 3.3 ms at 1920×1440 (iPad 4:3) and about 2.6 ms at 1080p. Polling
-`QueryOutput` measured the same as the blocking mode, so blocking is the default. No frames were lost. Every frame
-completed from data shards alone, and parity was never needed on loopback.
+Encode time scales with pixel count. Polling `QueryOutput` measured the same as the blocking mode, so blocking is the default.
 
 ### iPad latency HUD: what it measures
 Host and iPad clocks differ, so the HUD adds pieces each measured on one clock: capture→encoded (host),
-½ QUIC RTT (network), arrival→decoded and decoded→on-glass (`presentedTime`, iPad). It excludes the
-panel's own scan-out and pixel response; a photodiode test replaces the estimate later.
+½ QUIC RTT (network), arrival→decoded and decoded→on-glass (iPad). It excludes the
+panel's own scan-out and pixel response.
 
 ## 10. Milestones
 
-| M | Scope | Where |
+| M | Scope | Status |
 |---|---|---|
-| **M0** | Repo, protocol crate (header, reassembly, FEC) with tests, `.proto`, client skeleton | Windows ✅ |
-| **M1** | Windows host: DXGI capture → NVENC H.264 → QUIC datagrams. CLI loopback receiver that decodes and saves frames | Windows |
-| **M2** | iPad: QUIC connect → VideoToolbox → Metal 4 at 120 Hz. Latency HUD. **First pixels on the iPad** | Mac ✅ simulator streams from the PC over Tailscale; device run pending |
-| **M3** | Input: keyboard, trackpad pointer lock, touch modes. Clipboard | Windows (host) + Mac (client) |
-| **M4** | Liquid Glass polish: Library, Orb → Control Bar morph, pairing over Tailscale | Mac |
-| **M5** | HEVC/AV1, 1440p/native-res, multi-monitor, reconnect without dropping the session | both |
-| Later | Pencil Pro, audio, file drag-drop, virtual displays (IDD), HDR/EDR, controllers, macOS host, multi-window | |
+| **M0** | Repo, protocol crate (header, reassembly, FEC) with tests, `.proto`, client skeleton | ✅ |
+| **M1** | Windows host: DXGI capture → AMF HEVC → QUIC datagrams, CLI loopback receiver | ✅ |
+| **M2** | iPad: QUIC → VideoToolbox → Air Protocol / Metal, latency HUD | ✅ runs on device |
+| **M3** | Input (keyboard, pointer lock, touch), clipboard, audio, Ctrl+Alt+Del, Wake-on-LAN, Windows service, installer | ✅ |
+| **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | Glass UI ✅, pairing not built |
+| **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | planned |
+| Later | Pencil, AV1, file drag-drop, HDR/EDR, controllers, macOS host (NSPasteboard clipboard etc.), multi-window, code signing | |
 
-**Work split**: everything in Rust (protocol, host core, Windows host, test tools) is built and tested on this Windows PC.
-Swift is *written* here, but building and running it needs Xcode on the MacBook Air. Every Swift
-change is batched so one Mac session can build, fix, and install it. The Swift header parser is
+**Work split**: everything in Rust (protocol, host core, Windows host, installer, test tools) is built and tested on the Windows PC.
+Swift is *written* there, but building and running it needs Xcode on a Mac. The Swift header parser is
 checked against the same golden test vector as the Rust one (`protocol/testdata/`).
 
 ## 11. Repository layout
@@ -264,14 +275,13 @@ checked against the same golden test vector as the Rust one (`protocol/testdata/
 ```
 aether/
 ├── PROJECT.md · README.md
-├── docs/            architecture.md · protocol.md · latency-budget.md
 ├── protocol/        Rust crate `aether-protocol` + proto/aether.proto + testdata/
 ├── host/
 │   ├── core/        session, QUIC server, pacing (Rust)
-│   ├── windows/     DXGI + NVENC/QSV/AMF + SendInput
-│   ├── macos/       ScreenCaptureKit + VideoToolbox + CGEvent
-│   └── cli/         aether-host binary + test receiver (on client/core)
+│   ├── windows/     DXGI + AMF + SendInput, clipboard, tray, audio
+│   ├── cli/         aether-host binary + test receiver (on client/core)
+│   ├── installer/   Aether-Setup-<version>.exe (build.ps1)
+│   └── macos/       (planned) ScreenCaptureKit + VideoToolbox + CGEvent
 ├── client/core/     Rust client core + C API → AetherCore.xcframework (build-ios.sh)
-└── client/iPadOS/   project.yml (XcodeGen) + App/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/ + make-ipa.sh
+└── client/iPadOS/   project.yml (XcodeGen) + App/ Audio/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/ + make-ipa.sh
 ```
-(`vendor/glass` from the original draft was removed. Nothing there was licensed for inclusion.)
