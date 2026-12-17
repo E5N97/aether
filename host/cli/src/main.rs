@@ -89,6 +89,9 @@ impl CodecArg {
 enum Cmd {
     /// List displays.
     Displays,
+    /// Show the tray's About window (preview).
+    #[command(hide = true)]
+    About,
     /// Capture + encode locally (no network) and report per-stage latency.
     Bench {
         #[command(flatten)]
@@ -261,6 +264,11 @@ async fn run(cmd: Cmd) -> Result<()> {
                     Ok(())
                 }
             }
+        }
+        Cmd::About => {
+            let all: Vec<String> = aether_host_core::addrs::list().iter().map(|a| a.ip.to_string()).collect();
+            tray::about(false, aether_host_windows::service::installed(), &all);
+            Ok(())
         }
         Cmd::Displays => {
             for d in display::list()? {

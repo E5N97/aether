@@ -4,6 +4,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/aether.ico");
     println!("cargo:rerun-if-changed=assets/aether-live.ico");
+    println!("cargo:rerun-if-changed=assets/aether-host.manifest");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -16,6 +17,7 @@ fn main() {
         r#"#pragma code_page(65001)
 1 ICON "{dir}/assets/aether.ico"
 2 ICON "{dir}/assets/aether-live.ico"
+1 24 "{dir}/assets/aether-host.manifest"
 1 VERSIONINFO
 FILEVERSION {commas}
 PRODUCTVERSION {commas}
