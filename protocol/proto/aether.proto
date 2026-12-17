@@ -21,6 +21,7 @@ message Envelope {
     CursorMode cursor_mode = 22;
     ClipboardAck clipboard_ack = 23;
     ClipboardMode clipboard_mode = 24;
+    SecureAttention secure_attention = 25;
   }
 }
 
@@ -57,6 +58,9 @@ message HostAddress {
 // Client → host: who draws the cursor. With the iPad pointer locked to the stream there is no
 // iPad cursor, so the host draws the PC cursor into the video.
 message CursorMode { bool host_draws = 1; }
+
+// Client → host: Ctrl+Alt+Del. Windows ignores a simulated keystroke for it; the host calls SendSAS.
+message SecureAttention {}
 
 message PairRequest { bytes client_spki_sha256 = 1; string tailnet_login = 2; }
 message PairResponse { bool accepted = 1; bytes host_spki_sha256 = 2; string reason = 3; }

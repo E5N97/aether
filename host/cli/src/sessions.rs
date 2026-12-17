@@ -439,7 +439,7 @@ pub fn print_detail(path: &Path) -> anyhow::Result<()> {
     );
     println!(
         "{} {} Mbit/s{}, FEC {}% (min {}), host {}{}",
-        h.codec, h.bitrate_mbps, if h.bitrate_auto { " (auto)" } else { "" }, h.fec_percent, h.fec_min, h.host_version, if h.service { ", service" } else { "" }
+        h.codec, h.bitrate_mbps, if h.bitrate_auto { " (auto-negotiated)" } else { "" }, h.fec_percent, h.fec_min, h.host_version, if h.service { ", service" } else { "" }
     );
     println!(
         "\n{:>6} {:>6} {:>6} {:>11} {:>5} {:>5} {:>5} {:>5} {:>5} {:>6} {:>5} {:>7} | {:>5} {:>9} {:>6} {:>4} {:>4}",

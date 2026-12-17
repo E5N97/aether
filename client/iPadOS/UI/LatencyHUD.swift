@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Latency HUD: a small glass pill ("● 17.6 ms · 120 fps"); tap it to morph into the detail
-/// panel. Every figure is labelled with what Moonlight's overlay calls it, so the two can be
-/// compared side by side.
+/// panel. Stream latency counts host + network + decode, the usual way streaming overlays do,
+/// so the figures compare with other streaming apps.
 struct LatencyHUD: View {
     let stats: LatencyStats
     /// The pill's figures: 5-second averages, so they don't flicker.
@@ -41,6 +41,7 @@ struct LatencyHUD: View {
                     Text("\(Int(glance.fps.rounded())) fps")
                         .contentTransition(.numericText(value: glance.fps.rounded()))
                         .foregroundStyle(.secondary)
+                    if stats.renderer == "Air Protocol" { AirBadge() }
                 } else {
                     Text("Waiting for video…").foregroundStyle(.secondary)
                 }
@@ -114,7 +115,7 @@ struct LatencyHUD: View {
                         .contentTransition(.numericText(value: stats.stream.avg))
                     Text("ms").font(.title3.weight(.medium)).foregroundStyle(.secondary)
                 }
-                Text("host + network + decode, as Moonlight counts it")
+                Text("host + network + decode")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text("On glass \(ms(stats.total.avg)) · p95 \(ms(stats.total.p95)) (incl. display refresh)")
@@ -146,19 +147,19 @@ struct LatencyHUD: View {
             }
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.tertiary)
-            stage("Host processing", moonlight: "Host processing latency", stats.host)
+            stage("Host processing", note: "Capture to encoded on the PC", stats.host)
             GridRow {
-                label("Network (RTT)", moonlight: "Average network latency")
+                label("Network (RTT)", note: "Round trip; one way is about half")
                 Text(ms(stats.rttMs))
                 Text("± \(number(stats.rttVarMs))").foregroundStyle(.secondary)
             }
-            stage("Decode", moonlight: "Average decoding time", stats.decode)
-            stage("Frame queue", moonlight: "Average frame queue delay", stats.queue)
+            stage("Decode", note: "Hardware decode on this device", stats.decode)
+            stage("Frame queue", note: "Decoded, waiting to be shown", stats.queue)
             // The video layer has no presented callback: say what the figure is instead.
             stage(stats.renderNote == nil ? "Render" : "Render (est.)",
-                  moonlight: stats.renderNote ?? "Average rendering time (incl. V-sync)", stats.render)
+                  note: stats.renderNote ?? "Until the frame is on screen (incl. refresh)", stats.render)
             GridRow {
-                label("Frames lost", moonlight: "Frames dropped by your network connection")
+                label("Frames lost", note: "Lost on the network and not rebuilt")
                 Text("\(number(stats.lossPercent)) %").contentTransition(.numericText(value: stats.lossPercent))
                 Text("\(stats.dropped) lost").foregroundStyle(.secondary).contentTransition(.numericText())
             }
@@ -167,18 +168,18 @@ struct LatencyHUD: View {
         .monospacedDigit()
     }
 
-    private func stage(_ name: String, moonlight: String, _ f: LatencyStats.Figure) -> some View {
+    private func stage(_ name: String, note: String, _ f: LatencyStats.Figure) -> some View {
         GridRow {
-            label(name, moonlight: moonlight)
+            label(name, note: note)
             Text(ms(f.avg)).contentTransition(.numericText(value: f.avg))
             Text(ms(f.p95)).foregroundStyle(.secondary).contentTransition(.numericText(value: f.p95))
         }
     }
 
-    private func label(_ name: String, moonlight: String) -> some View {
+    private func label(_ name: String, note: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(name).fontWeight(.medium)
-            Text(moonlight).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 
@@ -191,21 +192,21 @@ struct LatencyHUD: View {
                  detail: "network \(Int(stats.networkFps.rounded())) fps")
             fact("Bitrate", "\(stats.mbps.formatted(.number.precision(.fractionLength(1)))) Mbit/s", detail: nil)
             fact("Path", stats.path.isEmpty ? "—" : stats.path, detail: nil)
-            fact("Renderer", stats.renderer.isEmpty ? "—" : stats.renderer, detail: "Display menu, next connection")
+            fact("Renderer", stats.renderer.isEmpty ? "—" : stats.renderer,
+                 detail: stats.renderer == "Air Protocol" ? "Hardware overlay, straight to the display" : "Display menu, next connection")
             fact("FEC", "\(stats.recovered) recovered", detail: "frames rebuilt from parity")
             fact("Audio buffer", ms(stats.audioBufferMs),
                  detail: stats.audioUnderruns == 1 ? "1 underrun" : "\(stats.audioUnderruns) underruns")
         }
     }
 
-    private func fact(_ title: String, _ value: String, detail: String?, moonlight: String? = nil) -> some View {
+    private func fact(_ title: String, _ value: String, detail: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(value).font(.subheadline.weight(.semibold)).monospacedDigit()
                 .contentTransition(.numericText())
                 .lineLimit(1).minimumScaleFactor(0.8)
             if let detail { Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
-            if let moonlight { Text(moonlight).font(.caption2).foregroundStyle(.tertiary).lineLimit(2) }
         }
         .accessibilityElement(children: .combine)
     }
@@ -271,5 +272,32 @@ private struct RatingDot: View {
             .frame(width: 8, height: 8)
             .shadow(color: live ? rating.color.opacity(0.7) : .clear, radius: 4)
             .animation(.smooth, value: rating)
+    }
+}
+
+/// Marks the Air Protocol path (video straight to the display's hardware overlay): a small
+/// shimmering tag in the pill.
+struct AirBadge: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shine = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "wind")
+            Text("AIR")
+        }
+        .font(.system(size: 10, weight: .heavy, design: .rounded))
+        .tracking(0.6)
+        .foregroundStyle(
+            LinearGradient(colors: [.cyan, .white, .mint], startPoint: shine ? .leading : .trailing,
+                           endPoint: shine ? .trailing : .leading))
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(.cyan.opacity(0.16), in: .capsule)
+        .overlay(Capsule().strokeBorder(.cyan.opacity(0.35), lineWidth: 0.5))
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { shine = true }
+        }
+        .accessibilityLabel("Air Protocol")
     }
 }

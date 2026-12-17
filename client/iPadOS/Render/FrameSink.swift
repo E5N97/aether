@@ -26,14 +26,14 @@ enum RendererKind: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .videoLayer: "Video Layer (lower latency)"
-        case .metal: "Metal"
+        case .videoLayer: "Air Protocol (lowest latency)"
+        case .metal: "Metal (compatibility)"
         }
     }
     /// Short form for the HUD and the host's session log.
     var shortName: String {
         switch self {
-        case .videoLayer: "Video layer"
+        case .videoLayer: "Air Protocol"
         case .metal: "Metal"
         }
     }

@@ -775,7 +775,7 @@ async fn session(
     };
     println!(
         "  streaming {} {}x{} @ {} fps, {} Mbit/s{}, FEC {}%",
-        enc.codec.name(), vc.width, vc.height, vc.fps, bitrate, if bitrate_auto { " (auto)" } else { "" }, fec
+        enc.codec.name(), vc.width, vc.height, vc.fps, bitrate, if bitrate_auto { " (auto-negotiated)" } else { "" }, fec
     );
     host.tray.set_status(tray::Status::Streaming {
         client: name.to_string(),
@@ -862,6 +862,10 @@ async fn session(
                     kf.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(Msg::CursorMode(m)) => draw_cursor.store(m.host_draws, Ordering::Relaxed),
+                Ok(Msg::SecureAttention(_)) => match aether_host_windows::sas::send() {
+                    Ok(()) => println!("Ctrl+Alt+Del from the device"),
+                    Err(e) => println!("Ctrl+Alt+Del refused: {e}"),
+                },
                 Ok(Msg::Input(ev)) => {
                     if let Some(e) = ev.event {
                         input.run(move |inj| inject(inj, e));

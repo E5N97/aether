@@ -145,6 +145,10 @@ final class StreamPipeline: @unchecked Sendable {
     func setHostCursor(_ on: Bool) {
         if let handle { aether_set_host_cursor(handle, on) }
     }
+    /// Ctrl+Alt+Del on the PC: the real secure screen (Lock, Switch user, Task Manager…).
+    func secureAttention() {
+        if let handle { aether_send_secure_attention(handle) }
+    }
     func button(_ b: UInt32, down: Bool) {
         if let handle { aether_send_button(handle, b, down) }
     }

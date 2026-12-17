@@ -43,7 +43,7 @@ struct LatencyStats: Sendable, Equatable {
     var refreshHz = 0
     var codec = ""
     var path = ""
-    /// "Video layer" or "Metal".
+    /// "Air Protocol" (the video layer) or "Metal".
     var renderer = ""
     /// Set when "render" is an estimate rather than a measurement: what it is instead.
     var renderNote: String?
@@ -106,7 +106,7 @@ struct LatencyStats: Sendable, Equatable {
         render: .init(avg: 8.3, p95: 9.0), total: .init(avg: 17.6, p95: 21.3),
         rttMs: 2.2, rttVarMs: 0.4, fps: 120, networkFps: 120, mbps: 62.4, lossPercent: 0,
         delivered: 48_213, dropped: 3, recovered: 41, width: 2752, height: 2064, refreshHz: 120,
-        codec: "HEVC", path: "Tailscale", renderer: "Video layer", audioBufferMs: 15, audioUnderruns: 0)
+        codec: "HEVC", path: "Tailscale", renderer: "Air Protocol", audioBufferMs: 15, audioUnderruns: 0)
 }
 
 /// Fixed-size ring of samples; percentiles computed off the hot path (HUD refresh, 4 Hz).

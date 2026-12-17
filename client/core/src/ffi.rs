@@ -369,6 +369,17 @@ pub unsafe extern "C" fn aether_set_host_cursor(s: *mut AetherSession, host_draw
     }
 }
 
+/// Ctrl+Alt+Del on the host (the secure attention sequence).
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_secure_attention(s: *mut AetherSession) {
+    if let Some(s) = s.as_ref() {
+        s.0.send(Msg::SecureAttention(pb::SecureAttention {}));
+    }
+}
+
 /// Keyboard: USB HID usage (page 0x07), modifiers bitmask shift 1, ctrl 2, alt 4, cmd 8, caps 16.
 ///
 /// # Safety

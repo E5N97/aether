@@ -136,10 +136,13 @@ struct PCShortcut: Identifiable, Sendable {
         .init(title: "Show Desktop", keys: "Win + D", symbol: "menubar.dock.rectangle", usages: [0xE3, 0x07]),
         .init(title: "Screenshot", keys: "Win + Shift + S", symbol: "camera.viewfinder", usages: [0xE3, 0xE1, 0x16]),
         .init(title: "Lock PC", keys: "Win + L", symbol: "lock", usages: [0xE3, 0x0F]),
+        // Not a keystroke: Windows only accepts Ctrl+Alt+Del from the host (SendSAS).
+        .init(title: "Ctrl + Alt + Del", keys: "⌥⌘⌫", symbol: "lock.shield", usages: []),
     ]
 
     /// Press the keys in order, release in reverse: a chord on the PC.
     @MainActor func send(to p: StreamPipeline) {
+        if usages.isEmpty { p.secureAttention(); return }
         for u in usages { p.key(u, down: true, modifiers: 0) }
         for u in usages.reversed() { p.key(u, down: false, modifiers: 0) }
     }

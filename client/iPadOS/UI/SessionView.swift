@@ -216,9 +216,32 @@ struct SessionView: View {
                     }
                 }
             } label: {
-                Label("Session Info", systemImage: "info.circle")
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 8, height: 8)
+                        .shadow(color: statusColor.opacity(0.8), radius: 4)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(session.host.name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if !Device.isPhone {
+                            Text(barSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .contentTransition(.opacity)
+                        }
+                    }
+                }
+                .padding(.leading, 10).padding(.trailing, 8)
+                .frame(height: 46)
+                .contentShape(.capsule)
             }
+            .hoverEffect(.highlight)
             .help("Session info")
+
+            Divider().frame(height: 26).padding(.horizontal, 4)
 
             Menu {
                 ForEach(PCShortcut.all) { k in
@@ -228,19 +251,19 @@ struct SessionView: View {
                     }
                 }
             } label: {
-                Label("Send Keys", systemImage: "command")
+                barIcon("Send Keys", "command")
             }
-            .help("Send keys to the PC (Windows key, Alt+Tab, …)")
+            .hoverEffect(.highlight)
+            .help("Send keys to the PC (Windows key, Alt+Tab, Ctrl+Alt+Del…)")
 
             Button {
                 withAnimation(.smooth) { center.showHUD.toggle() }
             } label: {
-                Label(center.showHUD ? "Hide Statistics" : "Show Statistics",
-                      systemImage: center.showHUD ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.0percent")
-                    .contentTransition(.symbolEffect(.replace))
+                barIcon(center.showHUD ? "Hide Statistics" : "Show Statistics",
+                        center.showHUD ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.0percent")
             }
+            .hoverEffect(.highlight)
             .help(center.showHUD ? "Hide statistics (⌥⌘H)" : "Show statistics (⌥⌘H)")
-
             if session.clipboard.isEnabled {
                 // The system paste control: reads the iPad clipboard without a permission
                 // prompt, sends it to the PC, then presses Ctrl+V there.
@@ -253,7 +276,8 @@ struct SessionView: View {
                 .labelStyle(.iconOnly)
                 .buttonBorderShape(.circle)
                 .tint(.white)
-                .controlSize(.small)
+                .controlSize(.regular)
+                .frame(width: 46, height: 46)
                 .help("Paste the iPad's clipboard on the PC")
                 .accessibilityLabel("Paste to PC")
             }
@@ -262,34 +286,62 @@ struct SessionView: View {
                 Button {
                     center.capturePointer.toggle()
                 } label: {
-                    Label(center.capturePointer ? "Release Pointer" : "Capture Pointer",
-                          systemImage: center.capturePointer ? "cursorarrow.square" : "cursorarrow")
-                        .contentTransition(.symbolEffect(.replace))
+                    barIcon(center.capturePointer ? "Release Pointer" : "Capture Pointer",
+                            center.capturePointer ? "cursorarrow.square" : "cursorarrow")
                 }
+                .hoverEffect(.highlight)
                 .help(center.capturePointer ? "Release the pointer to the iPad (⌥⌘P)" : "Give the pointer to the PC (⌥⌘P)")
             }
 
-            Divider().frame(height: 22).padding(.horizontal, 4)
+            Divider().frame(height: 26).padding(.horizontal, 4)
 
             Button(role: .destructive) { dismiss() } label: {
-                Label("Disconnect", systemImage: "power")
+                Image(systemName: "power")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.red.gradient))
+                    .shadow(color: .red.opacity(0.45), radius: 6, y: 2)
+                    .frame(width: 46, height: 46)
+                    .contentShape(.circle)
             }
-            .tint(.red)
+            .hoverEffect(.lift)
+            .accessibilityLabel("Disconnect")
             .help("Disconnect (⌥⌘W)")
 
             Button { setExpanded(false) } label: {
-                Label("Close Controls", systemImage: "chevron.right")
+                barIcon("Close Controls", "chevron.right")
             }
+            .hoverEffect(.highlight)
             .help("Close controls (⌥⌘C)")
         }
-        .labelStyle(.iconOnly)
-        .font(.title3)
         .buttonStyle(.borderless)
         .tint(.white)
-        .frame(height: 44)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .glassEffect(.regular, in: .capsule)
         .glassEffectID("controls", in: glass)
+    }
+
+    /// One round control in the bar: a 46 pt target with breathing room, the symbol morphing
+    /// when its state changes.
+    private func barIcon(_ title: String, _ symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 19, weight: .medium))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 46, height: 46)
+            .contentShape(.circle)
+    }
+
+    private var statusColor: Color { streaming ? .green : (failed ? .red : .orange) }
+
+    /// "LAN · 120 Hz" once streaming.
+    private var barSubtitle: String {
+        guard streaming else { return failed ? "Disconnected" : "Connecting…" }
+        let hz = session.videoLabel.components(separatedBy: " @ ").last ?? ""
+        let air = session.stats.renderer == "Air Protocol" ? "Air Protocol" : ""
+        return [session.path, hz, air].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
@@ -375,6 +427,7 @@ private struct ShortcutHints: View {
         ("H", "Latency pill", "capsule"),
         ("P", "Capture / release pointer", "cursorarrow"),
         ("W", "Disconnect", "power"),
+        ("⌫", "Ctrl + Alt + Del", "lock.shield"),
     ]
 
     var body: some View {

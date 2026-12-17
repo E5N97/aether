@@ -332,6 +332,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         }
         case .keyboardP: return { c.capturePointer.toggle() }
         case .keyboardW: return { c.disconnectRequest += 1 }
+        case .keyboardDeleteOrBackspace: return { [weak self] in self?.pipeline?.secureAttention() }
         default: return nil
         }
     }
@@ -347,6 +348,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
             ("h", c.showHUD ? "Hide Latency Pill" : "Show Latency Pill", "capsule"),
             ("p", c.capturePointer ? "Release Pointer to iPad" : "Give Pointer to PC", "cursorarrow"),
             ("w", "Disconnect", "power"),
+            ("\u{8}", "Ctrl + Alt + Del on the PC", "lock.shield"),
         ]
         return items.map { letter, title, symbol in
             let k = UIKeyCommand(title: title, image: UIImage(systemName: symbol), action: #selector(aetherShortcut(_:)),
@@ -365,6 +367,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         case "i": withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }
         case "p": c.capturePointer.toggle()
         case "w": c.disconnectRequest += 1
+        case "\u{8}": pipeline?.secureAttention()
         default: break
         }
     }
