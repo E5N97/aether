@@ -458,7 +458,7 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
             }
         }
         CMD_RESTART => act(Action::Restart),
-        CMD_ABOUT => about(service_host, service_installed),
+        CMD_ABOUT => about(service_host, service_installed, &addresses),
         CMD_QUIT => act(Action::Quit),
         _ => {}
     }
@@ -470,23 +470,87 @@ fn save(f: impl FnOnce(&mut Config)) {
     }
 }
 
-fn about(service_host: bool, service_installed: bool) {
+/// Also ether-host about (hidden), to preview the window.
+pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) {
+    use windows::Win32::UI::Controls::*;
     let mode = if service_host {
         "Windows service (SYSTEM): UAC prompts and the lock screen work remotely"
     } else if is_elevated() {
-        "administrator"
+        "Administrator"
     } else {
-        "standard user (no device-sized display)"
+        "Standard user (no device-sized display)"
     };
     let cfg = Config::load();
-    info_box(&format!(
-        "Aether host {VERSION}\nStreams this PC to Aether on iPad and iPhone.\n\nRunning as: {mode}\nService: {}\nBitrate: {}\nSettings and logs: {}",
-        if service_installed { crate::service::status_text() } else { "not installed".into() },
-        cfg.bitrate_mbps.map(|b| format!("{b} Mbit/s")).unwrap_or_else(|| "Auto".into()),
-        crate::paths::data_dir().display()
-    ));
-}
+    let service = if service_installed { crate::service::status_text() } else { "not installed".into() };
+    let service = { let mut c = service.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
+    let bitrate = cfg.bitrate_mbps.map(|b| format!("{b} Mbit/s")).unwrap_or_else(|| "Automatic (doubles on your local network)".into());
 
+    let title = wstr("About Aether");
+    let heading = wstr(&format!("Aether Host {VERSION}"));
+    let content = wstr(&format!(
+        "Streams this PC to Aether on iPad and iPhone, with the lowest latency your network allows.\n\n\
+         Running as:  {mode}\n\
+         Service:  {service}\n\
+         Bitrate:  {bitrate}\n\
+         Reachable at:  {}",
+        {
+            // IPv4 only (the IPv6 ones are long and the iPad learns them anyway).
+            let v4: Vec<String> = addresses
+                .iter()
+                .filter(|a| !a.contains(':'))
+                .map(|a| format!("{a} ({})", if a.starts_with("100.") { "Tailscale" } else { "local network" }))
+                .collect();
+            if v4.is_empty() { "no network".to_string() } else { v4.join(",  ") }
+        }
+    ));
+    let data = crate::paths::data_dir();
+    let details = wstr(&format!(
+        "Settings and logs: {}\nSession history: {}\nHost log: {}\nPort: UDP 9777 (QUIC)",
+        data.display(),
+        crate::paths::sessions_dir().display(),
+        crate::paths::log_file().display()
+    ));
+    let footer = wstr("HEVC over QUIC · host-drawn cursor · Wake-on-LAN ready");
+    let open_sessions = wstr("Session history\nPerformance of every connection, one file each");
+    let open_log = wstr("Host log\nWhat the host has been doing");
+    let buttons = [
+        TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: PCWSTR(open_sessions.as_ptr()) },
+        TASKDIALOG_BUTTON { nButtonID: 102, pszButtonText: PCWSTR(open_log.as_ptr()) },
+    ];
+    let show = wstr("Show file locations");
+    let hide = wstr("Hide file locations");
+    unsafe {
+        let icon = GetModuleHandleW(None).ok().and_then(|m| LoadIconW(Some(m.into()), PCWSTR(1 as _)).ok()).unwrap_or_default();
+        let mut cfg = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            dwFlags: TDF_USE_HICON_MAIN | TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+            dwCommonButtons: TDCBF_CLOSE_BUTTON,
+            pszWindowTitle: PCWSTR(title.as_ptr()),
+            pszMainInstruction: PCWSTR(heading.as_ptr()),
+            pszContent: PCWSTR(content.as_ptr()),
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            pszExpandedInformation: PCWSTR(details.as_ptr()),
+            pszExpandedControlText: PCWSTR(hide.as_ptr()),
+            pszCollapsedControlText: PCWSTR(show.as_ptr()),
+            pszFooter: PCWSTR(footer.as_ptr()),
+            ..Default::default()
+        };
+        cfg.Anonymous1.hMainIcon = icon;
+        cfg.Anonymous2.pszFooterIcon = TD_INFORMATION_ICON;
+        let mut pressed = 0i32;
+        if TaskDialogIndirect(&cfg, Some(&mut pressed), None, None).is_err() {
+            // No common controls v6 (shouldn't happen with the manifest): the plain box.
+            info_box(&format!("Aether Host {VERSION}\n\nRunning as: {mode}\nService: {service}\nBitrate: {bitrate}\nSettings and logs: {}", data.display()));
+            return;
+        }
+        match pressed {
+            101 => { if let Err(e) = crate::sys::open_folder(&crate::paths::sessions_dir()) { error_box(&format!("Could not open the session logs:\n\n{e}")); } }
+            102 => { if let Err(e) = crate::sys::open_text(&crate::paths::log_file()) { error_box(&format!("Could not open the host log:\n\n{e}")); } }
+            _ => {}
+        }
+    }
+}
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     static mut TICK: u32 = 0;
     match msg {

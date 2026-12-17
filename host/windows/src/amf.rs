@@ -357,7 +357,21 @@ impl Encoder {
                     let _ = c.set(w!("HevcMaxNumRefFrames"), Variant::i64(1));
                 }
             }
-            // Blocking QueryOutput (driver waits on VCN) measured equal to a tight poll on the
+            // Experiments (bench only): AETHER_AMF_SET="Name=int,Name=bool,…" sets extra encoder
+            // properties after the defaults above, to measure speed options without a rebuild.
+            if let Ok(spec) = std::env::var("AETHER_AMF_SET") {
+                for item in spec.split(',').filter(|s| !s.is_empty()) {
+                    let Some((name, value)) = item.split_once('=') else { continue };
+                    let wide: Vec<u16> = name.trim().encode_utf16().chain(std::iter::once(0)).collect();
+                    let v = match value.trim() {
+                        "true" => Variant::bool(true),
+                        "false" => Variant::bool(false),
+                        n => match n.parse::<i64>() { Ok(i) => Variant::i64(i), Err(_) => continue },
+                    };
+                    let r = c.set(PCWSTR(wide.as_ptr()), v);
+                    eprintln!("AMF experiment: {name} = {value} -> {}", if r == AMF_OK { "ok" } else { "refused" });
+                }
+            }            // Blocking QueryOutput (driver waits on VCN) measured equal to a tight poll on the
             // 6800 XT (~4.5 ms @1440p either way) at far less CPU. AETHER_AMF_POLL=1 to compare.
             let poll = std::env::var_os("AETHER_AMF_POLL").is_some();
             let _ = c.set(p.query_timeout, Variant::i64(if poll { 0 } else { 50 }));
