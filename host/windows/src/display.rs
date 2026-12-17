@@ -110,7 +110,31 @@ pub fn open(display: &DisplayInfo) -> Result<Gpu> {
         let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
         // Highest GPU scheduling priority this process can request without admin: keeps capture
         // and conversion snappy even while a game saturates the 6800 XT.
+        realtime_gpu_scheduling();
         let _ = device.cast::<IDXGIDevice>()?.SetGPUThreadPriority(7);
         Ok(Gpu { device, context, output })
     }
+}
+
+/// Put this process's GPU work (capture copies, colour conversion, cursor, and the VCN encode
+/// queue) in the REALTIME scheduling class, as Sunshine does. Without it a game that keeps the GPU
+/// busy (Marvel Rivals) pushed encode from 7 to 11-12 ms and capture→encoded to 15 ms. Needs the
+/// "increase scheduling priority" privilege: the service (SYSTEM) and administrators have it;
+/// otherwise HIGH is tried, then nothing changes. Once per process.
+fn realtime_gpu_scheduling() {
+    use std::sync::Once;
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe {
+        let Ok(gdi) = LoadLibraryW(windows::core::w!("gdi32.dll")) else { return };
+        let Some(f) = GetProcAddress(gdi, s!("D3DKMTSetProcessSchedulingPriorityClass")) else { return };
+        let set: unsafe extern "system" fn(windows::Win32::Foundation::HANDLE, i32) -> i32 = std::mem::transmute(f);
+        const HIGH: i32 = 4;
+        const REALTIME: i32 = 5;
+        let process = GetCurrentProcess();
+        let class = if set(process, REALTIME) == 0 { "realtime" } else if set(process, HIGH) == 0 { "high" } else { "normal (no privilege)" };
+        println!("GPU scheduling priority: {class}");
+    });
 }
