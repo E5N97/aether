@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aether Setup</title>
+<style>
+/* Aether Setup. Drawn over the window's Mica backdrop: the page itself is transparent. */
+:root {
+  --crimson: #e0233f;
+  --crimson-hi: #ff4d6a;
+  --crimson-lo: #8e1428;
+  --gold: #f1c27d;
+  --ok: #3ccf7a;
+  --text: rgba(255,255,255,.96);
+  --text-2: rgba(255,255,255,.66);
+  --text-3: rgba(255,255,255,.42);
+  --glass: rgba(255,255,255,.055);
+  --glass-hi: rgba(255,255,255,.09);
+  --stroke: rgba(255,255,255,.10);
+  --stroke-hi: rgba(255,255,255,.18);
+  --shadow: 0 10px 30px rgba(0,0,0,.28);
+  --track: rgba(255,255,255,.10);
+  --spring: cubic-bezier(.2, 1.25, .3, 1);
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --crimson: #d11b37;
+    --crimson-hi: #f0405c;
+    --text: rgba(20,8,12,.94);
+    --text-2: rgba(20,8,12,.62);
+    --text-3: rgba(20,8,12,.42);
+    --glass: rgba(255,255,255,.55);
+    --glass-hi: rgba(255,255,255,.75);
+    --stroke: rgba(0,0,0,.07);
+    --stroke-hi: rgba(0,0,0,.12);
+    --shadow: 0 10px 30px rgba(80,10,25,.10);
+    --track: rgba(0,0,0,.08);
+    color-scheme: light;
+  }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: transparent; overflow: hidden; }
+body {
+  font-family: "Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+  -webkit-user-select: none; user-select: none;
+  cursor: default;
+  -webkit-font-smoothing: antialiased;
+}
+.display { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+
+/* ---- Aurora: a slow crimson glow over the Mica, the iPad app's identity ---- */
+#aurora { position: fixed; inset: -20%; pointer-events: none; opacity: 0; transition: opacity 1.4s var(--ease); }
+body.ready #aurora { opacity: 1; }
+#aurora i {
+  position: absolute; border-radius: 50%; filter: blur(70px); opacity: .34; mix-blend-mode: screen;
+  animation: drift 22s ease-in-out infinite alternate;
+}
+@media (prefers-color-scheme: light) { #aurora i { mix-blend-mode: multiply; opacity: .16; } }
+#aurora i:nth-child(1) { width: 52%; height: 60%; left: 4%; top: -6%; background: radial-gradient(circle, var(--crimson) 0%, transparent 70%); }
+#aurora i:nth-child(2) { width: 46%; height: 52%; right: 0%; top: 36%; background: radial-gradient(circle, var(--crimson-lo) 0%, transparent 70%); animation-duration: 28s; animation-delay: -9s; }
+#aurora i:nth-child(3) { width: 30%; height: 34%; left: 36%; bottom: 4%; background: radial-gradient(circle, var(--gold) 0%, transparent 70%); opacity: .12; animation-duration: 34s; animation-delay: -4s; }
+@keyframes drift {
+  0% { transform: translate(0,0) scale(1); }
+  50% { transform: translate(6%, 4%) scale(1.12); }
+  100% { transform: translate(-5%, 7%) scale(.94); }
+}
+body[data-page="progress"] #aurora i { animation-duration: 9s; }
+body[data-page="udone"] #aurora { opacity: .25; filter: grayscale(1); }
+
+/* ---- The hero icon: one element that glides between its place on every page ---- */
+#hero {
+  position: fixed; z-index: 5; pointer-events: none;
+  left: calc(50% - var(--s) / 2); top: var(--y); width: var(--s); height: var(--s);
+  --s: 124px; --y: 62px;
+  transition: left .85s var(--spring), top .85s var(--spring), width .85s var(--spring), height .85s var(--spring), opacity .6s var(--ease), filter .8s var(--ease);
+  opacity: 0;
+}
+body.ready #hero { opacity: 1; }
+#hero .art {
+  position: absolute; inset: 0;
+  background: url(icon.png) center / contain no-repeat;
+  filter: drop-shadow(0 14px 28px rgba(180, 10, 40, .45)) drop-shadow(0 2px 4px rgba(0,0,0,.3));
+  animation: float 6s ease-in-out infinite;
+  border-radius: 23%;
+}
+body:not(.ready) #hero .art { transform: scale(.6); }
+body.ready #hero .art { animation: pop .9s var(--spring) both, float 6s ease-in-out .9s infinite; }
+@keyframes pop { from { transform: scale(.55); filter: blur(8px); opacity: 0; } to { transform: scale(1); filter: drop-shadow(0 14px 28px rgba(180,10,40,.45)) drop-shadow(0 2px 4px rgba(0,0,0,.3)); opacity: 1; } }
+@keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+/* Specular sheen sweeping across the glass "A" now and then. */
+#hero .sheen { position: absolute; inset: 0; border-radius: 23%; overflow: hidden; -webkit-mask: url(icon.png) center / contain no-repeat; mask: url(icon.png) center / contain no-repeat; animation: float 6s ease-in-out .9s infinite; }
+#hero .sheen::after {
+  content: ""; position: absolute; top: -20%; bottom: -20%; width: 40%; left: -60%;
+  background: linear-gradient(100deg, transparent, rgba(255,255,255,.45), transparent);
+  transform: skewX(-18deg);
+  animation: sheen 7s ease-in-out 1.6s infinite;
+}
+@keyframes sheen { 0% { left: -60%; } 22%, 100% { left: 130%; } }
+
+/* Progress ring around the icon. */
+#ring { position: absolute; left: -24%; top: -24%; width: 148%; height: 148%; opacity: 0; transform: scale(.85) rotate(-90deg); transition: opacity .6s var(--ease), transform .9s var(--spring); overflow: visible; }
+body[data-page="progress"] #ring, body.finishing #ring { opacity: 1; transform: scale(1) rotate(-90deg); }
+#ring .track { fill: none; stroke: var(--track); stroke-width: 3.2; }
+#ring .bar { fill: none; stroke: url(#ringGrad); stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 339.3; stroke-dashoffset: 339.3; transition: stroke-dashoffset .9s var(--ease); filter: drop-shadow(0 0 6px rgba(255,60,90,.7)); }
+#ring .comet { fill: none; stroke: rgba(255,255,255,.75); stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 18 321.3; transform-origin: 60px 60px; animation: spin 1.3s linear infinite; opacity: .0; transition: opacity .4s; }
+body.working #ring .comet { opacity: .9; }
+@keyframes spin { to { transform: rotate(360deg); } }
+body.finishing #hero .art { animation: success .9s var(--spring) both; }
+@keyframes success { 0% { transform: scale(1); } 35% { transform: scale(.9); } 70% { transform: scale(1.1); } 100% { transform: scale(1); } }
+#badge {
+  position: absolute; right: -8%; bottom: -8%; width: 36%; height: 36%; border-radius: 50%;
+  background: linear-gradient(180deg, #4fe08c, #22a85a); box-shadow: 0 6px 16px rgba(20,140,70,.45), inset 0 1px 0 rgba(255,255,255,.5);
+  display: grid; place-items: center; transform: scale(0); transition: transform .7s var(--spring) .15s;
+}
+#badge svg { width: 58%; height: 58%; }
+#badge path { fill: none; stroke: #fff; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 30; stroke-dashoffset: 30; transition: stroke-dashoffset .5s var(--ease) .55s; }
+body.success #badge { transform: scale(1); }
+body.success #badge path { stroke-dashoffset: 0; }
+body.failed #hero { filter: grayscale(.6) brightness(.85); }
+
+/* Placement per page. */
+body[data-page="welcome"] #hero, body[data-page="uconfirm"] #hero { --s: 124px; --y: 58px; }
+body[data-page="options"] #hero { --s: 52px; --y: 34px; left: 48px; }
+body[data-page="progress"] #hero { --s: 116px; --y: 118px; }
+body[data-page="done"] #hero, body[data-page="about"] #hero { --s: 84px; --y: 34px; }
+body[data-page="error"] #hero { --s: 92px; --y: 64px; }
+body[data-page="udone"] #hero { --s: 96px; --y: 104px; filter: grayscale(1) opacity(.55); }
+
+/* ---- Pages ---- */
+.page {
+  position: fixed; inset: 0; padding: 0 56px;
+  display: flex; flex-direction: column; align-items: center;
+  opacity: 0; pointer-events: none; visibility: hidden;
+  transform: translateX(36px) scale(.985); filter: blur(4px);
+  transition: opacity .45s var(--ease), transform .7s var(--ease), filter .45s var(--ease), visibility 0s linear .7s;
+}
+.page.past { transform: translateX(-36px) scale(.985); }
+.page.active { opacity: 1; pointer-events: auto; visibility: visible; transform: none; filter: none; transition: opacity .55s var(--ease) .08s, transform .75s var(--ease) .04s, filter .5s var(--ease) .08s, visibility 0s; }
+.page.active .rise > * { animation: rise .8s var(--ease) both; }
+.rise > *:nth-child(1) { animation-delay: .10s !important; }
+.rise > *:nth-child(2) { animation-delay: .16s !important; }
+.rise > *:nth-child(3) { animation-delay: .22s !important; }
+.rise > *:nth-child(4) { animation-delay: .28s !important; }
+.rise > *:nth-child(5) { animation-delay: .34s !important; }
+.rise > *:nth-child(6) { animation-delay: .40s !important; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+h1 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 650; font-size: 34px; letter-spacing: -.02em; text-align: center; }
+h2 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 650; font-size: 24px; letter-spacing: -.015em; }
+.lede { color: var(--text-2); font-size: 15px; line-height: 1.5; text-align: center; max-width: 480px; }
+.fine { color: var(--text-3); font-size: 12px; line-height: 1.5; text-align: center; }
+.spacer { flex: 1; }
+.actions { display: flex; gap: 10px; justify-content: flex-end; width: 100%; padding: 0 0 30px; align-items: center; }
+.actions.center { justify-content: center; }
+.actions .left { margin-right: auto; }
+
+/* Buttons: a glassy crimson pill, a quiet glass one. */
+button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-region: no-drag; }
+.btn {
+  height: 38px; padding: 0 22px; border-radius: 19px; font-size: 14px; font-weight: 600; letter-spacing: .005em;
+  display: inline-flex; align-items: center; gap: 8px; position: relative;
+  transition: transform .25s var(--spring), box-shadow .25s var(--ease), background .25s, opacity .25s;
+}
+.btn:active { transform: scale(.96); }
+.btn:focus-visible { box-shadow: 0 0 0 2px var(--text), 0 0 0 4px rgba(224,35,63,.5); }
+.btn.primary {
+  color: #fff;
+  background: linear-gradient(180deg, var(--crimson-hi) 0%, var(--crimson) 45%, #b5152f 100%);
+  box-shadow: 0 8px 22px rgba(224,35,63,.38), inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.15);
+}
+.btn.primary:hover { box-shadow: 0 10px 28px rgba(224,35,63,.52), inset 0 1px 0 rgba(255,255,255,.45), inset 0 -1px 0 rgba(0,0,0,.15); transform: translateY(-1px); }
+.btn.primary:active { transform: scale(.96); }
+.btn.primary[disabled] { opacity: .45; cursor: default; box-shadow: none; transform: none; }
+.btn.big { height: 44px; padding: 0 30px; border-radius: 22px; font-size: 15px; }
+.btn.quiet { color: var(--text); background: var(--glass); box-shadow: inset 0 0 0 1px var(--stroke); }
+.btn.quiet:hover { background: var(--glass-hi); }
+.btn.link { background: none; color: var(--text-2); padding: 0 6px; font-weight: 500; }
+.btn.link:hover { color: var(--text); }
+.btn svg { width: 15px; height: 15px; }
+.btn > * { pointer-events: none; }
+
+/* ---- Welcome ---- */
+#welcome .body { margin-top: 206px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12px; font-weight: 600; color: var(--text-2); background: var(--glass); box-shadow: inset 0 0 0 1px var(--stroke); }
+.chip b { color: var(--text); font-weight: 650; }
+.banner { display: none; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; font-size: 13px; line-height: 1.4; max-width: 520px; background: rgba(255,170,40,.12); box-shadow: inset 0 0 0 1px rgba(255,170,40,.28); color: var(--text); }
+.banner.show { display: flex; }
+.banner.bad { background: rgba(255,60,80,.12); box-shadow: inset 0 0 0 1px rgba(255,60,80,.3); }
+.banner svg { flex: none; width: 18px; height: 18px; }
+
+/* ---- Options ---- */
+#options { align-items: stretch; }
+#options header { margin-top: 36px; padding-left: 68px; min-height: 52px; display: flex; flex-direction: column; justify-content: center; }
+#options header p { color: var(--text-2); font-size: 13px; margin-top: 2px; }
+.list { margin-top: 22px; display: flex; flex-direction: column; gap: 8px; }
+.row {
+  display: flex; align-items: center; gap: 14px; padding: 13px 16px; border-radius: 14px;
+  background: var(--glass); box-shadow: inset 0 0 0 1px var(--stroke), var(--shadow);
+  -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  transition: background .25s;
+}
+.row:hover { background: var(--glass-hi); }
+.row .ic { flex: none; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: linear-gradient(180deg, var(--crimson-hi), var(--crimson-lo)); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 4px 10px rgba(150,10,30,.3); }
+.row .ic svg { width: 18px; height: 18px; stroke: #fff; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.row .tx { flex: 1; min-width: 0; }
+.row .tx b { display: block; font-size: 14px; font-weight: 600; }
+.row .tx span { display: block; font-size: 12.5px; color: var(--text-2); margin-top: 2px; line-height: 1.35; }
+.row .req { font-size: 12px; color: var(--text-3); font-weight: 600; }
+.status { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.status.ok { color: var(--ok); }
+.status.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+/* Toggle switch, Windows 11 proportions, Aether colours. */
+.switch { position: relative; width: 44px; height: 22px; flex: none; }
+.switch input { appearance: none; position: absolute; inset: 0; border-radius: 11px; cursor: pointer; background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-2); transition: background .25s, box-shadow .25s; outline: none; }
+.switch input:checked { background: var(--crimson); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.switch input:focus-visible { box-shadow: 0 0 0 2px var(--text); }
+.switch i { position: absolute; top: 5px; left: 5px; width: 12px; height: 12px; border-radius: 6px; background: var(--text-2); pointer-events: none; transition: transform .35s var(--spring), width .2s, background .25s; }
+.switch input:checked + i { transform: translateX(22px); background: #fff; }
+.switch input:active + i { width: 16px; }
+.switch input:checked:active + i { transform: translateX(18px); }
+
+/* ---- Progress ---- */
+#progress .body { margin-top: 290px; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
+#progress h2 { text-align: center; }
+#pstatus { color: var(--text-2); font-size: 13.5px; min-height: 20px; text-align: center; transition: opacity .25s; }
+.steps { margin-top: 18px; display: grid; grid-template-columns: repeat(var(--n, 4), 1fr); gap: 10px; width: 100%; max-width: 620px; }
+.step { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); text-align: center; transition: color .4s; }
+.step .dot { width: 26px; height: 26px; border-radius: 50%; position: relative; box-shadow: inset 0 0 0 1.5px var(--track); transition: box-shadow .4s, background .4s, transform .5s var(--spring); display: grid; place-items: center; }
+.step.active { color: var(--text); }
+.step.active .dot { box-shadow: inset 0 0 0 1.5px var(--crimson); transform: scale(1.08); }
+.step.active .dot::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--crimson-hi); animation: spin .8s linear infinite; }
+.step.done { color: var(--text-2); }
+.step.done .dot { background: linear-gradient(180deg, var(--crimson-hi), var(--crimson)); box-shadow: 0 3px 10px rgba(224,35,63,.4); }
+.step .dot svg { width: 14px; height: 14px; }
+.step .dot path { fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 20; stroke-dashoffset: 20; transition: stroke-dashoffset .4s var(--ease) .1s; }
+.step.done .dot path { stroke-dashoffset: 0; }
+.step.error { color: #ff6b7d; }
+.step.error .dot { box-shadow: inset 0 0 0 1.5px #ff6b7d; }
+
+/* ---- Done / About ---- */
+#done .body, #about .body { margin-top: 136px; display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
+.card {
+  margin-top: 18px; width: 100%; max-width: 560px; border-radius: 18px; padding: 18px 20px 16px;
+  background: var(--glass); box-shadow: inset 0 0 0 1px var(--stroke), var(--shadow);
+  -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px);
+}
+.card .label { font-size: 12px; font-weight: 600; color: var(--text-2); letter-spacing: .02em; display: flex; align-items: center; gap: 8px; }
+.addr { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.addr .ip { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-size: 34px; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; -webkit-user-select: text; user-select: text; cursor: text; }
+.addr .ip.small { font-size: 18px; font-weight: 600; }
+.addr .kind { font-size: 12px; color: var(--text-3); margin-left: 2px; }
+.addr button.copy { margin-left: auto; }
+.others { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--stroke); display: flex; flex-direction: column; gap: 6px; }
+.others:empty { display: none; }
+.others .addr { margin-top: 0; }
+.hint { margin-top: 12px; font-size: 13px; line-height: 1.5; color: var(--text-2); display: flex; gap: 10px; align-items: flex-start; }
+.hint svg { flex: none; width: 18px; height: 18px; margin-top: 1px; stroke: var(--crimson-hi); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.hint b { color: var(--text); font-weight: 600; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 rgba(60,207,122,.6); animation: beat 2s ease-out infinite; }
+.live-dot.off { background: var(--text-3); animation: none; }
+@keyframes beat { 0% { box-shadow: 0 0 0 0 rgba(60,207,122,.55); } 80%, 100% { box-shadow: 0 0 0 9px rgba(60,207,122,0); } }
+#toast {
+  position: fixed; left: 50%; bottom: 84px; z-index: 20; transform: translate(-50%, 20px) scale(.96); opacity: 0;
+  padding: 9px 16px; border-radius: 12px; font-size: 13px; font-weight: 600;
+  background: rgba(30,30,34,.86); color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.3);
+  -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  transition: opacity .3s var(--ease), transform .5s var(--spring); pointer-events: none;
+}
+@media (prefers-color-scheme: light) { #toast { background: rgba(255,255,255,.92); color: #1a0a0e; } }
+#toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+
+/* ---- Error / uninstall ---- */
+#error .body, #udone .body { margin-top: 186px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+#udone .body { margin-top: 232px; }
+#errtext { color: var(--text-2); font-size: 13.5px; line-height: 1.5; text-align: center; max-width: 560px; -webkit-user-select: text; user-select: text; }
+#uconfirm .body { margin-top: 206px; display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; }
+#uconfirm .row { width: 100%; max-width: 520px; margin-top: 8px; }
+
+.shake { animation: shake .5s var(--ease); }
+@keyframes shake { 10%, 90% { transform: translateX(-1px); } 20%, 80% { transform: translateX(3px); } 30%, 50%, 70% { transform: translateX(-6px); } 40%, 60% { transform: translateX(6px); } }
+
+canvas#fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+</style>
+</head>
+<body data-page="">
+<div id="aurora"><i></i><i></i><i></i></div>
+<canvas id="fx"></canvas>
+
+<div id="hero">
+  <svg id="ring" viewBox="0 0 120 120" aria-hidden="true">
+    <defs>
+      <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#ff6b84"/><stop offset=".55" stop-color="#e0233f"/><stop offset="1" stop-color="#f1c27d"/>
+      </linearGradient>
+    </defs>
+    <circle class="track" cx="60" cy="60" r="54"/>
+    <circle class="bar" id="ringbar" cx="60" cy="60" r="54"/>
+    <circle class="comet" cx="60" cy="60" r="54"/>
+  </svg>
+  <div class="art"></div>
+  <div class="sheen"></div>
+  <div id="badge"><svg viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></svg></div>
+</div>
+
+<!-- Welcome -->
+<section class="page" id="welcome">
+  <div class="body rise">
+    <h1>Aether</h1>
+    <p class="lede">Stream this PC to your iPad and iPhone, with the lowest latency your network allows.</p>
+    <span class="chip" id="vchip">Version <b id="ver"></b></span>
+    <div class="banner" id="wlive"><svg viewBox="0 0 24 24" fill="none" stroke="#ffaa28" stroke-width="2" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9.5"/></svg><span>A device is streaming from this PC right now. Updating ends that stream for a moment.</span></div>
+    <div class="banner bad" id="wnopayload"><svg viewBox="0 0 24 24" fill="none" stroke="#ff6b7d" stroke-width="2" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9.5"/></svg><span>This copy of Aether Setup was built without the Aether host inside it. Build it with host\installer\build.ps1.</span></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions center rise">
+    <button class="btn primary big" id="wgo">Continue</button>
+  </div>
+  <p class="fine" style="padding-bottom:22px;margin-top:-14px">Runs as a Windows service, so the sign-in screen and UAC prompts work remotely too.</p>
+</section>
+
+<!-- Options -->
+<section class="page" id="options">
+  <header class="rise"><h2 id="otitle">Ready to install</h2><p>Aether sets up these for you.</p></header>
+  <div class="list rise">
+    <div class="row">
+      <div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+      <div class="tx"><b>Aether service</b><span>Starts with Windows and streams the sign-in screen and UAC prompts too.</span></div>
+      <span class="req">Included</span>
+    </div>
+    <div class="row">
+      <div class="ic"><svg viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.2" r=".6" fill="#fff"/></svg></div>
+      <div class="tx"><b>Local network access</b><span>Lets your iPad connect straight over your Wi-Fi (private networks only).</span></div>
+      <span class="req">Included</span>
+    </div>
+    <label class="row">
+      <div class="ic"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg></div>
+      <div class="tx"><b>Start menu</b><span>Shows this PC's address whenever you need it.</span></div>
+      <span class="switch"><input type="checkbox" id="optShortcut" checked><i></i></span>
+    </label>
+    <div class="row">
+      <div class="ic"><svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="13" height="9" rx="1.5"/><rect x="9" y="10" width="12.5" height="9" rx="1.5"/></svg></div>
+      <div class="tx"><b>Virtual display</b><span id="vddtext"></span></div>
+      <span id="vddstate"></span>
+    </div>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions rise">
+    <button class="btn link left" id="oback">Back</button>
+    <button class="btn primary" id="ogo"><svg viewBox="0 0 16 16"><path fill="#fff" d="M8 1 2.5 3v4.2c0 3.4 2.3 6.4 5.5 7.8 3.2-1.4 5.5-4.4 5.5-7.8V3L8 1Z" opacity=".95"/><path fill="#e0233f" d="M8 2.4v11.1c2.4-1.2 4.1-3.6 4.1-6.3V3.9L8 2.4Z" opacity=".55"/></svg><span id="ogolabel">Install</span></button>
+  </div>
+</section>
+
+<!-- Progress -->
+<section class="page" id="progress">
+  <div class="body">
+    <h2 id="ptitle" class="display">Installing Aether</h2>
+    <p id="pstatus">Waiting for your permission…</p>
+    <div class="steps" id="steps"></div>
+  </div>
+</section>
+
+<!-- Done -->
+<section class="page" id="done">
+  <div class="body rise">
+    <h1 id="dtitle">Aether is ready</h1>
+    <p class="lede" id="dlede">It's running in the background. Its icon is in the notification area.</p>
+    <div class="card" id="dcard"></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions rise">
+    <span class="fine left" id="drtt"></span>
+    <button class="btn primary" id="dgo">Done</button>
+  </div>
+</section>
+
+<!-- About (Start menu) -->
+<section class="page" id="about">
+  <div class="body rise">
+    <h1>Aether</h1>
+    <p class="lede"><span id="astatus"></span></p>
+    <div class="card" id="acard"></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions rise">
+    <button class="btn link left" id="auninstall">Uninstall…</button>
+    <span class="fine" id="aver"></span>
+    <button class="btn primary" id="ago" style="margin-left:12px">Close</button>
+  </div>
+</section>
+
+<!-- Error -->
+<section class="page" id="error">
+  <div class="body rise">
+    <h2 id="etitle">Aether couldn't be installed</h2>
+    <p id="errtext"></p>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions rise">
+    <button class="btn link left" id="eclose">Close</button>
+    <button class="btn primary" id="eretry">Try again</button>
+  </div>
+</section>
+
+<!-- Uninstall: confirm -->
+<section class="page" id="uconfirm">
+  <div class="body rise">
+    <h1>Uninstall Aether?</h1>
+    <p class="lede">The service stops and Aether is removed from this PC. Your iPad and iPhone keep their list of hosts.</p>
+    <div class="banner" id="ulive"><svg viewBox="0 0 24 24" fill="none" stroke="#ffaa28" stroke-width="2" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9.5"/></svg><span>A device is streaming from this PC right now. Uninstalling ends that stream.</span></div>
+    <label class="row">
+      <div class="tx"><b>Also remove settings and history</b><span>Bitrate setting, logs and session performance history in ProgramData.</span></div>
+      <span class="switch"><input type="checkbox" id="optData"><i></i></span>
+    </label>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions rise">
+    <button class="btn link left" id="ucancel">Cancel</button>
+    <button class="btn primary" id="ugo"><svg viewBox="0 0 16 16"><path fill="#fff" d="M8 1 2.5 3v4.2c0 3.4 2.3 6.4 5.5 7.8 3.2-1.4 5.5-4.4 5.5-7.8V3L8 1Z" opacity=".95"/><path fill="#e0233f" d="M8 2.4v11.1c2.4-1.2 4.1-3.6 4.1-6.3V3.9L8 2.4Z" opacity=".55"/></svg>Uninstall</button>
+  </div>
+</section>
+
+<!-- Uninstall: done -->
+<section class="page" id="udone">
+  <div class="body rise">
+    <h1>Aether has been removed</h1>
+    <p class="lede">Thanks for streaming with Aether. You can install it again any time.</p>
+  </div>
+  <div class="spacer"></div>
+  <div class="actions center rise"><button class="btn primary" id="uclose">Close</button></div>
+</section>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const post = (o) => window.ipc && window.ipc.postMessage(JSON.stringify(o));
+const PAGES = ["welcome", "options", "progress", "done", "about", "error", "uconfirm", "udone"];
+const STEPS = {
+  install: [
+    ["prepare", "Unpacking", "Unpacking Aether…"],
+    ["service", "Service", "Installing the Aether service…"],
+    ["files", "Start menu & Apps", "Adding Aether to Windows…"],
+    ["verify", "First hello", "Making sure your PC answers…"],
+  ],
+  uninstall: [
+    ["service", "Service", "Stopping and removing the service…"],
+    ["files", "Files", "Removing Aether's files…"],
+  ],
+};
+let S = null;          // state from the window
+let job = null;        // "install" | "uninstall"
+let page = null;
+
+function go(next) {
+  if (page === next) return;
+  const order = PAGES.indexOf(next) >= PAGES.indexOf(page || "welcome");
+  for (const p of PAGES) {
+    const el = $(p);
+    el.classList.remove("active", "past");
+    if (p === page) el.classList.add(order ? "past" : "x");
+  }
+  // Re-trigger the staggered entrance.
+  const el = $(next);
+  el.querySelectorAll(".rise").forEach((r) => { r.style.animation = "none"; void r.offsetHeight; r.style.animation = ""; });
+  el.classList.add("active");
+  document.body.dataset.page = next;
+  page = next;
+  const primary = el.querySelector(".btn.primary:not([disabled])");
+  if (primary) setTimeout(() => primary.focus({ preventScroll: true }), 450);
+}
+
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+const COPY_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7"/></svg>';
+const PHONE_ICON = '<svg viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="3"/><path d="M10 18.5h4"/></svg>';
+
+/* The address card: the iPad's "Add Host" needs exactly this. */
+function addressCard(st) {
+  const a = st.addresses || [];
+  if (!a.length) {
+    return `<div class="label">${esc(st.pc)}</div>
+      <div class="hint" style="margin-top:8px">${PHONE_ICON}<span>This PC has no network address yet. Connect it to your Wi-Fi or Ethernet (or <b>Tailscale</b> for anywhere), then open Aether from the Start menu to see its address.</span></div>`;
+  }
+  const kind = (k) => k === "lan" ? "Same Wi-Fi or network" : "Tailscale, from anywhere";
+  const first = a[0];
+  const rest = a.slice(1).map((x) => `
+      <div class="addr"><span class="ip small">${esc(x.ip)}</span><span class="kind">${kind(x.kind)}</span>
+      <button class="btn quiet copy" data-copy="${esc(x.ip)}" style="height:30px;padding:0 12px;font-size:12.5px">${COPY_ICON}Copy</button></div>`).join("");
+  return `<div class="label">${esc(st.pc)} · ${kind(first.kind)}</div>
+    <div class="addr"><span class="ip">${esc(first.ip)}</span>
+      <button class="btn quiet copy" data-copy="${esc(first.ip)}">${COPY_ICON}Copy</button></div>
+    <div class="others">${rest}</div>
+    <div class="hint">${PHONE_ICON}<span>Open Aether on your iPad or iPhone, tap <b>Add Host</b> and enter this address.</span></div>`;
+}
+
+function render(st) {
+  S = st;
+  $("ver").textContent = st.version;
+  if (st.installed && st.installedVersion) {
+    $("vchip").innerHTML = st.installedVersion === st.version
+      ? `Installed · <b>${esc(st.version)}</b> · reinstalls`
+      : `Update <b>${esc(st.installedVersion)}</b> → <b>${esc(st.version)}</b>`;
+  } else if (st.installed) {
+    $("vchip").innerHTML = `Updates the installed service to <b>${esc(st.version)}</b>`;
+  }
+  const upgrading = st.installed;
+  $("wlive").classList.toggle("show", !!st.live);
+  $("ulive").classList.toggle("show", !!st.live);
+  $("wnopayload").classList.toggle("show", !st.payload);
+  $("wgo").disabled = !st.payload;
+  $("otitle").textContent = upgrading ? "Ready to update" : "Ready to install";
+  $("ogolabel").textContent = upgrading ? "Update" : "Install";
+  if (st.vdd) {
+    $("vddtext").textContent = "Driver found: Aether can stream at your iPad's exact size.";
+    $("vddstate").innerHTML = '<span class="status ok">Ready</span>';
+  } else {
+    $("vddtext").textContent = "Optional. With the Zako driver, Aether streams at your iPad's exact size.";
+    $("vddstate").innerHTML = '<button class="btn quiet" id="vddget" style="height:30px;padding:0 14px;font-size:12.5px">Get driver</button>';
+    $("vddget").onclick = () => post({ cmd: "open", link: "vdd" });
+  }
+  $("acard").innerHTML = addressCard(st);
+  const running = st.service === "running";
+  $("astatus").innerHTML = st.installed
+    ? `<span style="display:inline-flex;align-items:center;gap:8px"><i class="live-dot ${running ? "" : "off"}"></i>The Aether service is ${esc(st.service)}${st.live ? " · a device is streaming" : ""}.</span>`
+    : "Aether isn't installed on this PC.";
+  $("aver").textContent = "Version " + st.version;
+}
+
+/* ---- Progress ---- */
+function buildSteps(kind) {
+  const list = STEPS[kind];
+  $("steps").style.setProperty("--n", list.length);
+  $("steps").innerHTML = list.map(([id, label]) => `
+    <div class="step" id="st-${id}"><div class="dot"><svg viewBox="0 0 16 16"><path d="M4 8.4l2.6 2.6L12 5.4"/></svg></div><span>${label}</span></div>`).join("");
+  setRing(0);
+}
+function setRing(frac) { $("ringbar").style.strokeDashoffset = String(339.3 * (1 - Math.max(0, Math.min(1, frac)))); }
+function stepProgress() {
+  const list = STEPS[job];
+  let n = 0;
+  for (const [id] of list) {
+    const el = $("st-" + id);
+    if (el.classList.contains("done")) n += 1;
+    else if (el.classList.contains("active")) n += 0.4;
+  }
+  setRing(n / list.length);
+}
+function onStep(m) {
+  const el = $("st-" + m.step);
+  if (!el) return;
+  const def = STEPS[job].find((s) => s[0] === m.step);
+  el.classList.remove("active", "done", "error");
+  el.classList.add(m.state);
+  if (m.state === "active") { $("pstatus").textContent = def[2]; document.body.classList.add("working"); }
+  if (m.state === "done" && m.step === "verify" && m.detail) $("drtt").textContent = `Your PC answered in ${m.detail}.`;
+  stepProgress();
+}
+
+function startJob(kind) {
+  job = kind;
+  buildSteps(kind);
+  document.body.classList.remove("success", "finishing", "failed", "working");
+  $("ptitle").textContent = kind === "install" ? (S && S.installed ? "Updating Aether" : "Installing Aether") : "Removing Aether";
+  $("pstatus").textContent = "Waiting for your permission…";
+  go("progress");
+  // Let the stage settle before Windows dims the screen for the UAC prompt.
+  if (S && S.demo) return setTimeout(() => demo(kind), 900);
+  setTimeout(() => {
+    if (kind === "install") post({ cmd: "install", shortcut: $("optShortcut").checked });
+    else post({ cmd: "uninstall", removeData: $("optData").checked });
+  }, 700);
+}
+
+function onFinished(m) {
+  document.body.classList.remove("working");
+  if (m.state) render(m.state);
+  if (!m.ok) {
+    document.body.classList.add("failed");
+    $("etitle").textContent = job === "install" ? "Aether couldn't be installed" : "Aether couldn't be removed";
+    $("errtext").textContent = m.error || "Something went wrong.";
+    setTimeout(() => go("error"), 350);
+    return;
+  }
+  setRing(1);
+  if (job === "install") {
+    $("dtitle").textContent = S && S.installedVersion && S.installedVersion !== S.version ? "Aether is up to date" : "Aether is ready";
+    $("dcard").innerHTML = addressCard(S);
+    setTimeout(() => {
+      document.body.classList.add("finishing", "success");
+      burst();
+    }, 650);
+    setTimeout(() => { go("done"); }, 1500);
+    setTimeout(() => document.body.classList.remove("finishing"), 2300);
+  } else {
+    setTimeout(() => { dissolve(); go("udone"); }, 600);
+  }
+}
+
+/* `--demo`: play the steps without installing anything (screenshots, design work). */
+function demo(kind) {
+  const fail = S.demo === "demo-fail";
+  let t = 0;
+  for (const [id] of STEPS[kind]) {
+    const failing = fail && id === "service";
+    setTimeout(() => onStep({ step: id, state: "active" }), t += 150);
+    setTimeout(() => onStep(failing ? { step: id, state: "error" } : { step: id, state: "done", detail: id === "verify" ? "0.28 ms" : null }), t += 1100);
+    if (failing) return setTimeout(() => onFinished({ ok: false, error: "create service: Access is denied. (0x80070005)" }), t + 200);
+  }
+  setTimeout(() => onFinished({ ok: true }), t + 200);
+}
+
+function onDeclined() {
+  go(job === "install" ? "options" : "uconfirm");
+  setTimeout(() => {
+    const b = job === "install" ? $("ogo") : $("ugo");
+    b.classList.remove("shake"); void b.offsetWidth; b.classList.add("shake");
+    toast("Aether needs your permission to " + (job === "install" ? "install its service." : "remove its service."));
+  }, 500);
+}
+
+/* ---- Finish: a burst of crimson and gold sparks from the ring ---- */
+const fx = $("fx");
+const ctx = fx.getContext("2d");
+let parts = [];
+function sizeFx() { const d = window.devicePixelRatio || 1; fx.width = innerWidth * d; fx.height = innerHeight * d; ctx.setTransform(d, 0, 0, d, 0, 0); }
+addEventListener("resize", sizeFx); sizeFx();
+function burst() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  sizeFx(); // the window may have changed DPI since load
+  const r = $("hero").getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2, rad = r.width * 0.74;
+  const colors = ["#ff4d6a", "#e0233f", "#ff8da0", "#f1c27d", "#ffffff"];
+  for (let i = 0; i < 120; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 2.2 + Math.random() * 5.2;
+    parts.push({
+      x: cx + Math.cos(a) * rad, y: cy + Math.sin(a) * rad,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1.2,
+      life: 1, decay: .010 + Math.random() * .014, size: 1.4 + Math.random() * 2.8,
+      color: colors[(Math.random() * colors.length) | 0], spin: Math.random() < .35,
+    });
+  }
+  // A soft shock ring.
+  parts.push({ ring: true, x: cx, y: cy, r: rad, life: 1 });
+  if (!burst.running) { burst.running = true; requestAnimationFrame(tick); }
+}
+function tick() {
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  parts = parts.filter((p) => p.life > 0);
+  for (const p of parts) {
+    if (p.ring) {
+      p.r += 4.5; p.life -= .03;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255,90,115,${Math.max(0, p.life) * .55})`; ctx.lineWidth = 2.5; ctx.stroke();
+      continue;
+    }
+    p.vx *= .975; p.vy = p.vy * .975 + .07; p.x += p.vx; p.y += p.vy; p.life -= p.decay;
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = p.color;
+    if (p.spin) { ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.life * 9); ctx.fillRect(-p.size, -p.size * .35, p.size * 2, p.size * .7); ctx.restore(); }
+    else { ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (0.6 + p.life * 0.4), 0, Math.PI * 2); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+  if (parts.length) requestAnimationFrame(tick); else { burst.running = false; ctx.clearRect(0, 0, innerWidth, innerHeight); }
+}
+/* Uninstall: the icon sheds a few grey motes as it fades. */
+function dissolve() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  sizeFx(); // the window may have changed DPI since load
+  const r = $("hero").getBoundingClientRect();
+  for (let i = 0; i < 70; i++) {
+    parts.push({ x: r.left + Math.random() * r.width, y: r.top + Math.random() * r.height, vx: (Math.random() - .5) * 1.2, vy: -0.6 - Math.random() * 1.6,
+      life: 1, decay: .008 + Math.random() * .01, size: 1 + Math.random() * 2, color: Math.random() < .5 ? "#c9c2c4" : "#8e1428" });
+  }
+  if (!burst.running) { burst.running = true; requestAnimationFrame(tick); }
+}
+
+/* ---- Wiring ---- */
+document.addEventListener("click", (e) => {
+  const c = e.target.closest("[data-copy]");
+  if (c) { post({ cmd: "copy", text: c.dataset.copy }); c.dataset.flash = "1"; }
+});
+$("wgo").onclick = () => go("options");
+$("oback").onclick = () => go("welcome");
+$("ogo").onclick = () => startJob("install");
+$("dgo").onclick = () => post({ cmd: "close" });
+$("ago").onclick = () => post({ cmd: "close" });
+$("auninstall").onclick = () => post({ cmd: "uninstallApp" });
+$("eclose").onclick = () => post({ cmd: "close" });
+$("eretry").onclick = () => { document.body.classList.remove("failed"); go(job === "install" ? "options" : "uconfirm"); };
+$("ucancel").onclick = () => post({ cmd: "close" });
+$("ugo").onclick = () => startJob("uninstall");
+$("uclose").onclick = () => post({ cmd: "close" });
+document.addEventListener("contextmenu", (e) => { if (!e.target.closest(".ip")) e.preventDefault(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && ["welcome", "about", "uconfirm", "udone", "error"].includes(page)) post({ cmd: "close" });
+  if ((e.ctrlKey && ["+", "-", "=", "0", "p", "f", "r"].includes(e.key.toLowerCase())) || e.key === "F5") e.preventDefault();
+});
+addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+
+window.aether = {
+  receive(m) {
+    switch (m.event) {
+      case "state": {
+        const first = !S;
+        render(m.state);
+        if (first) {
+          requestAnimationFrame(() => document.body.classList.add("ready"));
+          go({ install: "welcome", uninstall: "uconfirm", about: "about" }[m.state.mode] || "welcome");
+        }
+        break;
+      }
+      case "step": onStep(m); break;
+      case "finished": onFinished(m); break;
+      case "declined": onDeclined(); break;
+      case "copied": toast(m.ok ? "Copied" : "Couldn't copy"); break;
+    }
+  },
+};
+post({ cmd: "ready" });
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "host/core", "host/windows", "host/cli", "client/core"]
+members = ["protocol", "host/core", "host/windows", "host/cli", "host/installer", "client/core"]
 # Planned: "host/macos"
 
 [workspace.package]
