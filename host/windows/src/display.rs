@@ -138,3 +138,29 @@ fn realtime_gpu_scheduling() {
         println!("GPU scheduling priority: {class}");
     });
 }
+
+/// Is this display driven by an indirect display driver (a virtual display such as Zako VDD) rather
+/// than a GPU output? Indirect adapters are root-enumerated, so their hardware ID is not `PCI\...`.
+pub fn is_indirect(device_name: &str) -> bool {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    for i in 0.. {
+        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0) }.as_bool() {
+            break;
+        }
+        if String::from_utf16_lossy(&dd.DeviceName).trim_end_matches('\0') == device_name {
+            let id = String::from_utf16_lossy(&dd.DeviceID);
+            return !id.trim_end_matches('\0').to_ascii_uppercase().starts_with("PCI\\");
+        }
+    }
+    false
+}
+
+/// Is a window being moved or resized right now (the foreground thread is in its move/size loop)?
+/// On an indirect (virtual) display Windows draws the cursor into the desktop image for the whole
+/// of a window drag, so a cursor of our own on top would show twice.
+pub fn window_drag_active() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO, GUI_INMOVESIZE};
+    let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(0, &mut gi) }.is_ok() && (gi.flags.0 & GUI_INMOVESIZE.0) != 0
+}
