@@ -1,0 +1,238 @@
+//! The elevated half of setup: the steps themselves. Each step is reported to the window as a
+//! JSON line in the progress file: `{"step":"service","state":"active"}`, then `"done"` (with an
+//! optional `detail`) or `"error"` (with `error`), and finally `{"finished":true,"ok":…}`.
+//!
+//! Service work is not done here: the embedded `aether-host.exe` does it (`service install` /
+//! `service uninstall`), so the installer and the tray's "Run as service" share one code path.
+
+use crate::sys;
+use serde_json::json;
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The release `aether-host.exe` this setup installs (see build.rs).
+static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.exe"));
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn has_payload() -> bool {
+    PAYLOAD.len() > 1024 && PAYLOAD.starts_with(b"MZ")
+}
+
+pub struct InstallOptions {
+    pub shortcut: bool,
+}
+
+pub struct UninstallOptions {
+    pub remove_data: bool,
+}
+
+struct Progress(Option<std::fs::File>);
+
+impl Progress {
+    fn open(path: Option<&Path>) -> Progress {
+        Progress(path.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()))
+    }
+    fn send(&mut self, v: serde_json::Value) {
+        match &mut self.0 {
+            Some(f) => {
+                let _ = writeln!(f, "{v}");
+                let _ = f.flush();
+            }
+            None => println!("{v}"),
+        }
+    }
+    /// Run one step: report it active, then done (with what `f` returns) or failed.
+    fn step(&mut self, id: &str, f: impl FnOnce() -> Result<Option<String>, String>) -> Result<(), String> {
+        self.send(json!({ "step": id, "state": "active" }));
+        let started = Instant::now();
+        let r = f();
+        // Let each step be seen: a step that takes 5 ms would only flicker in the window.
+        if let Some(rest) = Duration::from_millis(450).checked_sub(started.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        match r {
+            Ok(detail) => {
+                self.send(json!({ "step": id, "state": "done", "detail": detail }));
+                Ok(())
+            }
+            Err(e) => {
+                self.send(json!({ "step": id, "state": "error", "error": e }));
+                Err(e)
+            }
+        }
+    }
+    fn finish(&mut self, r: &Result<(), String>) {
+        self.send(json!({ "finished": true, "ok": r.is_ok(), "error": r.as_ref().err() }));
+    }
+}
+
+/// `%ProgramFiles%\Aether\.setup`: where the embedded host is unpacked to run. Inside Program
+/// Files, so nothing running as the user can swap it before it runs as administrator.
+fn staging() -> PathBuf {
+    sys::install_dir().join(".setup")
+}
+
+fn unpack() -> Result<PathBuf, String> {
+    if !has_payload() {
+        return Err("This copy of Aether Setup was built without the Aether host inside it.".into());
+    }
+    let dir = staging();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let exe = dir.join("aether-host.exe");
+    std::fs::write(&exe, PAYLOAD).map_err(|e| format!("write {}: {e}", exe.display()))?;
+    Ok(exe)
+}
+
+/// Run `aether-host.exe args…` without a console; its last line of output on failure.
+fn host(exe: &Path, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("could not run {}: {e}", exe.display()))?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        let err = text(&out.stderr);
+        let err = if err.is_empty() { text(&out.stdout) } else { err };
+        let line = err.lines().last().unwrap_or("").trim_start_matches("Error: ").to_string();
+        Err(if line.is_empty() { format!("aether-host {} failed ({})", args.join(" "), out.status) } else { line })
+    }
+}
+
+/// Delete a file now, or at the next restart if it's in use.
+fn remove_file(p: &Path) {
+    if p.exists() && std::fs::remove_file(p).is_err() {
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+        let w = sys::wstr(&p.to_string_lossy());
+        unsafe {
+            let _ = MoveFileExW(windows::core::PCWSTR(w.as_ptr()), windows::core::PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+    }
+}
+
+fn com() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+}
+
+/// Copy this exe to `%ProgramFiles%\Aether\Aether.exe` (Start menu entry and uninstaller).
+fn copy_self() -> Result<(), String> {
+    let src = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dst = sys::app_exe();
+    if src.canonicalize().ok() == dst.canonicalize().ok() {
+        return Ok(());
+    }
+    if std::fs::copy(&src, &dst).is_err() {
+        // Open (e.g. the About window): move it aside, it goes at the next restart.
+        let old = dst.with_extension(format!("old-{}.exe", std::process::id()));
+        std::fs::rename(&dst, &old).map_err(|e| format!("replace {}: {e}", dst.display()))?;
+        remove_file(&old);
+        std::fs::copy(&src, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+    }
+    Ok(())
+}
+
+/// Ask the freshly installed host whether it answers, as the iPad's library does.
+fn probe() -> Result<Option<String>, String> {
+    let exe = aether_host_windows::service::installed_exe();
+    let until = Instant::now() + Duration::from_secs(25);
+    let mut last = String::new();
+    while Instant::now() < until {
+        match host(&exe, &["probe", "127.0.0.1:9777"]) {
+            Ok(out) if out.starts_with("online") => {
+                // "online, rtt 0.31 ms" → "0.31 ms"
+                let rtt = out.lines().next().and_then(|l| l.split("rtt ").nth(1)).map(str::to_string);
+                return Ok(rtt);
+            }
+            Ok(out) => last = out,
+            Err(e) => last = e,
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(format!("Aether is installed but did not answer on port 9777 ({}). The host log in C:\\ProgramData\\Aether says why.", last.trim()))
+}
+
+pub fn install(progress: Option<&Path>, opts: InstallOptions) -> bool {
+    com();
+    let mut p = Progress::open(progress);
+    let r = (|| {
+        let mut exe = PathBuf::new();
+        p.step("prepare", || {
+            exe = unpack()?;
+            Ok(None)
+        })?;
+        // Stops a running copy (upgrade), copies the host, registers the service, opens the
+        // firewall for the local network and starts it.
+        p.step("service", || host(&exe, &["service", "install"]).map(|_| None))?;
+        p.step("files", || {
+            copy_self()?;
+            sys::register_uninstaller()?;
+            if opts.shortcut {
+                sys::create_shortcut()?;
+            } else {
+                sys::remove_shortcut();
+            }
+            let _ = std::fs::remove_dir_all(staging());
+            Ok(None)
+        })?;
+        p.step("verify", probe)
+    })();
+    let _ = std::fs::remove_dir_all(staging());
+    p.finish(&r);
+    r.is_ok()
+}
+
+pub fn uninstall(progress: Option<&Path>, opts: UninstallOptions) -> bool {
+    let mut p = Progress::open(progress);
+    let r = (|| {
+        p.step("service", || {
+            // The embedded host, or the installed one if this copy has none.
+            let exe = unpack().or_else(|e| {
+                let installed = aether_host_windows::service::installed_exe();
+                if installed.exists() { Ok(installed) } else { Err(e) }
+            });
+            match exe {
+                Ok(exe) => host(&exe, &["service", "uninstall"]).map(|_| None),
+                Err(_) if !aether_host_windows::service::installed() => Ok(None), // nothing to remove
+                Err(e) => Err(e),
+            }
+        })?;
+        p.step("files", || {
+            sys::remove_shortcut();
+            sys::unregister_uninstaller();
+            let dir = sys::install_dir();
+            let _ = std::fs::remove_dir_all(staging());
+            remove_file(&dir.join("aether-host.exe"));
+            remove_file(&sys::app_exe());
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_lowercase();
+                    if name.starts_with("aether.old-") {
+                        remove_file(&e.path());
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(&dir); // only if empty
+            if opts.remove_data {
+                for d in aether_host_windows::paths::data_dirs() {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }
+            // This copy runs from the temp folder (see main): tidy it away at the next restart.
+            if let Ok(me) = std::env::current_exe() {
+                if me.starts_with(std::env::temp_dir()) {
+                    remove_file(&me);
+                }
+            }
+            Ok(None)
+        })
+    })();
+    p.finish(&r);
+    r.is_ok()
+}

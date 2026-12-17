@@ -105,6 +105,12 @@ impl Driver {
     }
 }
 
+/// Is the driver installed (its device interface present)? Needs no administrator rights,
+/// unlike opening it; the installer uses this.
+pub fn installed() -> bool {
+    interface_path().is_some()
+}
+
 /// Is the driver installed and answering?
 pub fn available() -> bool {
     Driver::open().is_ok()
