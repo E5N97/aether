@@ -110,6 +110,11 @@ struct AetherCommands: Commands {
                 Text("Fast").tag(1.5)
                 Text("Fastest").tag(2.2)
             }
+            Toggle("Share Clipboard with PC", isOn: Binding(
+                get: { center.session?.clipboard.isEnabled ?? ClipboardSync.enabled },
+                set: { on in
+                    if let s = center.session { s.clipboard.setEnabled(on) } else { UserDefaults.standard.set(on, forKey: ClipboardSync.enabledKey) }
+                }))
         }
     }
 

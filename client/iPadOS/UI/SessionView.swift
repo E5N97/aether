@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Full-bleed remote desktop. Chrome: the latency pill at the top and the glass orb in the
 /// corner, which morphs into the control bar.
@@ -54,6 +55,15 @@ struct SessionView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            if let t = session.clipboard.toast {
+                ClipboardToast(toast: t)
+                    .id(t.id)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(0.9)))
+                    .allowsHitTesting(false)
+            }
 
             if center.shortcutHints {
                 ShortcutHints()
@@ -230,6 +240,23 @@ struct SessionView: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .help(center.showHUD ? "Hide statistics (⌥⌘H)" : "Show statistics (⌥⌘H)")
+
+            if session.clipboard.isEnabled {
+                // The system paste control: reads the iPad clipboard without a permission
+                // prompt, sends it to the PC, then presses Ctrl+V there.
+                let clip = session.clipboard
+                PasteButton(supportedContentTypes: [.png, .image, .plainText]) { providers in
+                    ClipboardSync.load(providers) { p in
+                        Task { @MainActor in await clip.pasteToPC(p) }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonBorderShape(.circle)
+                .tint(.white)
+                .controlSize(.small)
+                .help("Paste the iPad's clipboard on the PC")
+                .accessibilityLabel("Paste to PC")
+            }
 
             if !Device.isPhone {
                 Button {

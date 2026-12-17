@@ -13,6 +13,7 @@ use aether_host_core::control as ctl;
 use aether_host_core::stats::Stage;
 use aether_host_core::{sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
 use aether_host_core::addrs;
+use aether_host_core::clipboard::{self as clip, ClipItem, EchoGuard, HostClipboard};
 use aether_host_windows::config::{auto_bitrate_mbps, Config};
 use aether_host_windows::{clock, display, input, paths, service, tray, vdd, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
@@ -165,6 +166,9 @@ enum Cmd {
         /// Write the received audio to this WAV file (48 kHz stereo s16), and report its level.
         #[arg(long, hide = true)]
         audio_out: Option<PathBuf>,
+        /// Check the shared clipboard both ways against this PC's clipboard (restored afterwards).
+        #[arg(long, hide = true)]
+        test_clipboard: bool,
     },
 }
 
@@ -296,14 +300,14 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Serve { enc, bind, fec, fec_min, service } => serve(enc, bind, fec, fec_min, service).await,
-        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out } => {
+        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out, test_clipboard } => {
             let mut mode = aether_client::Mode::default();
             if let Some(v) = virtual_display {
                 let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
                 let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
                 mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only };
             }
-            recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out)
+            recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out, test_clipboard)
         }
     }
 }
@@ -401,6 +405,8 @@ struct Host {
     current: Mutex<Option<Arc<Cancel>>>,
     /// One encoder pipeline at a time.
     pipeline: tokio::sync::Mutex<()>,
+    /// The PC clipboard (shared with clients that turn it on); None if it could not be watched.
+    clipboard: Option<Arc<dyn HostClipboard>>,
     /// Quitting / restarting: refuse new sessions.
     shutting_down: AtomicBool,
 }
@@ -480,6 +486,7 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
         service_host,
         current: Default::default(),
         pipeline: Default::default(),
+        clipboard: start_clipboard(),
         shutting_down: AtomicBool::new(false),
     });
     if service_host {
@@ -810,6 +817,36 @@ async fn session(
     let audio_frames = Arc::new(AtomicU64::new(0));
     let audio = start_audio(&mut send, conn, audio_frames.clone()).await; // PC sound → audio datagrams; None if unavailable
 
+    // From here on one task writes the control stream, so the clipboard can send acks too.
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
+    let writer = tokio::spawn(async move {
+        while let Some(m) = out_rx.recv().await {
+            if ctl::write(&mut send, m).await.is_err() {
+                break;
+            }
+        }
+        let _ = send.finish();
+    });
+    let (clip_tx, clip_rx) = tokio::sync::mpsc::unbounded_channel::<ClipEvent>();
+    let clipboard = host.clipboard.clone().map(|cb| tokio::spawn(clipboard_sync(cb, conn.clone(), out_tx.clone(), clip_tx.clone(), clip_rx)));
+    let uni_conn = conn.clone();
+    let uni_tx = clip_tx.clone();
+    let uni = tokio::spawn(async move {
+        // The device's clipboard arrives on unidirectional streams, one per copy.
+        while let Ok(mut s) = uni_conn.accept_uni().await {
+            let tx = uni_tx.clone();
+            tokio::spawn(async move {
+                match ctl::read_uni(&mut s).await {
+                    Ok(Msg::Clipboard(c)) => {
+                        let _ = tx.send(ClipEvent::Remote(c));
+                    }
+                    Ok(_) => {}
+                    Err(e) => println!("  clipboard from the device not received: {e:#}"),
+                }
+            });
+        }
+    });
+
     let force = pipeline.force_idr.clone();
     let draw_cursor = pipeline.draw_cursor.clone();
     let kf_requests = Arc::new(AtomicU64::new(0));
@@ -832,6 +869,12 @@ async fn session(
                 }
                 Ok(Msg::Stats(r)) => {
                     let _ = ev_tx.send(ControlEvent::Stats(r));
+                }
+                Ok(Msg::ClipboardMode(m)) => {
+                    let _ = clip_tx.send(ClipEvent::Mode(m.enabled));
+                }
+                Ok(Msg::Clipboard(c)) => {
+                    let _ = clip_tx.send(ClipEvent::Remote(c));
                 }
                 Ok(Msg::Disconnect(d)) => {
                     let why = if d.reason.is_empty() { "the client disconnected".to_string() } else { format!("the client disconnected: {}", d.reason) };
@@ -908,12 +951,21 @@ async fn session(
             _ = cancel.notify.notified() => {
                 let why = cancel.reason.lock().unwrap().clone();
                 println!("  {name}: {why}");
-                let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason: why.clone(), keep_session: false })).await;
+                let _ = out_tx.send(Msg::Disconnect(pb::Disconnect { reason: why.clone(), keep_session: false }));
                 break why;
             }
         }
     };
     control.abort();
+    uni.abort();
+    if let Some(c) = clipboard {
+        c.abort();
+    }
+    if let Some(cb) = &host.clipboard {
+        cb.set_listener(None);
+    }
+    drop(out_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(500), writer).await; // the goodbye goes out
     drop(audio);
     drop(pipeline);
     if let Some(vd) = virtual_display {
@@ -962,6 +1014,119 @@ async fn start_audio(
         Err(e) => {
             println!("  audio unavailable: {e}");
             None
+        }
+    }
+}
+
+/// Start watching the PC clipboard (once per host process). Clipboard sharing is optional.
+fn start_clipboard() -> Option<Arc<dyn HostClipboard>> {
+    match aether_host_windows::clipboard::WinClipboard::start() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            println!("clipboard sharing unavailable: {e:#}");
+            None
+        }
+    }
+}
+
+/// Clipboard traffic for one session.
+enum ClipEvent {
+    /// The device turned sharing on or off (`ClipboardMode`).
+    Mode(bool),
+    /// Another app on the PC changed the clipboard (empty: to something we cannot share).
+    Local(Vec<ClipItem>),
+    /// The device's clipboard.
+    Remote(pb::Clipboard),
+}
+
+/// Moves clipboard content between the PC and the device for one session. Clipboard reads and
+/// writes run on the clipboard thread (via blocking tasks), never on the media or input paths.
+async fn clipboard_sync(
+    cb: Arc<dyn HostClipboard>,
+    conn: aether_host_core::quinn::Connection,
+    out: tokio::sync::mpsc::UnboundedSender<Msg>,
+    tx: tokio::sync::mpsc::UnboundedSender<ClipEvent>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<ClipEvent>,
+) {
+    let mut guard = EchoGuard::default();
+    let mut enabled = false;
+    let mut seq = 0u64;
+    let mut newest_remote = 0u64;
+    let send = |items: Vec<ClipItem>, seq: &mut u64| {
+        if !clip::sendable(&items) {
+            println!("  clipboard → device skipped: {} is over the 32 MB limit", clip::describe(&items));
+            return;
+        }
+        *seq += 1;
+        println!("  clipboard → device: {}", clip::describe(&items));
+        let (conn, msg) = (conn.clone(), Msg::Clipboard(clip::message(*seq, items)));
+        // Own stream per copy; a big image takes as long as it takes without holding anything up.
+        tokio::spawn(async move {
+            if let Err(e) = ctl::write_uni(&conn, msg).await {
+                println!("  clipboard → device failed: {e:#}");
+            }
+        });
+    };
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            ClipEvent::Mode(on) if on == enabled => {}
+            ClipEvent::Mode(on) => {
+                enabled = on;
+                guard.forget();
+                if !on {
+                    cb.set_listener(None);
+                    println!("  clipboard sharing off");
+                    continue;
+                }
+                let t = tx.clone();
+                cb.set_listener(Some(Box::new(move |items| {
+                    let _ = t.send(ClipEvent::Local(items));
+                })));
+                // What is on the clipboard now, so the device's first paste already has it.
+                let c = cb.clone();
+                match tokio::task::spawn_blocking(move || c.read()).await {
+                    Ok(Ok(items)) if !items.is_empty() => {
+                        guard.should_send(&items);
+                        send(items, &mut seq);
+                    }
+                    Ok(Err(e)) => println!("  clipboard sharing on; PC clipboard not readable now: {e:#}"),
+                    _ => println!("  clipboard sharing on"),
+                }
+            }
+            ClipEvent::Local(items) if !enabled => drop(items),
+            ClipEvent::Local(items) if items.is_empty() => guard.forget(), // something unshareable
+            ClipEvent::Local(items) => {
+                if guard.should_send(&items) {
+                    send(items, &mut seq);
+                }
+            }
+            ClipEvent::Remote(c) => {
+                if c.seq <= newest_remote && newest_remote != 0 {
+                    continue; // a newer copy already arrived
+                }
+                newest_remote = c.seq;
+                let ok = if !enabled || !clip::sendable(&c.items) {
+                    println!("  clipboard from device ignored ({})", if enabled { "too large" } else { "sharing is off" });
+                    false
+                } else if !guard.is_new(&c.items) {
+                    true // the PC clipboard holds exactly this already
+                } else {
+                    let (c2, items) = (cb.clone(), c.items.clone());
+                    match tokio::task::spawn_blocking(move || c2.write(&items)).await {
+                        Ok(Ok(())) => {
+                            println!("  clipboard ← device: {}", clip::describe(&c.items));
+                            guard.remember(&c.items);
+                            true
+                        }
+                        Ok(Err(e)) => {
+                            println!("  clipboard ← device not set: {e:#}");
+                            false
+                        }
+                        Err(_) => false,
+                    }
+                };
+                let _ = out.send(Msg::ClipboardAck(pb::ClipboardAck { seq: c.seq, ok }));
+            }
         }
     }
 }
@@ -1019,6 +1184,9 @@ struct RecvState {
     quiet: bool,
     write_error: Option<String>,
     audio: RecvAudio,
+    /// Clipboard messages and acks from the host (--test-clipboard).
+    clips: Vec<pb::Clipboard>,
+    acks: Vec<(u64, bool)>,
 }
 
 /// Audio seen by the test receiver.
@@ -1106,6 +1274,14 @@ impl aether_client::Handler for RecvHandler {
         }
     }
 
+    fn clipboard(&mut self, clip: pb::Clipboard) {
+        self.0.lock().unwrap().clips.push(clip);
+    }
+
+    fn clipboard_ack(&mut self, seq: u64, ok: bool) {
+        self.0.lock().unwrap().acks.push((seq, ok));
+    }
+
     fn audio(&mut self, seq: u32, capture_us: u64, pcm: &[i16]) {
         self.0.lock().unwrap().audio.push(seq, capture_us, pcm);
     }
@@ -1138,7 +1314,8 @@ impl aether_client::Handler for RecvHandler {
     }
 }
 
-fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>, test_clipboard: bool) -> Result<()> {
     let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
     let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, audio: RecvAudio { keep: audio_out.is_some(), ..Default::default() }, ..Default::default() }));
     let cfg = aether_client::Config {
@@ -1151,6 +1328,7 @@ fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss
     };
     let session = aether_client::Session::start(cfg, RecvHandler(state.clone()));
     let stop_reports = AtomicBool::new(false);
+    let mut clip_result = None;
     std::thread::scope(|scope| -> Result<()> {
         // A synthetic StatsReport every second, as the iPad and iPhone apps send, so the host's
         // per-session log can be tested without a device. Decode/queue/render are 0 (nothing is
@@ -1203,12 +1381,133 @@ fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss
                 session.send(Msg::Stats(report));
             }
         });
+        if test_clipboard {
+            clip_result = Some(test_clipboard_both_ways(&session, &state));
+        }
         recv_body(&session, &state, seconds, test_input);
         stop_reports.store(true, Ordering::Relaxed);
         Ok(())
     })?;
     let st = session.stop();
-    recv_report(st, &state, seconds, out, audio_out)
+    recv_report(st, &state, seconds, out, audio_out)?;
+    match clip_result {
+        Some(Err(e)) => bail!("clipboard test failed: {e:#}"),
+        Some(Ok(())) => println!("CLIPBOARD ok"),
+        None => {}
+    }
+    Ok(())
+}
+
+/// `--test-clipboard`: run against a host on this PC. Saves this PC's clipboard (text / image),
+/// checks PC → device (set here, must arrive), device → PC (text, a PNG, 5 MB of text: each
+/// acked and then on the clipboard, never echoed back), and restores the saved clipboard.
+fn test_clipboard_both_ways(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>) -> Result<()> {
+    use aether_host_windows::clipboard::{decode_png, encode_png, has_bitmap, WinClipboard};
+    let pc = WinClipboard::start()?;
+    let saved = pc.read()?;
+    println!("clipboard test: saved this PC's clipboard ({})", clip::describe(&saved));
+    let result = (|| -> Result<()> {
+        let wait = |what: &str, ms: u64, f: &dyn Fn(&RecvState) -> bool| -> Result<()> {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                if f(&state.lock().unwrap()) {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            bail!("timed out waiting for {what}")
+        };
+        let text_of = |c: &pb::Clipboard| clip::item(&c.items, clip::MIME_TEXT).map(|i| String::from_utf8_lossy(&i.data).into_owned());
+        let nonce = clock::now_us();
+
+        // Turning sharing on brings the PC's current clipboard (if there is anything shareable).
+        wait("the stream to start", 5000, &|s| s.last_stats.width > 0 || s.stall_us != u64::MAX)?;
+        session.set_clipboard_enabled(true);
+        let initial = wait("the initial clipboard", 1500, &|s| !s.clips.is_empty());
+        println!("clipboard test: on connect: {}", if initial.is_ok() { clip::describe(&state.lock().unwrap().clips[0].items) } else { "nothing (empty or unshareable)".into() });
+
+        // PC → device: another app (this process) copies text.
+        let t0 = Instant::now();
+        let pc_text = format!("Aether PC → iPad {nonce}\r\nline two ✓");
+        pc.write(&[clip::text(pc_text.clone())])?;
+        wait("the PC's copy on the device", 3000, &|s| s.clips.iter().any(|c| text_of(c).as_deref() == Some(&pc_text.replace("\r\n", "\n"))))?;
+        println!("clipboard test: PC → device text OK ({:.0} ms incl. 60 ms debounce)", t0.elapsed().as_secs_f64() * 1000.0);
+
+        // PC → device: an image.
+        let rgba: Vec<u8> = (0..32 * 24).flat_map(|i| [(i * 7) as u8, (i / 3) as u8, 200, 255]).collect();
+        let png = encode_png(32, 24, &rgba, true)?;
+        pc.write(&[clip::png(png.clone())])?;
+        wait("the PC's image on the device", 3000, &|s| s.clips.iter().any(|c| clip::item(&c.items, clip::MIME_PNG).is_some_and(|i| i.data == png)))?;
+        println!("clipboard test: PC → device image OK");
+
+        let mut seq = 1000u64;
+        let mut device_to_pc = |items: Vec<ClipItem>, what: &str| -> Result<Duration> {
+            seq += 1;
+            let s = seq;
+            let n = state.lock().unwrap().clips.len();
+            let t0 = Instant::now();
+            if !session.send_clipboard(pb::Clipboard { seq: s, items }) {
+                bail!("{what}: refused by the client core");
+            }
+            wait(&format!("the host's ack for {what}"), 5000, &|st| st.acks.iter().any(|a| a.0 == s))?;
+            let rtt = t0.elapsed();
+            if !state.lock().unwrap().acks.iter().any(|a| *a == (s, true)) {
+                bail!("{what}: host could not set the clipboard");
+            }
+            // The host's own write must not come back as a "PC change".
+            std::thread::sleep(Duration::from_millis(400));
+            if state.lock().unwrap().clips.len() != n {
+                bail!("{what}: echoed back to the device");
+            }
+            Ok(rtt)
+        };
+
+        // Device → PC: text.
+        let dev_text = format!("Aether iPad → PC {nonce}\nGrüße 👋");
+        let rtt = device_to_pc(vec![clip::text(dev_text.clone())], "text")?;
+        let now = pc.read()?;
+        let got = clip::item(&now, clip::MIME_TEXT).map(|i| String::from_utf8_lossy(&i.data).into_owned());
+        if got.as_deref() != Some(dev_text.as_str()) {
+            bail!("device text not on the PC clipboard (found {got:?})");
+        }
+        println!("clipboard test: device → PC text OK (ack after {:.1} ms)", rtt.as_secs_f64() * 1000.0);
+
+        // Device → PC: a PNG, which must be on the clipboard as PNG (and CF_DIB for other apps).
+        let rgba: Vec<u8> = (0..16 * 16).flat_map(|i| [255, (i * 16) as u8, 0, 255]).collect();
+        let png = encode_png(16, 16, &rgba, true)?;
+        let rtt = device_to_pc(vec![clip::png(png.clone())], "image")?;
+        let now = pc.read()?;
+        let img = clip::item(&now, clip::MIME_PNG).ok_or_else(|| anyhow::anyhow!("no image on the PC clipboard"))?;
+        if decode_png(&img.data)?.2 != rgba {
+            bail!("the PC clipboard image differs");
+        }
+        if !has_bitmap() {
+            bail!("the image is not on the clipboard as a bitmap (CF_DIB) too");
+        }
+        println!("clipboard test: device → PC image OK (ack after {:.1} ms)", rtt.as_secs_f64() * 1000.0);
+
+        // Device → PC: 5 MB of text (big transfers must not need anything special).
+        let big: String = (0..5 * 1024 * 1024 / 64).map(|i| format!("{i:08} the quick brown fox jumps over the lazy dog, Aether\n")).collect();
+        let rtt = device_to_pc(vec![clip::text(big.clone())], "5 MB of text")?;
+        let now = pc.read()?;
+        if clip::item(&now, clip::MIME_TEXT).map(|i| i.data.len()) != Some(big.len()) {
+            bail!("the 5 MB text did not arrive whole");
+        }
+        println!("clipboard test: device → PC {:.1} MB text OK (ack after {:.0} ms)", big.len() as f64 / 1048576.0, rtt.as_secs_f64() * 1000.0);
+
+        // Over the cap: refused locally, never sent.
+        if session.send_clipboard(pb::Clipboard { seq: 99_999, items: vec![clip::png(vec![0; clip::MAX_CLIPBOARD_BYTES + 1])] }) {
+            bail!("a 32 MB+ clipboard was accepted");
+        }
+        println!("clipboard test: over 32 MB refused OK");
+        Ok(())
+    })();
+    // Put the user's clipboard back (what can be shared: text and image).
+    if !saved.is_empty() {
+        pc.write(&saved)?;
+        println!("clipboard test: restored the PC's clipboard");
+    }
+    result
 }
 
 /// Optional input test, then wait out the session (or until it fails).

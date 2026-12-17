@@ -2,6 +2,7 @@
 //! protobuf control channel, the datagram video sender, and p50/p95 stats.
 
 pub mod addrs;
+pub mod clipboard;
 pub mod control;
 pub mod sender;
 pub mod stats;

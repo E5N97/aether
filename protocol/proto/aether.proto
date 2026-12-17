@@ -13,12 +13,14 @@ message Envelope {
     VideoConfig video_config = 14;
     KeyframeRequest keyframe_request = 15;
     InputEvent input = 16;
-    ClipboardUpdate clipboard = 17;
+    Clipboard clipboard = 17;        // rides its own unidirectional stream, see Clipboard
     AudioConfig audio_config = 18;
     StatsReport stats = 19;
     Disconnect disconnect = 20;
     HostInfo host_info = 21;
     CursorMode cursor_mode = 22;
+    ClipboardAck clipboard_ack = 23;
+    ClipboardMode clipboard_mode = 24;
   }
 }
 
@@ -158,7 +160,23 @@ message Gamepad {
   float lx = 3; float ly = 4; float rx = 5; float ry = 6; float lt = 7; float rt = 8;
 }
 
-message ClipboardUpdate { string text = 1; bytes png = 2; uint64 seq = 3; }
+// Two-way clipboard. Either side sends its clipboard when it changes. The content travels on a
+// fresh unidirectional QUIC stream per transfer (same u32 BE length + Envelope framing), so a
+// multi-MB image never holds up input on the control stream. Item data is capped at 32 MiB per
+// message; bigger content is skipped (and logged), never fatal.
+message Clipboard {
+  uint64 seq = 1;               // sender's counter; echoed in ClipboardAck
+  repeated ClipItem items = 2;  // representations of one copy, best first
+}
+// mime: "text/plain" (UTF-8), "image/png", optionally "text/html".
+message ClipItem { string mime = 1; bytes data = 2; }
+// Host → client on the control stream, once a client's Clipboard is on the PC's clipboard
+// (ok = false: it could not be set). The iPad holds a paste keystroke until then.
+message ClipboardAck { uint64 seq = 1; bool ok = 2; }
+// Client → host on the control stream: share the clipboard or not (sent at session start and
+// when the setting changes). The host sends nothing until it has seen enabled = true, and then
+// sends its current clipboard at once, so the first paste on the device works.
+message ClipboardMode { bool enabled = 1; }
 
 message AudioConfig { uint32 sample_rate = 1; uint32 channels = 2; uint32 frame_ms = 3; }
 

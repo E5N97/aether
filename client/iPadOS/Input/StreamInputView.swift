@@ -400,14 +400,86 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
             return true
         }
         if !down, swallowed.remove(k.keyCode) != nil { return true }
+        if down, k.keyCode == .keyboardV, isPasteChord(k.modifierFlags) {
+            // ⌘V (or Ctrl+V with ⌘ not swapped) that iPadOS did not route to `paste(_:)`.
+            if CACurrentMediaTime() - lastPasteChord < 0.3 {
+                swallowed.insert(k.keyCode)   // `paste(_:)` already pasted for this press
+                return true
+            }
+            lastPasteChord = CACurrentMediaTime()
+            let usage = map(UInt32(k.keyCode.rawValue))
+            heldKeys[k.keyCode] = usage
+            syncThenSend([(usage, true)])
+            return true
+        }
         if down {
             let usage = map(UInt32(k.keyCode.rawValue))
             heldKeys[k.keyCode] = usage
-            pipeline?.key(usage, down: true, modifiers: 0)
+            send(usage, down: true)
         } else if let usage = heldKeys.removeValue(forKey: k.keyCode) {
-            pipeline?.key(usage, down: false, modifiers: 0)   // the same key that went down
+            send(usage, down: false)   // the same key that went down
         }
         return true
+    }
+
+    // MARK: paste (shared clipboard)
+
+    /// Keys held back while the iPad's clipboard travels to the PC, sent in order afterwards.
+    private var holding = false
+    private var held: [(UInt32, Bool)] = []
+    private var lastPasteChord = 0.0
+
+    private func send(_ usage: UInt32, down: Bool) {
+        if holding { held.append((usage, down)) } else { pipeline?.key(usage, down: down, modifiers: 0) }
+    }
+
+    /// The key chord that means "paste" on the PC: ⌘V when ⌘ acts as Ctrl, else Ctrl+V.
+    private func isPasteChord(_ flags: UIKeyModifierFlags) -> Bool {
+        let m = flags.intersection([.command, .control, .alternate])
+        return swapCommandControl ? m == .command : m == .control
+    }
+
+    /// Send `keys`, first bringing the PC's clipboard up to date if the iPad copied something
+    /// new; then the keys wait for the PC's ack (≈ one round trip, at most ~0.3 s for text).
+    /// Keys pressed meanwhile queue behind them, so ⌘ let go early still pastes.
+    private func syncThenSend(_ keys: [(UInt32, Bool)]) {
+        guard !holding, let clip = SessionCenter.shared.session?.clipboard, clip.needsSync,
+              let pending = clip.readPasteboard() else {
+            for (u, d) in keys { send(u, down: d) }
+            return
+        }
+        holding = true
+        held = keys
+        Task { @MainActor [weak self] in
+            _ = await clip.send(pending)
+            self?.releaseHeld()
+        }
+    }
+
+    private func releaseHeld() {
+        holding = false
+        let keys = held
+        held = []
+        for (u, d) in keys { pipeline?.key(u, down: d, modifiers: 0) }
+    }
+
+    /// ⌘V and Edit ▸ Paste arrive here as a user-initiated paste, so reading the pasteboard does
+    /// not make iPadOS ask for permission. (Only while ⌘ acts as Ctrl: otherwise ⌘V is the PC's
+    /// Win+V.)
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) {
+            return swapCommandControl && (SessionCenter.shared.session?.clipboard.isEnabled ?? false)
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if CACurrentMediaTime() - lastPasteChord < 0.3 { return }
+        lastPasteChord = CACurrentMediaTime()
+        // From the keyboard, ⌘ (Ctrl on the PC) is already down; from the menu, press Ctrl too.
+        let ctrlHeld = heldKeys.values.contains(0xE0) || heldKeys.values.contains(0xE4)
+        let v: UInt32 = 0x19
+        syncThenSend(ctrlHeld ? [(v, true), (v, false)] : [(0xE0, true), (v, true), (v, false), (0xE0, false)])
     }
 
     private func map(_ usage: UInt32) -> UInt32 {

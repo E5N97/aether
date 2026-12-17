@@ -43,7 +43,7 @@ final class StreamPipeline: @unchecked Sendable {
     /// Size of the video stream in pixels (main actor), for mapping touches onto the PC display.
     var videoSize = CGSize.zero
 
-    func connect(address: String, options: AetherOptions, deviceName: String, onEvent: @escaping EventHandler) {
+    func connect(address: String, options: AetherOptions, deviceName: String, clipboard: Bool, onEvent: @escaping EventHandler) {
         precondition(handle == nil)
         self.onEvent = onEvent
         let ctx = Unmanaged.passUnretained(self).toOpaque()
@@ -65,6 +65,54 @@ final class StreamPipeline: @unchecked Sendable {
                 guard let ctx, let pcm else { return }
                 Unmanaged<StreamPipeline>.fromOpaque(ctx).takeUnretainedValue().audio.push(seq: seq, pcm: pcm, frames: Int(frames))
             }
+            // The PC's clipboard, and acks for ours.
+            aether_set_clipboard_callback(handle) { ctx, kind, seq, mimes, data, lens, count in
+                guard let ctx else { return }
+                var items: [(String, Data)] = []
+                for i in 0..<count {
+                    guard let m = mimes?[i], let len = lens?[i] else { continue }
+                    let bytes = data?[i].map { Data(bytes: $0, count: len) } ?? Data()
+                    items.append((String(cString: m), bytes))
+                }
+                Unmanaged<StreamPipeline>.fromOpaque(ctx).takeUnretainedValue().onClipboard?(kind, seq, items)
+            }
+            aether_set_clipboard_enabled(handle, clipboard)
+        }
+    }
+
+    /// The PC's clipboard (kind AETHER_CLIPBOARD_CONTENT) and acks, on the network thread.
+    /// Set before `connect`.
+    var onClipboard: (@Sendable (_ kind: Int32, _ seq: UInt64, _ items: [(String, Data)]) -> Void)?
+
+    func setClipboardEnabled(_ on: Bool) {
+        if let handle { aether_set_clipboard_enabled(handle, on) }
+    }
+
+    /// Send the iPad's clipboard (copied by the core before this returns). False: nothing sent
+    /// (no session, or over 32 MB).
+    func sendClipboard(seq: UInt64, items: [(String, Data)]) -> Bool {
+        guard let handle, !items.isEmpty else { return false }
+        let mimes = items.map { strdup($0.0) }
+        defer { mimes.forEach { free($0) } }
+        let cMimes: [UnsafePointer<CChar>?] = mimes.map { $0.map { UnsafePointer($0) } }
+        let lens = items.map { $0.1.count }
+        return Self.withPointers(items.map(\.1)[...], []) { ptrs in
+            cMimes.withUnsafeBufferPointer { m in
+                ptrs.withUnsafeBufferPointer { d in
+                    lens.withUnsafeBufferPointer { l in
+                        aether_send_clipboard(handle, seq, m.baseAddress, d.baseAddress, l.baseAddress, items.count)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Byte pointers to every `Data`, valid inside `body` (no copies).
+    private static func withPointers<R>(_ datas: ArraySlice<Data>, _ acc: [UnsafePointer<UInt8>?],
+                                        _ body: ([UnsafePointer<UInt8>?]) -> R) -> R {
+        guard let first = datas.first else { return body(acc) }
+        return first.withUnsafeBytes { raw in
+            withPointers(datas.dropFirst(), acc + [raw.bindMemory(to: UInt8.self).baseAddress], body)
         }
     }
 
@@ -72,7 +120,10 @@ final class StreamPipeline: @unchecked Sendable {
     /// that blocks until the network thread has exited (≈ 100 ms).
     func detach() -> Unchecked<OpaquePointer>? {
         defer { handle = nil }
-        if let handle { aether_set_audio_callback(handle, nil) }
+        if let handle {
+            aether_set_audio_callback(handle, nil)
+            aether_set_clipboard_callback(handle, nil)
+        }
         audio.stop()
         return handle.map(Unchecked.init)
     }
@@ -191,6 +242,8 @@ final class StreamSession {
     private(set) var videoLabel = ""
     private(set) var fingerprint = ""
     @ObservationIgnored let pipeline = StreamPipeline()
+    /// The shared clipboard for this session.
+    let clipboard: ClipboardSync
     @ObservationIgnored private var hudTimer: Timer?
     @ObservationIgnored private var ticks = 0
     /// The pill's two figures, averaged and refreshed every 5 s so they can be read at a glance
@@ -208,6 +261,7 @@ final class StreamSession {
         self.address = address ?? host.address
         self.path = host.pathKind(address ?? host.address)
         self.demo = demo
+        self.clipboard = ClipboardSync()
     }
 
     /// The stream size this device asks for, in the orientation it will be used.
@@ -250,7 +304,12 @@ final class StreamSession {
         handshakeDone = false
         pipeline.telemetry.setPath(path)
         let screen = currentScreen
-        pipeline.connect(address: address, options: Self.options(for: host, screen: screen), deviceName: DeviceModel.name) { [weak self] kind, text, stats in
+        clipboard.attach(pipeline)
+        pipeline.onClipboard = { [clipboard] kind, seq, items in
+            Task { @MainActor in clipboard.handle(kind: kind, seq: seq, items: items) }
+        }
+        pipeline.connect(address: address, options: Self.options(for: host, screen: screen), deviceName: DeviceModel.name,
+                         clipboard: clipboard.isEnabled) { [weak self] kind, text, stats in
             Task { @MainActor in self?.handle(kind, text, stats) }
         }
         ticks = 0
@@ -285,6 +344,7 @@ final class StreamSession {
         hudTimer?.invalidate()
         hudTimer = nil
         started = false
+        clipboard.sessionEnded()
         guard demo == nil, let h = pipeline.detach() else { return }
         let p = pipeline   // must outlive the core thread, which calls back into it
         Task.detached(priority: .userInitiated) {

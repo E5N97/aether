@@ -101,12 +101,24 @@ pub trait Handler: Send + 'static {
     /// normally 5 ms (240 sample frames). `seq` increments by one per frame, so a gap means loss.
     /// `capture_us` is the host clock. Valid only for the duration of the call.
     fn audio(&mut self, _seq: u32, _capture_us: u64, _pcm: &[i16]) {}
+    /// The PC's clipboard changed (or its current content, once sharing is switched on).
+    /// Older transfers that arrive after a newer one are already dropped.
+    fn clipboard(&mut self, _clip: pb::Clipboard) {}
+    /// The host has put the client's clipboard `seq` on the PC's clipboard (`ok`), or could not.
+    fn clipboard_ack(&mut self, _seq: u64, _ok: bool) {}
 }
 
 enum Cmd {
     Keyframe,
     Control(Msg),
+    Clipboard(pb::Clipboard),
     Stop,
+}
+
+/// What the host sent besides video and audio, for the session loop.
+enum Incoming {
+    Clipboard(pb::Clipboard),
+    Ack(u64, bool),
 }
 
 pub struct Session {
@@ -146,6 +158,21 @@ impl Session {
     /// Send a control-stream message (input events, clipboard, …).
     pub fn send(&self, msg: Msg) {
         let _ = self.cmd.send(Cmd::Control(msg));
+    }
+
+    /// Share the clipboard with the host (also announces that this client understands it).
+    /// Until this is called with `true`, the host sends no clipboard.
+    pub fn set_clipboard_enabled(&self, enabled: bool) {
+        self.send(Msg::ClipboardMode(pb::ClipboardMode { enabled }));
+    }
+
+    /// Send clipboard content on its own stream (never delays input). Content over
+    /// [`aether_protocol::clipboard::MAX_CLIPBOARD_BYTES`] is refused here: returns false.
+    pub fn send_clipboard(&self, clip: pb::Clipboard) -> bool {
+        if !aether_protocol::clipboard::sendable(&clip.items) {
+            return false;
+        }
+        self.cmd.send(Cmd::Clipboard(clip)).is_ok()
     }
 
     /// Disconnect, wait for the session thread, return the final counters.
@@ -255,16 +282,37 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
     stats.stream_fps = vc.fps;
     h.event(Event::Video(&vc));
 
-    // Host → client control messages (none acted on yet). Its end means the host hung up.
+    // Host → client control messages. Its end means the host hung up.
+    let (in_tx, mut incoming) = mpsc::unbounded_channel::<Incoming>();
+    let tx = in_tx.clone();
     let mut control = tokio::spawn(async move {
         loop {
             match ctl::read(&mut recv).await {
                 Ok(Msg::Disconnect(d)) => return d.reason,
+                Ok(Msg::ClipboardAck(a)) => {
+                    let _ = tx.send(Incoming::Ack(a.seq, a.ok));
+                }
+                Ok(Msg::Clipboard(c)) => {
+                    let _ = tx.send(Incoming::Clipboard(c));
+                }
                 Ok(_) => {}
                 Err(e) => return format!("control stream closed: {e}"),
             }
         }
     });
+    // The host's clipboard arrives on unidirectional streams, one per copy.
+    let uni_conn = conn.clone();
+    let uni = tokio::spawn(async move {
+        while let Ok(mut s) = uni_conn.accept_uni().await {
+            let tx = in_tx.clone();
+            tokio::spawn(async move {
+                if let Ok(Msg::Clipboard(c)) = ctl::read_uni(&mut s).await {
+                    let _ = tx.send(Incoming::Clipboard(c));
+                }
+            });
+        }
+    });
+    let mut newest_clip = 0u64;
 
     let mut reasm = Reassembler::new(vc.stream_id as u16, 4);
     let mut pcm: Vec<i16> = Vec::with_capacity(audio::AUDIO_FRAME_SAMPLES * audio::AUDIO_CHANNELS as usize);
@@ -323,7 +371,20 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                     stats.keyframe_requests += 1;
                 }
                 Some(Cmd::Control(m)) => ctl::write(&mut send, m).await?,
+                Some(Cmd::Clipboard(c)) => {
+                    let conn = conn.clone();
+                    tokio::spawn(async move { let _ = ctl::write_uni(&conn, Msg::Clipboard(c)).await; });
+                }
                 Some(Cmd::Stop) | None => break Ok(()),
+            },
+            Some(i) = incoming.recv() => match i {
+                Incoming::Ack(seq, ok) => h.clipboard_ack(seq, ok),
+                // Transfers run side by side; one that finishes after a newer copy is stale.
+                Incoming::Clipboard(c) if c.seq > newest_clip || newest_clip == 0 => {
+                    newest_clip = c.seq;
+                    h.clipboard(c);
+                }
+                Incoming::Clipboard(_) => {}
             },
             reason = &mut control => break Err(anyhow::anyhow!("host ended the session: {}", reason.unwrap_or_default())),
             _ = tick.tick() => {
@@ -335,6 +396,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
 
     fill(stats, &reasm, &cfg, &conn);
     control.abort();
+    uni.abort();
     let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason: "client closed".into(), keep_session: false })).await;
     conn.close(0u32.into(), b"bye");
     // Let the CONNECTION_CLOSE leave the socket before the runtime goes away.
