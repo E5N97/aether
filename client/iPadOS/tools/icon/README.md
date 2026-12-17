@@ -1,8 +1,9 @@
 # App icon
 
 `App/AppIcon.icon` is an Icon Composer document (open it in Xcode's Icon Composer to edit).
-Layers, top to bottom: the glass "A" (`Assets/A.svg`), the crossed spears (`Assets/spears.svg`),
-on a crimson gradient fill. iOS renders the Liquid Glass and the Dark, Tinted and Clear looks itself.
+One glass layer, the azure phoenix (`Assets/Phoenix.png`, 1024 px, transparent), on a deep navy
+gradient fill. The phoenix was lifted off its white background by colour-to-alpha against white,
+keeping enclosed highlights opaque and trimming the soft outer glow. iOS renders the Liquid Glass and the Dark, Tinted and Clear looks itself.
 
 `AppIcon-1024.png` is the Default rendition, flattened, for places outside iOS
 (the Windows host's .ico). Re-export after changing the icon:
