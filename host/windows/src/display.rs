@@ -159,8 +159,15 @@ pub fn is_indirect(device_name: &str) -> bool {
 /// Is a window being moved or resized right now (the foreground thread is in its move/size loop)?
 /// On an indirect (virtual) display Windows draws the cursor into the desktop image for the whole
 /// of a window drag, so a cursor of our own on top would show twice.
+/// Requires the primary mouse button to be held as well: a drag cannot outlive it, whatever the
+/// move/size flag says.
 pub fn window_drag_active() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO, GUI_INMOVESIZE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GetSystemMetrics, GUITHREADINFO, GUI_INMOVESIZE, SM_SWAPBUTTON};
+    let primary = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    if unsafe { GetAsyncKeyState(primary.0 as i32) } as u16 & 0x8000 == 0 {
+        return false;
+    }
     let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     unsafe { GetGUIThreadInfo(0, &mut gi) }.is_ok() && (gi.flags.0 & GUI_INMOVESIZE.0) != 0
 }
