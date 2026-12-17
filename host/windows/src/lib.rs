@@ -3,6 +3,7 @@
 
 pub mod amf;
 pub mod audio;
+pub mod clipboard;
 pub mod capture;
 pub mod config;
 pub mod convert;

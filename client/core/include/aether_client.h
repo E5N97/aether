@@ -71,6 +71,24 @@ void aether_request_keyframe(AetherSession *session);
 typedef void (*AetherAudioCallback)(void *ctx, uint32_t seq, uint64_t capture_us, const int16_t *pcm, size_t frames);
 void aether_set_audio_callback(AetherSession *s, AetherAudioCallback cb);
 
+// Shared clipboard. Items are "text/plain" (UTF-8), "image/png" (and maybe "text/html").
+enum {
+    AETHER_CLIPBOARD_CONTENT = 1,  // the PC's clipboard: count items
+    AETHER_CLIPBOARD_ACK = 2,      // the PC's clipboard now holds our `seq` (count 0)
+    AETHER_CLIPBOARD_FAILED = 3,   // the host could not set it (count 0)
+};
+// Item i: mimes[i] (NUL-terminated), data[i] of lens[i] bytes; valid only during the callback.
+// Runs on the network thread with the ctx given to aether_connect. NULL = off.
+typedef void (*AetherClipboardCallback)(void *ctx, int32_t kind, uint64_t seq, const char *const *mimes,
+                                        const uint8_t *const *data, const size_t *lens, size_t count);
+void aether_set_clipboard_callback(AetherSession *s, AetherClipboardCallback cb);
+// Share the clipboard or not. The host sends nothing until it is on, then its current clipboard.
+void aether_set_clipboard_enabled(AetherSession *s, bool enabled);
+// Send the device's clipboard (copied before returning; own stream, never delays input). The
+// host answers AETHER_CLIPBOARD_ACK/FAILED with `seq`. false: nothing sent (empty or > 32 MiB).
+bool aether_send_clipboard(AetherSession *s, uint64_t seq, const char *const *mimes, const uint8_t *const *data,
+                           const size_t *lens, size_t count);
+
 // One second of client statistics (ms unless noted); the host logs them per session.
 typedef struct AetherClientStats {
     float host_ms, host_p95_ms;       // capture -> encoded on the PC

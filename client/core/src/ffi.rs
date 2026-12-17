@@ -32,18 +32,34 @@ pub type EventCb = extern "C" fn(ctx: *mut c_void, kind: i32, text: *const c_cha
 /// `pcm` holds `frames` × 2 interleaved s16 samples (stereo, 48 kHz).
 pub type AudioCb = extern "C" fn(ctx: *mut c_void, seq: u32, capture_us: u64, pcm: *const i16, frames: usize);
 
+pub const AETHER_CLIPBOARD_CONTENT: i32 = 1; //  the PC clipboard: count items
+pub const AETHER_CLIPBOARD_ACK: i32 = 2; //      the host put our clipboard `seq` on the PC (count 0)
+pub const AETHER_CLIPBOARD_FAILED: i32 = 3; //   the host could not (count 0)
+/// Clipboard from the host, or an ack. Item i: `mimes[i]` (NUL-terminated), `data[i]` of `lens[i]`
+/// bytes. All valid only during the call.
+pub type ClipboardCb = extern "C" fn(
+    ctx: *mut c_void,
+    kind: i32,
+    seq: u64,
+    mimes: *const *const c_char,
+    data: *const *const u8,
+    lens: *const usize,
+    count: usize,
+);
+
 struct Ctx(*mut c_void);
 // The context pointer is owned by the caller, who promises it outlives the session.
 unsafe impl Send for Ctx {}
 
-/// The audio callback, settable at any time from any thread (0 = none).
-type AudioSlot = Arc<AtomicUsize>;
+/// A callback (audio, clipboard), settable at any time from any thread (0 = none).
+type CbSlot = Arc<AtomicUsize>;
 
 struct FfiHandler {
     ctx: Ctx,
     on_frame: FrameCb,
     on_event: EventCb,
-    on_audio: AudioSlot,
+    on_audio: CbSlot,
+    on_clipboard: CbSlot,
     last: Stats,
 }
 
@@ -51,6 +67,14 @@ impl FfiHandler {
     fn emit(&self, kind: i32, text: &str, stats: &Stats) {
         let c = CString::new(text.replace('\0', " ")).unwrap_or_default();
         (self.on_event)(self.ctx.0, kind, c.as_ptr(), stats);
+    }
+}
+
+impl FfiHandler {
+    fn clipboard_cb(&self) -> Option<ClipboardCb> {
+        let p = self.on_clipboard.load(Ordering::Acquire);
+        // SAFETY: only ever stored from a valid `ClipboardCb` in `aether_set_clipboard_callback`.
+        (p != 0).then(|| unsafe { std::mem::transmute::<usize, ClipboardCb>(p) })
     }
 }
 
@@ -74,6 +98,22 @@ impl Handler for FfiHandler {
             // SAFETY: only ever stored from a valid `AudioCb` in `aether_set_audio_callback`.
             let cb: AudioCb = unsafe { std::mem::transmute::<usize, AudioCb>(p) };
             cb(self.ctx.0, seq, capture_us, pcm.as_ptr(), pcm.len() / 2);
+        }
+    }
+
+    fn clipboard(&mut self, clip: pb::Clipboard) {
+        let Some(cb) = self.clipboard_cb() else { return };
+        let mimes: Vec<CString> = clip.items.iter().map(|i| CString::new(i.mime.replace('\0', "")).unwrap_or_default()).collect();
+        let mime_ptrs: Vec<*const c_char> = mimes.iter().map(|m| m.as_ptr()).collect();
+        let data: Vec<*const u8> = clip.items.iter().map(|i| i.data.as_ptr()).collect();
+        let lens: Vec<usize> = clip.items.iter().map(|i| i.data.len()).collect();
+        cb(self.ctx.0, AETHER_CLIPBOARD_CONTENT, clip.seq, mime_ptrs.as_ptr(), data.as_ptr(), lens.as_ptr(), clip.items.len());
+    }
+
+    fn clipboard_ack(&mut self, seq: u64, ok: bool) {
+        if let Some(cb) = self.clipboard_cb() {
+            let kind = if ok { AETHER_CLIPBOARD_ACK } else { AETHER_CLIPBOARD_FAILED };
+            cb(self.ctx.0, kind, seq, std::ptr::null(), std::ptr::null(), std::ptr::null(), 0);
         }
     }
 
@@ -104,7 +144,7 @@ impl Handler for FfiHandler {
 }
 
 /// Opaque session handle.
-pub struct AetherSession(Session, AudioSlot);
+pub struct AetherSession(Session, CbSlot, CbSlot);
 
 /// What to stream. Zero width/height = the host display as it is.
 #[repr(C)]
@@ -156,9 +196,10 @@ pub unsafe extern "C" fn aether_connect(
         only_display: o.only_display,
     };
     let cfg = Config { addr, display: o.display, device_name, os: "iPadOS".into(), loss: None, mode };
-    let on_audio = AudioSlot::default();
-    let h = FfiHandler { ctx: Ctx(ctx), on_frame, on_event, on_audio: on_audio.clone(), last: Stats::default() };
-    Box::into_raw(Box::new(AetherSession(Session::start(cfg, h), on_audio)))
+    let on_audio = CbSlot::default();
+    let on_clipboard = CbSlot::default();
+    let h = FfiHandler { ctx: Ctx(ctx), on_frame, on_event, on_audio: on_audio.clone(), on_clipboard: on_clipboard.clone(), last: Stats::default() };
+    Box::into_raw(Box::new(AetherSession(Session::start(cfg, h), on_audio, on_clipboard)))
 }
 
 /// Receive audio frames (48 kHz stereo s16, 5 ms each) through `cb`, called on the network
@@ -172,6 +213,67 @@ pub unsafe extern "C" fn aether_set_audio_callback(s: *mut AetherSession, cb: Op
     if let Some(s) = s.as_ref() {
         s.1.store(cb.map_or(0, |f| f as usize), Ordering::Release);
     }
+}
+
+/// Receive the PC's clipboard, and acks for `aether_send_clipboard`, through `cb` (network
+/// thread, `ctx` from `aether_connect`). NULL turns it off. Thread-safe; set it right after
+/// `aether_connect`.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_set_clipboard_callback(s: *mut AetherSession, cb: Option<ClipboardCb>) {
+    if let Some(s) = s.as_ref() {
+        s.2.store(cb.map_or(0, |f| f as usize), Ordering::Release);
+    }
+}
+
+/// Share the clipboard with the host or stop. Call it after `aether_connect` (the host sends
+/// nothing until it is on, then its current clipboard at once) and whenever the setting changes.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_set_clipboard_enabled(s: *mut AetherSession, enabled: bool) {
+    if let Some(s) = s.as_ref() {
+        s.0.set_clipboard_enabled(enabled);
+    }
+}
+
+/// Send the device's clipboard: `count` items, item i = `mimes[i]` ("text/plain" UTF-8,
+/// "image/png", …) with `lens[i]` bytes at `data[i]`. Copied before returning; it travels on its
+/// own stream, so input is never delayed. The host answers with AETHER_CLIPBOARD_ACK (or _FAILED)
+/// carrying `seq` once the PC's clipboard holds it. Returns false (nothing sent) when the items
+/// total more than 32 MiB, or there are none.
+///
+/// # Safety
+/// `s` must come from `aether_connect`; the arrays must hold `count` valid entries.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_clipboard(
+    s: *mut AetherSession,
+    seq: u64,
+    mimes: *const *const c_char,
+    data: *const *const u8,
+    lens: *const usize,
+    count: usize,
+) -> bool {
+    let Some(s) = s.as_ref() else { return false };
+    if count == 0 || mimes.is_null() || data.is_null() || lens.is_null() {
+        return false;
+    }
+    let (mimes, data, lens) = (std::slice::from_raw_parts(mimes, count), std::slice::from_raw_parts(data, count), std::slice::from_raw_parts(lens, count));
+    if lens.iter().sum::<usize>() > aether_protocol::clipboard::MAX_CLIPBOARD_BYTES {
+        return false; // don't copy 100 MB only to refuse it
+    }
+    let mut items = Vec::with_capacity(count);
+    for i in 0..count {
+        if mimes[i].is_null() || (data[i].is_null() && lens[i] > 0) {
+            return false;
+        }
+        let bytes = if lens[i] == 0 { Vec::new() } else { std::slice::from_raw_parts(data[i], lens[i]).to_vec() };
+        items.push(pb::ClipItem { mime: CStr::from_ptr(mimes[i]).to_string_lossy().into_owned(), data: bytes });
+    }
+    s.0.send_clipboard(pb::Clipboard { seq, items })
 }
 
 /// Ask the host for an IDR (e.g. after the decoder reported an error).

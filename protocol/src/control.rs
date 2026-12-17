@@ -10,8 +10,9 @@ pub use pb::Envelope;
 use prost::Message;
 
 pub const CONTROL_VERSION: u32 = 1;
-/// Upper bound on one control message (clipboard images included).
-pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+/// Upper bound on one framed message: the largest clipboard (32 MiB of item data, see
+/// [`crate::clipboard::MAX_CLIPBOARD_BYTES`]) plus room for its protobuf overhead.
+pub const MAX_MESSAGE: usize = crate::clipboard::MAX_CLIPBOARD_BYTES + 64 * 1024;
 
 pub fn envelope(msg: Msg) -> Envelope {
     Envelope { protocol_version: CONTROL_VERSION, msg: Some(msg) }

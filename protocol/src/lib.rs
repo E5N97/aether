@@ -6,6 +6,7 @@
 //! * [`audio`] — the 16-byte PCM audio datagram header (first byte 0xA5, never a video version).
 
 pub mod audio;
+pub mod clipboard;
 pub mod control;
 pub mod fec;
 pub mod header;
