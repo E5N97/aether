@@ -20,3 +20,7 @@ if-addrs = "0.13"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
+
+# Hosts only (the iOS client shares this crate but never reports its own MAC).
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+mac_address = "1"

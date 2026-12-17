@@ -343,7 +343,7 @@ fn json_str(s: &str) -> String {
 /// Is the host at `addr` online? Blocks up to `timeout_ms`. Returns the round-trip time in µs,
 /// or -1 if it did not answer. If `info` is not NULL and the host sent its details, writes them
 /// there as NUL-terminated JSON (truncated to `info_len`):
-/// `{"name":…,"os":…,"virtual_display":bool,"addresses":[{"ip":…,"kind":"tailscale"|"lan","interface":…}]}`.
+/// `{"name":…,"os":…,"virtual_display":bool,"addresses":[{"ip":…,"kind":"tailscale"|"lan","interface":…,"mac":…}]}`.
 /// Safe to call while a session to the same host is streaming.
 ///
 /// # Safety
@@ -362,7 +362,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, timeout_ms: u32, info
         let addrs: Vec<String> = i
             .addresses
             .iter()
-            .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface)))
+            .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
             "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"addresses\":[{}]}}",

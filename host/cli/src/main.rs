@@ -973,7 +973,7 @@ fn host_info() -> pb::HostInfo {
         os: "Windows".into(),
         addresses: addrs::list()
             .into_iter()
-            .map(|a| pb::HostAddress { ip: a.ip.to_string(), kind: a.kind.as_str().into(), interface: a.interface })
+            .map(|a| pb::HostAddress { ip: a.ip.to_string(), kind: a.kind.as_str().into(), interface: a.interface, mac: a.mac.unwrap_or_default() })
             .collect(),
         displays: display::list()
             .unwrap_or_default()

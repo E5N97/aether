@@ -49,6 +49,7 @@ message HostAddress {
   string ip = 1;                 // "100.85.176.71", "fd7a:115c:a1e0::1", "192.168.1.20"
   string kind = 2;               // "tailscale" | "lan"
   string interface = 3;
+  string mac = 4;                // LAN adapters: "aa:bb:cc:dd:ee:ff", for Wake-on-LAN while the PC sleeps
 }
 
 // Client → host: who draws the cursor. With the iPad pointer locked to the stream there is no
