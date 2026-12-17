@@ -725,7 +725,11 @@ async fn session(
         (None, Some(b)) => (b as u64, false),
         (None, None) => {
             let (w, h, hz) = shown.as_ref().map(|d| (d.width, d.height, d.refresh_hz)).unwrap_or((1920, 1080, 60));
-            (auto_bitrate_mbps(w, h, hz) as u64, true)
+            // Same network: Wi-Fi 6/7 carries far more, and whole-screen motion (a window shaken
+            // about) at the base rate starves the encoder: the cursor leaves a faint trail.
+            let lan = !aether_host_core::addrs::is_tailscale(&conn.remote_address().ip().to_canonical());
+            let base = auto_bitrate_mbps(w, h, hz) as u64;
+            (if lan { (base * 2).min(250) } else { base }, true)
         }
     };
     cfg.bitrate_bps = bitrate * 1_000_000;
