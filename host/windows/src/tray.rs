@@ -394,12 +394,12 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         Status::Waiting => item(MF_STRING | MF_GRAYED, CMD_DISCONNECT, w!("Disconnect")),
     }
     if let Ok(sub) = CreatePopupMenu() {
-        let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps.is_none()), CMD_BITRATE, w!("Auto (from resolution and refresh rate)"));
+        let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps.is_none()), CMD_BITRATE, w!("Auto-negotiated (set at connect from resolution, refresh rate and network)"));
         for (i, b) in BITRATES.iter().enumerate() {
             let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps == Some(*b)), CMD_BITRATE + 1 + i, l.add(&format!("{b} Mbit/s")));
         }
         let label = match cfg.bitrate_mbps {
-            None => "Bitrate: Auto".to_string(),
+            None => "Bitrate: Auto-negotiated".to_string(),
             Some(b) => format!("Bitrate: {b} Mbit/s"),
         };
         item(MF_STRING | MF_POPUP, sub.0 as usize, l.add(&label));
@@ -483,7 +483,7 @@ pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) 
     let cfg = Config::load();
     let service = if service_installed { crate::service::status_text() } else { "not installed".into() };
     let service = { let mut c = service.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
-    let bitrate = cfg.bitrate_mbps.map(|b| format!("{b} Mbit/s")).unwrap_or_else(|| "Automatic (doubles on your local network)".into());
+    let bitrate = cfg.bitrate_mbps.map(|b| format!("{b} Mbit/s")).unwrap_or_else(|| "Auto-negotiated at connect (doubles on your local network)".into());
 
     let title = wstr("About Aether");
     let heading = wstr(&format!("Aether Host {VERSION}"));

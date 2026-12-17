@@ -204,6 +204,10 @@ pub fn install(serve_args: &[String]) -> Result<(), String> {
     // The service replaces the "start at sign-in" task; both would fight over the port.
     let _ = crate::tray::set_startup(false);
     firewall(Some(&dst));
+    // Ctrl+Alt+Del from the iPad (⌥⌘⌫): services may send the secure attention sequence.
+    if let Err(e) = crate::sas::enable_policy() {
+        eprintln!("Ctrl+Alt+Del from devices unavailable: {e}");
+    }
     start()
 }
 
@@ -233,6 +237,7 @@ pub fn uninstall() -> Result<(), String> {
         return Err("removing the service needs administrator rights".into());
     }
     firewall(None);
+    crate::sas::restore_policy();
     if installed() {
         stop()?;
         let s = open(SERVICE_ALL_ACCESS).map_err(|e| format!("open service: {e}"))?;
