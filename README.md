@@ -78,7 +78,7 @@ uninstaller, and shows the PC's addresses at the end. It is unsigned for now, so
 For a virtual display, install the Zako VDD separately (the installer links to it; it is not
 bundled because its releases are test-signed only).
 
-**iPad / iPhone.** Sideload the IPA from Releases (SideStore). On first launch allow Local Network,
+**iPad / iPhone.** The app is not published on Releases (it will ship through the App Store). On first launch allow Local Network,
 then add the PC by its LAN or Tailscale address (the app learns the others). To avoid paste prompts
 for Ctrl+V when ⌘ isn't swapped: Settings > Aether > Paste from Other Apps > Allow.
 

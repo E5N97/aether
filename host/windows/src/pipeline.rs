@@ -105,6 +105,9 @@ impl Pipeline {
                         None
                     }
                 };
+                // Windows paints the cursor into a virtual display's image while a window is dragged:
+                // leave ours out then (one cursor, locked to the window, as on a local screen).
+                let indirect = display::is_indirect(&d.device_name);
                 let mut pointer_visible = false;
                 let mut drawn = false; // was the cursor in the last encoded frame?
                 let mut bitstream = Vec::with_capacity(1 << 20);
@@ -145,7 +148,7 @@ impl Pipeline {
                             let t = match overlay.as_mut() {
                                 Some(ov) => {
                                     apply(&pointer, ov);
-                                    ov.visible = draw && pointer_visible;
+                                    ov.visible = draw && pointer_visible && !(indirect && display::window_drag_active());
                                     ov.set_desktop(&texture).and_then(|_| ov.compose()).and_then(|c| conv.convert(&c))
                                 }
                                 None => conv.convert(&texture),
@@ -176,7 +179,7 @@ impl Pipeline {
                                 continue;
                             }
                             cursor_pending = None;
-                            ov.visible = draw && pointer_visible;
+                            ov.visible = draw && pointer_visible && !(indirect && display::window_drag_active());
                             drawn = draw;
                             match ov.compose().and_then(|c| conv.convert(&c)) {
                                 Ok(t) => (t, clock::qpc_to_us(pointer.qpc)),
@@ -189,7 +192,7 @@ impl Pipeline {
                         // A cursor move held back above: its frame interval is up.
                         Ok(capture::Next::Idle) if cursor_pending.is_some() && last_sent.elapsed() >= interval && overlay.is_some() => {
                             let ov = overlay.as_mut().unwrap();
-                            ov.visible = draw && pointer_visible;
+                            ov.visible = draw && pointer_visible && !(indirect && display::window_drag_active());
                             drawn = draw;
                             let at = cursor_pending.take().unwrap();
                             match ov.compose().and_then(|c| conv.convert(&c)) {
@@ -200,7 +203,7 @@ impl Pipeline {
                         // Cursor drawing switched on/off over a still desktop: redraw once.
                         Ok(capture::Next::Idle) if draw != drawn && overlay.as_ref().is_some_and(|o| o.has_desktop()) => {
                             let ov = overlay.as_mut().unwrap();
-                            ov.visible = draw && pointer_visible;
+                            ov.visible = draw && pointer_visible && !(indirect && display::window_drag_active());
                             drawn = draw;
                             match ov.compose().and_then(|c| conv.convert(&c)) {
                                 Ok(t) => (t, clock::now_us()),
