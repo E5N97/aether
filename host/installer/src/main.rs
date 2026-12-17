@@ -64,6 +64,10 @@ fn main() {
         std::process::exit(code as i32);
     }
 
+    if has("--start-service") {
+        // Elevated helper for --about below: start the installed service, nothing else.
+        std::process::exit(if aether_host_windows::service::start().is_ok() { 0 } else { 1 });
+    }
     let mode = if has("--uninstall") {
         // The installed copy can't delete itself while it runs: carry on from a temporary copy.
         if sys::relaunch_outside_install_dir(&["--uninstall"]) {
@@ -71,6 +75,12 @@ fn main() {
         }
         window::Mode::Uninstall
     } else if has("--about") {
+        // Quit in the tray stops the service until the next restart; opening Aether from the Start
+        // menu brings it back (one UAC prompt when this account may not start services).
+        use aether_host_windows::service;
+        if service::installed() && !service::running() && service::start().is_err() && !aether_host_windows::sys::is_elevated() {
+            sys::run_self_elevated_wait(&["--start-service"]);
+        }
         window::Mode::About
     } else {
         window::Mode::Install
