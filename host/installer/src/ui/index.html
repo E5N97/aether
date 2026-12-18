@@ -280,6 +280,7 @@ button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-r
 #errtext { color: var(--text-2); font-size: 13.5px; line-height: 1.5; text-align: center; max-width: 560px; -webkit-user-select: text; user-select: text; }
 #uconfirm .body { margin-top: 206px; display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; }
 #uconfirm .row { width: 100%; max-width: 520px; margin-top: 8px; }
+.row[hidden] { display: none; }
 
 .shake { animation: shake .5s var(--ease); }
 @keyframes shake { 10%, 90% { transform: translateX(-1px); } 20%, 80% { transform: translateX(3px); } 30%, 50%, 70% { transform: translateX(-6px); } 40%, 60% { transform: translateX(6px); } }
@@ -420,6 +421,10 @@ canvas#fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
       <div class="tx"><b>Also remove settings and history</b><span>Bitrate setting, logs and session performance history in ProgramData.</span></div>
       <span class="switch"><input type="checkbox" id="optData"><i></i></span>
     </label>
+    <label class="row" id="uvddrow" hidden>
+      <div class="tx"><b>Also remove the virtual display driver</b><span>Only what Aether Setup installed. Kept if another app still uses it.</span></div>
+      <span class="switch"><input type="checkbox" id="optVddRm"><i></i></span>
+    </label>
   </div>
   <div class="spacer"></div>
   <div class="actions rise">
@@ -455,10 +460,12 @@ const STEPS = {
   ],
   uninstall: [
     ["service", "Service", "Stopping and removing the service…"],
+    ["display", "Virtual display", "Removing the virtual display Aether installed…"],
     ["files", "Files", "Removing Aether's files…"],
   ],
 };
 const STEPS_INSTALL = STEPS.install.slice();
+const STEPS_UNINSTALL = STEPS.uninstall.slice();
 let withVdd = false;
 let S = null;          // state from the window
 let job = null;        // "install" | "uninstall"
@@ -529,6 +536,7 @@ function render(st) {
   const upgrading = st.installed;
   $("wlive").classList.toggle("show", !!st.live);
   $("ulive").classList.toggle("show", !!st.live);
+  $("uvddrow").hidden = !st.vddOwned;
   $("wnopayload").classList.toggle("show", !st.payload);
   $("wgo").disabled = !st.payload;
   $("otitle").textContent = upgrading ? "Ready to update" : "Ready to install";
@@ -582,6 +590,8 @@ function startJob(kind) {
   job = kind;
   withVdd = kind === "install" && !!$("optVdd") && $("optVdd").checked;
   if (kind === "install") STEPS.install = STEPS_INSTALL.filter(([id]) => id !== "display" || withVdd);
+  const removeVdd = kind === "uninstall" && !!(S && S.vddOwned) && $("optVddRm").checked;
+  if (kind === "uninstall") STEPS.uninstall = STEPS_UNINSTALL.filter(([id]) => id !== "display" || removeVdd);
   buildSteps(kind);
   document.body.classList.remove("success", "finishing", "failed", "working");
   $("ptitle").textContent = kind === "install" ? (S && S.installed ? "Updating Aether" : "Installing Aether") : "Removing Aether";
@@ -591,7 +601,7 @@ function startJob(kind) {
   if (S && S.demo) return setTimeout(() => demo(kind), 900);
   setTimeout(() => {
     if (kind === "install") post({ cmd: "install", shortcut: $("optShortcut").checked, vdd: withVdd });
-    else post({ cmd: "uninstall", removeData: $("optData").checked });
+    else post({ cmd: "uninstall", removeData: $("optData").checked, removeVdd });
   }, 700);
 }
 

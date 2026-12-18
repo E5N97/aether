@@ -1,5 +1,6 @@
-//! The media thread: capture → convert → encode, one dedicated high-priority OS thread pinned to
-//! the first CCD of the Ryzen (cores share one L3, no cross-CCD hops). Never touches the async
+//! The media thread: capture → convert → encode, one dedicated high-priority OS thread. On a CPU
+//! with more than one L3 (a multi-CCD Ryzen) it is pinned to the first L3's cores, so capture,
+//! encode and collect share a cache and never hop CCDs; other CPUs are left unpinned. Never touches the async
 //! runtime; hands finished access units over a bounded channel (newest wins when full).
 
 use crate::{amf, capture, clock, convert, cursor, display};
@@ -20,7 +21,62 @@ pub struct PipelineConfig {
     /// Re-send the last image at least this often when the desktop is static (keeps the client's
     /// stats alive and recovers quickly from loss). 0 = never.
     pub idle_refresh_ms: u64,
+    /// Pin the media threads to the first L3 cache domain when the CPU has several (see
+    /// [`first_l3_mask`]). Does nothing on single-L3 CPUs.
     pub pin_ccd0: bool,
+}
+
+/// Logical processors (group 0) sharing the first L3 cache, when the CPU has more than one L3
+/// (Ryzen 5900X/5950X/7950X…: one per CCD). `None` on a single-L3 CPU (most laptops, Intel), where
+/// pinning would only take cores away. Detected once from the processor's cache topology.
+pub fn first_l3_mask() -> Option<usize> {
+    static MASK: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| {
+        let m = detect_first_l3_mask();
+        match m {
+            Some(m) => eprintln!("pipeline: pinning media threads to the first L3 (CPU mask {m:#x})"),
+            None => eprintln!("pipeline: one L3 cache domain, media threads not pinned"),
+        }
+        m
+    })
+}
+
+fn detect_first_l3_mask() -> Option<usize> {
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationCache, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    unsafe {
+        let mut len = 0u32;
+        let _ = GetLogicalProcessorInformationEx(RelationCache, None, &mut len);
+        if len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        GetLogicalProcessorInformationEx(RelationCache, Some(buf.as_mut_ptr().cast()), &mut len).ok()?;
+        let mut l3 = Vec::new();
+        let mut off = 0usize;
+        while off + std::mem::size_of::<u32>() * 2 <= len as usize {
+            let rec = &*(buf.as_ptr().add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
+            if rec.Size == 0 {
+                break;
+            }
+            if rec.Relationship == RelationCache {
+                let c = &rec.Anonymous.Cache;
+                if c.Level == 3 {
+                    let g = c.Anonymous.GroupMask;
+                    if g.Group == 0 && g.Mask != 0 {
+                        l3.push(g.Mask);
+                    }
+                }
+            }
+            off += rec.Size as usize;
+        }
+        if l3.len() < 2 {
+            return None;
+        }
+        // The L3 that holds CPU 0 (the first CCD).
+        l3.iter().copied().find(|m| m & 1 == 1).or(l3.first().copied())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -62,8 +118,9 @@ fn boost_current_thread(pin_ccd0: bool) {
         let _ = AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task);
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         if pin_ccd0 {
-            // 5900X: logical CPUs 0-11 = CCD0 (6 cores × SMT).
-            SetThreadAffinityMask(GetCurrentThread(), 0x0FFF);
+            if let Some(mask) = first_l3_mask() {
+                SetThreadAffinityMask(GetCurrentThread(), mask);
+            }
         }
     }
 }
@@ -357,6 +414,20 @@ impl Drop for Pipeline {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn first_l3_mask_is_a_subset_of_this_cpu() {
+        let m = super::detect_first_l3_mask();
+        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        eprintln!("first L3 mask: {m:?} ({n} logical CPUs)");
+        if let Some(m) = m {
+            assert!(m & 1 == 1, "contains CPU 0");
+            assert!(m.count_ones() as usize > 0 && (m.count_ones() as usize) < n, "a strict subset");
         }
     }
 }

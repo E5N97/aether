@@ -32,20 +32,23 @@ typedef struct {
     uint32_t width, height;
     uint64_t frame;
     CRITICAL_SECTION lock;
-    char err[512];
 } Nv;
 
 static HMODULE g_dll;
 
+/* Errors from submit (capture thread) and lock (collector thread) go to the calling thread's own
+ * buffer, so one thread can't overwrite a message the other is about to read. */
+static __declspec(thread) char t_err[512];
+
 static int fail(Nv *nv, char *err, size_t errlen, const char *what, NVENCSTATUS st) {
     const char *detail = (nv && nv->enc && nv->f.nvEncGetLastErrorString) ? nv->f.nvEncGetLastErrorString(nv->enc) : "";
-    char *dst = err ? err : (nv ? nv->err : NULL);
-    size_t len = err ? errlen : (nv ? sizeof nv->err : 0);
+    char *dst = err ? err : t_err;
+    size_t len = err ? errlen : sizeof t_err;
     if (dst && len) snprintf(dst, len, "%s (NVENC status %d%s%s)", what, (int)st, detail && *detail ? ": " : "", detail ? detail : "");
     return (int)st ? (int)st : -1;
 }
 
-const char *aether_nvenc_error(Nv *nv) { return nv ? nv->err : ""; }
+const char *aether_nvenc_error(Nv *nv) { (void)nv; return t_err; }
 
 void aether_nvenc_close(Nv *nv) {
     if (!nv) return;
@@ -175,7 +178,7 @@ int aether_nvenc_submit(Nv *nv, ID3D11Texture2D *tex, int force_idr) {
     int rc = 0;
     EnterCriticalSection(&nv->lock);
     if (nv->submitted - nv->collected >= RING) {
-        snprintf(nv->err, sizeof nv->err, "too many frames in flight");
+        snprintf(t_err, sizeof t_err, "too many frames in flight");
         rc = -1;
         goto out;
     }
@@ -215,13 +218,17 @@ out:
 /* Wait for the oldest submitted frame and lock its bitstream: *data/*len stay valid until
  * aether_nvenc_unlock. *keyframe is 1 for an IDR/I frame. 0 on success. */
 int aether_nvenc_lock(Nv *nv, const uint8_t **data, uint32_t *len, int *keyframe) {
-    if (nv->collected == nv->submitted) {
-        snprintf(nv->err, sizeof nv->err, "nothing submitted");
+    /* submitted is written by the capture thread under the lock: read it under the lock too. */
+    EnterCriticalSection(&nv->lock);
+    unsigned collected = nv->collected, submitted = nv->submitted;
+    LeaveCriticalSection(&nv->lock);
+    if (collected == submitted) {
+        snprintf(t_err, sizeof t_err, "nothing submitted");
         return -1;
     }
     NV_ENC_LOCK_BITSTREAM l = {0};
     l.version = NV_ENC_LOCK_BITSTREAM_VER;
-    l.outputBitstream = nv->bs[nv->collected % RING];
+    l.outputBitstream = nv->bs[collected % RING];
     NVENCSTATUS st = nv->f.nvEncLockBitstream(nv->enc, &l);
     if (st != NV_ENC_SUCCESS) return fail(nv, NULL, 0, "read the encoded frame", st);
     *data = (const uint8_t *)l.bitstreamBufferPtr;

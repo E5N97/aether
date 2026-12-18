@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.1 (unreleased)
+
+### Security
+- **Virtual display integrity.** The bundled Zako VDD zip is checked against its pinned SHA-256 (the digest
+  GitHub publishes for the upstream release) before anything is extracted, and ZakoVDD.cer must have the
+  pinned thumbprint `0BDDFE6D71BD7BCADBBC519D11FD883D83C0941B` before it is trusted. A mismatch stops the
+  install with nothing changed. Windows' driver-signature checks are unchanged.
+- **No tools run by bare name while elevated.** `tar.exe`, `certutil.exe`, `reg.exe`, `pnputil.exe` and
+  `netsh.exe` now run from System32 by full path, so a file planted next to the installer (in Downloads)
+  can't run as administrator.
+
+### New
+- **Uninstall can remove the virtual display Aether installed.** Setup now records exactly what it added
+  (each certificate store, the adapter, its driver package, the settings path). Uninstall offers to remove
+  those, off by default, and keeps anything another app may still use.
+
+### Fixed
+- Reconnecting waits for the old connection to close completely, and ignores its late events, so a
+  reconnect can't be marked failed by the previous session.
+- The latency rating's p95 is now the real per-frame p95 rather than the sum of each stage's p95
+  (which overstated it).
+- Media threads are pinned to the first L3 cache only on CPUs that have several (multi-CCD Ryzen);
+  other CPUs are no longer restricted to their first 12 threads.
+- NVENC: the frame counters are read under their lock, and each thread keeps its own error text.
+- README: "capture to display", with a note that panel response isn't included.
+
 ## 1.0.0 (18 December 2026)
 
 The first full release.

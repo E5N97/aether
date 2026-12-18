@@ -27,18 +27,23 @@ pub struct InstallOptions {
 }
 
 /// Zako VDD v0.18.2 (MIT, github.com/qiin2333/zako-vdd), the release Aether is tested with.
+/// Checked against its pinned SHA-256 before anything is extracted (vdd_setup::verify_zip).
 static VDD_ZIP: &[u8] = include_bytes!("../assets/zakovdd-0.18.2.zip");
 
 fn setup_vdd() -> Result<Option<String>, String> {
     if aether_host_windows::vdd::installed() {
         return Ok(Some("already installed".into()));
     }
+    // Integrity first: a modified or corrupted driver bundle stops here, before any file is
+    // written, any certificate trusted or any device created.
+    aether_host_windows::vdd_setup::verify_zip(VDD_ZIP)?;
     let dir = staging().join("vdd");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let zip = staging().join("zakovdd.zip");
     std::fs::write(&zip, VDD_ZIP).map_err(|e| format!("write {}: {e}", zip.display()))?;
-    let out = std::process::Command::new("tar.exe")
+    // Full System32 path: this runs elevated, from a folder (Downloads) anything may sit in.
+    let out = std::process::Command::new(aether_host_windows::sys::system32_exe("tar.exe"))
         .arg("-xf")
         .arg(&zip)
         .arg("-C")
@@ -61,6 +66,8 @@ fn setup_vdd() -> Result<Option<String>, String> {
 
 pub struct UninstallOptions {
     pub remove_data: bool,
+    /// Also remove the virtual display parts Aether's installer added (and only those).
+    pub remove_vdd: bool,
 }
 
 struct Progress(Option<std::fs::File>);
@@ -242,6 +249,10 @@ pub fn uninstall(progress: Option<&Path>, opts: UninstallOptions) -> bool {
                 Err(e) => Err(e),
             }
         })?;
+        if opts.remove_vdd {
+            // After the service (which holds the driver open) has stopped.
+            p.step("display", || aether_host_windows::vdd_setup::remove_owned().map(Some))?;
+        }
         p.step("files", || {
             sys::remove_shortcut();
             sys::unregister_uninstaller();
