@@ -45,6 +45,10 @@ Audio buffer is about 41 ms. (An older loopback-only micro-benchmark, 5.1 ms pre
 at 1440p144, is kept in PROJECT.md.)
 
 ## Features
+- **Several PCs at once**: on iPad, open a new Aether window (the menu bar's File > New Window, or
+  the app's icon in the Dock) and connect each window to a different PC. Each window streams on its
+  own, side by side in Stage Manager or Windowed Apps, with its own pointer, controls and menu
+  state; the menu bar and keyboard follow the window in front.
 - **Bitrate**: auto-negotiated at connect from resolution x refresh (about 0.12 bits per pixel),
   doubled on LAN (cap 250 Mbit/s), or fixed from the tray. FEC is fixed at 30%. Runtime-adaptive
   bitrate and FEC are on the roadmap.
@@ -125,5 +129,5 @@ The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/projec
 `aether/1`, and `package aether.v1` in the proto.
 
 ## Roadmap
-NVENC and Windows hardware-encoder fallback · runtime-adaptive bitrate and FEC · auto-reconnect when
+Runtime-adaptive bitrate and FEC · auto-reconnect when
 the host restarts · macOS host (NSPasteboard clipboard etc.) · code signing.
