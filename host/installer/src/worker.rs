@@ -32,8 +32,28 @@ static VDD_ZIP: &[u8] = include_bytes!("../assets/zakovdd-0.18.2.zip");
 
 fn setup_vdd() -> Result<Option<String>, String> {
     if aether_host_windows::vdd::installed() {
+        // Aether 1.0's "remove data" could delete the driver's settings folder and leave the
+        // driver pointing at it: put the folder back.
+        if aether_host_windows::vdd_setup::config_missing() {
+            let dir = unpack_vdd()?;
+            aether_host_windows::vdd_setup::repair_config(&dir)?;
+            return Ok(Some("already installed, settings restored".into()));
+        }
         return Ok(Some("already installed".into()));
     }
+    let dir = unpack_vdd()?;
+    let config = aether_host_windows::vdd_setup::config_dir();
+    aether_host_windows::vdd_setup::install(&dir, &config)?;
+    // The adapter takes a moment to start and publish its interface.
+    let until = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < until && !aether_host_windows::vdd::installed() {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    Ok(None)
+}
+
+/// Unpack the bundled driver release into the staging folder; returns that folder.
+fn unpack_vdd() -> Result<PathBuf, String> {
     // Integrity first: a modified or corrupted driver bundle stops here, before any file is
     // written, any certificate trusted or any device created.
     aether_host_windows::vdd_setup::verify_zip(VDD_ZIP)?;
@@ -54,14 +74,7 @@ fn setup_vdd() -> Result<Option<String>, String> {
     if !out.status.success() {
         return Err("unpack the display driver: tar failed".into());
     }
-    let config = aether_host_windows::vdd_setup::config_dir();
-    aether_host_windows::vdd_setup::install(&dir, &config)?;
-    // The adapter takes a moment to start and publish its interface.
-    let until = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < until && !aether_host_windows::vdd::installed() {
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    Ok(None)
+    Ok(dir)
 }
 
 pub struct UninstallOptions {

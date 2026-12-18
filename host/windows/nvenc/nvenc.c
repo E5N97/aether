@@ -218,10 +218,11 @@ out:
 /* Wait for the oldest submitted frame and lock its bitstream: *data/*len stay valid until
  * aether_nvenc_unlock. *keyframe is 1 for an IDR/I frame. 0 on success. */
 int aether_nvenc_lock(Nv *nv, const uint8_t **data, uint32_t *len, int *keyframe) {
-    /* submitted is written by the capture thread under the lock: read it under the lock too. */
-    EnterCriticalSection(&nv->lock);
+    /* No lock here (as in 1.0): the collector is handed each frame only after aether_nvenc_submit
+     * returned, so submitted is already visible, and collected is written only by this thread.
+     * Taking the lock (1.0.1, 1.0.2) made the collector wait out any submit of the next frame
+     * (map + encode call); encode times on a laptop RTX 3070 rose from ~9 to ~16 ms. */
     unsigned collected = nv->collected, submitted = nv->submitted;
-    LeaveCriticalSection(&nv->lock);
     if (collected == submitted) {
         snprintf(t_err, sizeof t_err, "nothing submitted");
         return -1;

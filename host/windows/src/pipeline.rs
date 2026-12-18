@@ -36,6 +36,20 @@ pub fn first_l3_mask() -> Option<usize> {
     static MASK: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *MASK.get_or_init(|| {
         let (l3s, groups) = cache_topology();
+        // AETHER_PIN=off | auto | <CPU mask, e.g. 0xfff>: for A/B runs (the service reads it
+        // from its Environment registry value).
+        if let Ok(v) = std::env::var("AETHER_PIN") {
+            let v = v.trim().to_ascii_lowercase();
+            let forced = match v.as_str() {
+                "auto" | "" => None,
+                "off" | "0" | "none" => Some(None),
+                hex => usize::from_str_radix(hex.trim_start_matches("0x"), 16).ok().filter(|&m| m != 0).map(Some),
+            };
+            if let Some(m) = forced {
+                eprintln!("pipeline: AETHER_PIN={v}: media threads {}", m.map_or("not pinned".into(), |m| format!("pinned to CPU mask {m:#x}")));
+                return m;
+            }
+        }
         let m = choose_l3(&l3s, groups);
         match m {
             Some(m) => eprintln!("pipeline: pinning media threads to one L3 cache (CPU mask {m:#x})"),
