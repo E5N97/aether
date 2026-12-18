@@ -66,17 +66,17 @@ struct KeyWindowTracker: UIViewRepresentable {
     let center: SessionCenter
 
     final class Probe: UIView {
-        var center: SessionCenter?
-        private var token: NSObjectProtocol?
+        var sessionCenter: SessionCenter?
+        nonisolated(unsafe) private var token: NSObjectProtocol?
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if let token { NotificationCenter.default.removeObserver(token) }
             token = nil
             guard let window else { return }
             token = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { if let c = self?.center { KeyWindow.state.center = c } }
+                MainActor.assumeIsolated { if let c = self?.sessionCenter { KeyWindow.state.center = c } }
             }
-            if window.isKeyWindow, let center { KeyWindow.state.center = center }
+            if window.isKeyWindow, let sessionCenter { KeyWindow.state.center = sessionCenter }
         }
         deinit { if let token { NotificationCenter.default.removeObserver(token) } }
     }
@@ -84,10 +84,10 @@ struct KeyWindowTracker: UIViewRepresentable {
     func makeUIView(context: Context) -> Probe {
         let v = Probe()
         v.isUserInteractionEnabled = false
-        v.center = center
+        v.sessionCenter = center
         return v
     }
-    func updateUIView(_ v: Probe, context: Context) { v.center = center }
+    func updateUIView(_ v: Probe, context: Context) { v.sessionCenter = center }
 }
 
 /// The iPad menu bar: Aether's commands in Session, Display and Input menus. The session's ⌥⌘
