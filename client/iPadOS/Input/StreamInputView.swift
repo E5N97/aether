@@ -154,7 +154,12 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common)
         link = l
-        DispatchQueue.main.async { [weak self] in _ = self?.becomeFirstResponder() }
+        DispatchQueue.main.async { [weak self] in
+            _ = self?.becomeFirstResponder()
+            // iPadOS built the menu bar from whatever had focus before the session opened, and only
+            // rebuilt it on a resize or app switch: until then its menus opened empty.
+            UIMenuSystem.main.setNeedsRebuild()
+        }
     }
 
     @objc private func tick(_ link: CADisplayLink) {}

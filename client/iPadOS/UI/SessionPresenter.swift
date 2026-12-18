@@ -13,7 +13,22 @@ final class SessionHostingController: UIHostingController<AnyView> {
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
     /// Full Screen hides the status bar, and the iPad's menu bar with it.
-    var statusBarHidden = true { didSet { if statusBarHidden != oldValue { setNeedsStatusBarAppearanceUpdate() } } }
+    var statusBarHidden = true {
+        didSet {
+            guard statusBarHidden != oldValue else { return }
+            setNeedsStatusBarAppearanceUpdate()
+            // The menu bar appears with the status bar: give it menus built for the session.
+            UIMenuSystem.main.setNeedsRebuild()
+        }
+    }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        UIMenuSystem.main.setNeedsRebuild()
+    }
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        UIMenuSystem.main.setNeedsRebuild()
+    }
     override var prefersStatusBarHidden: Bool { statusBarHidden }
     /// iPhone: the stream is a landscape desktop, so the phone turns sideways for it.
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
