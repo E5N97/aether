@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.7 (2026-12-18)
+
+### New
+- **Easier window resizing from the iPad.** Windows only resizes from a thin band around a window
+  (about 1.5 mm on an iPad). A press with a finger or the trackpad just outside a resizable window,
+  or on its very edge, now lands on its resize zone. Only when Windows confirms that spot is the
+  matching edge or corner; presses in a window's content, on the taskbar, or by a maximized or
+  fixed-size window are unchanged. `AETHER_RESIZE_SNAP=off` turns it off.
+
 ## 1.0.6 (2026-12-18)
 
 ### Fixed

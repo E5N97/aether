@@ -282,6 +282,9 @@ impl Injector {
             (4, d) => (if d { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP }, 2), // XBUTTON2
             _ => return,
         };
+        if button == 0 && down && self.buttons.is_empty() {
+            snap_to_resize_zone();
+        }
         if down {
             self.buttons.insert(button);
         } else {
@@ -311,6 +314,25 @@ impl Injector {
         }
         for b in self.buttons.clone() {
             self.button(b, false);
+        }
+    }
+}
+
+/// A left press just outside a resizable window's frame moves onto its resize zone first (see
+/// [`crate::resize_snap`]). `AETHER_RESIZE_SNAP=off` turns this off.
+fn snap_to_resize_zone() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| !std::env::var("AETHER_RESIZE_SNAP").is_ok_and(|v| v.eq_ignore_ascii_case("off"))) {
+        return;
+    }
+    let mut p = windows::Win32::Foundation::POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return;
+    }
+    if let Some(t) = crate::resize_snap::target(p) {
+        if unsafe { SetCursorPos(t.x, t.y) }.is_ok() {
+            eprintln!("input: press at ({}, {}) moved onto a window's resize zone at ({}, {})", p.x, p.y, t.x, t.y);
         }
     }
 }

@@ -20,6 +20,7 @@ pub mod display;
 pub mod pipeline;
 pub mod tray;
 pub mod input;
+pub mod resize_snap;
 pub mod vdd;
 pub mod vdd_setup;
 pub mod edid;
