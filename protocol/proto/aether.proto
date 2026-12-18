@@ -46,6 +46,9 @@ message HostInfo {
   repeated HostAddress addresses = 3;
   repeated Display displays = 4;
   bool virtual_display = 5;      // can create a display at the client's resolution
+  // This device is paired. Unpaired devices get only `name` and this flag: nothing about the
+  // PC's network, displays or OS until someone at the PC has approved them.
+  bool paired = 6;
 }
 
 message HostAddress {
@@ -62,8 +65,19 @@ message CursorMode { bool host_draws = 1; }
 // Client → host: Ctrl+Alt+Del. Windows ignores a simulated keystroke for it; the host calls SendSAS.
 message SecureAttention {}
 
+// Pairing. A device presents its own certificate (mutual TLS); the host keeps a list of approved
+// devices by the SHA-256 of their public key (SPKI). An unknown device that asks for a session
+// gets PairResponse{pending} at once, the PC shows an Approve/Deny prompt, and both screens show
+// the same six-digit code, computed from the two public keys. Then PairResponse{accepted} and the
+// session goes on, or Disconnect. Paired devices go straight to VideoConfig. (PairRequest is
+// reserved; the host learns everything it needs from the handshake and Hello.)
 message PairRequest { bytes client_spki_sha256 = 1; string tailnet_login = 2; }
-message PairResponse { bool accepted = 1; bytes host_spki_sha256 = 2; string reason = 3; }
+message PairResponse {
+  bool accepted = 1;
+  bytes host_spki_sha256 = 2;
+  string reason = 3;
+  bool pending = 4;              // waiting for someone at the PC to approve
+}
 
 message Display {
   uint32 id = 1;

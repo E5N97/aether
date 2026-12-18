@@ -39,6 +39,8 @@ const CMD_ABOUT: usize = 10;
 const CMD_BITRATE: usize = 20;
 /// Copy address i = CMD_ADDR + i.
 const CMD_ADDR: usize = 100;
+/// Remove paired device i = CMD_DEVICE + i.
+const CMD_DEVICE: usize = 200;
 const TASK_NAME: &str = "Aether Host";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -59,13 +61,15 @@ pub struct Live {
 }
 
 /// What the menu asks of the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Disconnect,
     Restart,
     Quit,
     /// Install (true) or remove (false) the Windows service.
     Service(bool),
+    /// A device was removed from the paired devices (fingerprint, hex): end its session.
+    Unpaired(String),
 }
 
 struct Inner {
@@ -113,6 +117,13 @@ impl Tray {
         };
         i.status = status;
         i.live = None;
+        i.dirty = true;
+    }
+
+    /// A notification balloon (for example a device asking to pair).
+    pub fn toast(&self, title: &str, body: &str) {
+        let mut i = self.0.inner.lock().unwrap();
+        i.toast = Some((title.to_string(), body.to_string()));
         i.dirty = true;
     }
 
@@ -405,6 +416,20 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         item(MF_STRING | MF_POPUP, sub.0 as usize, l.add(&label));
     }
     item(checked(cfg.virtual_display), CMD_VIRTUAL_DISPLAY, w!("Virtual display at the device's resolution"));
+    let devices = crate::pairing::Allowlist::host().list();
+    if let Ok(sub) = CreatePopupMenu() {
+        if devices.is_empty() {
+            let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, w!("No paired devices yet: a new device asks for approval here"));
+        } else {
+            let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, w!("Click a device to remove it"));
+        }
+        for (i, d) in devices.iter().enumerate() {
+            let seen = if d.last_seen > 0 { format!(", last used {}", crate::pairing::date(d.last_seen)) } else { String::new() };
+            let label = format!("{}    (paired {}{seen})", d.name, crate::pairing::date(d.paired_at));
+            let _ = AppendMenuW(sub, MF_STRING, CMD_DEVICE + i, l.add(&label));
+        }
+        item(MF_STRING | MF_POPUP, sub.0 as usize, l.add(&format!("Paired devices ({})", devices.len())));
+    }
     sep();
 
     // Logs
@@ -436,6 +461,18 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         0 => {}
         c if (CMD_ADDR..CMD_ADDR + addresses.len()).contains(&c) => copy_to_clipboard(hwnd, &addresses[c - CMD_ADDR]),
         CMD_DISCONNECT => act(Action::Disconnect),
+        c if (CMD_DEVICE..CMD_DEVICE + devices.len()).contains(&c) => {
+            let d = &devices[c - CMD_DEVICE];
+            if confirm(&format!("Remove {}?\n\nIt will have to be approved at this PC again before it can connect. If it is connected now, its session ends.", d.name)) {
+                match crate::pairing::Allowlist::host().remove(&d.fingerprint) {
+                    Ok(_) => {
+                        println!("unpaired {} ({})", d.name, &d.fingerprint[..16]);
+                        act(Action::Unpaired(d.fingerprint.clone()));
+                    }
+                    Err(e) => error_box(&format!("Could not remove {}:\n\n{e}", d.name)),
+                }
+            }
+        }
         c if (CMD_BITRATE..=CMD_BITRATE + BITRATES.len()).contains(&c) => {
             let b = if c == CMD_BITRATE { None } else { Some(BITRATES[c - CMD_BITRATE - 1]) };
             save(|cfg| cfg.bitrate_mbps = b);
@@ -617,6 +654,12 @@ pub fn error_box(message: &str) {
     unsafe {
         MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Aether host"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     }
+}
+
+/// Yes / No question; true for Yes.
+pub fn confirm(message: &str) -> bool {
+    let text = wstr(message);
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Aether host"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
 }
 
 pub fn info_box(message: &str) {

@@ -112,9 +112,81 @@ struct SessionView: View {
         case .failed(let reason):
             failure(reason)
                 .transition(.blurReplace.combined(with: .scale(0.92)))
+        case .pairing(let code):
+            pairingCard(code)
+                .transition(.blurReplace.combined(with: .scale(0.92)))
+        case .hostChanged(let seen):
+            hostChangedCard(seen)
+                .transition(.blurReplace.combined(with: .scale(0.92)))
         case .streaming, .ended:
             EmptyView()
         }
+    }
+
+    /// The PC is asking someone to approve this device; the same code is on its screen.
+    private func pairingCard(_ code: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "lock.shield")
+                .font(.system(size: 40, weight: .medium))
+                .foregroundStyle(.tint)
+                .symbolEffect(.pulse, options: reduceMotion ? .nonRepeating : .repeating)
+            Text("Approve on \(session.host.name)")
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text("The PC is asking whether this \(Device.noun) may connect. Approve it there if it shows the same code.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if !code.isEmpty {
+                Text(code)
+                    .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
+                    .tracking(4)
+                    .padding(.horizontal, 24).padding(.vertical, 10)
+                    .glassEffect(.regular, in: .capsule)
+                    .accessibilityLabel("Pairing code \(code.map { String($0) }.joined(separator: " "))")
+                    .textSelection(.disabled)
+            }
+            Button("Cancel") { dismiss() }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .padding(.top, 6)
+        }
+        .padding(28)
+        .frame(maxWidth: 420)
+        .glassEffect(.regular, in: .rect(cornerRadius: 32))
+    }
+
+    /// The host answered with another key than the one it had when paired.
+    private func hostChangedCard(_ seen: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 40, weight: .medium))
+                .foregroundStyle(.red)
+                .symbolEffect(.bounce, options: .nonRepeating, value: seen)
+            Text("\(session.host.name) is not the PC you paired with")
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text("It answered with a different identity, so Aether did not connect. If you reinstalled Aether or reset that PC, pair again. If not, someone else may be answering at this address.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Text("New key \(seen.prefix(16))…")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            HStack(spacing: 12) {
+                Button("Close") { dismiss() }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                Button("Pair Again", role: .destructive) { session.repair() }
+                    .buttonStyle(.glass)
+            }
+            .controlSize(.large)
+            .padding(.top, 6)
+        }
+        .padding(28)
+        .frame(maxWidth: 440)
+        .glassEffect(.regular, in: .rect(cornerRadius: 32))
     }
 
     private func failure(_ reason: String) -> some View {
@@ -338,7 +410,13 @@ struct SessionView: View {
 
     /// "LAN · 120 Hz" once streaming.
     private var barSubtitle: String {
-        guard streaming else { return failed ? "Disconnected" : "Connecting…" }
+        guard streaming else {
+            switch session.phase {
+            case .pairing: return "Waiting for approval"
+            case .hostChanged: return "Not connected: host identity changed"
+            default: return failed ? "Disconnected" : "Connecting…"
+            }
+        }
         let hz = session.videoLabel.components(separatedBy: " @ ").last ?? ""
         let air = session.stats.renderer == "Air Protocol" ? "Air Protocol" : ""
         return [session.path, hz, air].filter { !$0.isEmpty }.joined(separator: " · ")

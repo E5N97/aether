@@ -43,13 +43,16 @@ final class StreamPipeline: @unchecked Sendable {
     /// Size of the video stream in pixels (main actor), for mapping touches onto the PC display.
     var videoSize = CGSize.zero
 
-    func connect(address: String, options: AetherOptions, deviceName: String, clipboard: Bool, onEvent: @escaping EventHandler) {
+    /// `pin`: the host's key fingerprint saved at pairing (nil: not paired yet).
+    func connect(address: String, options: AetherOptions, pin: String?, deviceName: String, clipboard: Bool, onEvent: @escaping EventHandler) {
         precondition(handle == nil)
         self.onEvent = onEvent
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         audio.prepare()
         var options = options
-        handle = aether_connect(address, &options, deviceName, ctx,
+        handle = pin.withOptionalCString { pinPtr in
+          options.host_pin = pinPtr   // copied by aether_connect
+          return aether_connect(address, &options, deviceName, ctx,
             { ctx, frame in
                 guard let ctx, let frame else { return }
                 Unmanaged<StreamPipeline>.fromOpaque(ctx).takeUnretainedValue().handle(frame: frame.pointee)
@@ -59,6 +62,7 @@ final class StreamPipeline: @unchecked Sendable {
                 let s = text.map { String(cString: $0) } ?? ""
                 Unmanaged<StreamPipeline>.fromOpaque(ctx).takeUnretainedValue().handle(event: Int(kind), s, stats.pointee)
             })
+        }
         // Audio (48 kHz stereo s16, 5 ms frames), registered before any can arrive.
         if let handle {
             aether_set_audio_callback(handle) { ctx, seq, _, pcm, frames in
@@ -219,7 +223,7 @@ final class StreamPipeline: @unchecked Sendable {
             telemetry.setVideo(width: Int(stats.width), height: Int(stats.height), refreshHz: Int(stats.stream_fps))
             audio.start()
         }
-        if kind == AETHER_EVENT_CLOSED || kind == AETHER_EVENT_ERROR { audio.stop() }
+        if kind == AETHER_EVENT_CLOSED || kind == AETHER_EVENT_ERROR || kind == AETHER_EVENT_HOST_CHANGED { audio.stop() }
         onEvent(kind, text, stats)
     }
 }
@@ -229,6 +233,10 @@ final class StreamPipeline: @unchecked Sendable {
 final class StreamSession {
     enum Phase: Equatable {
         case connecting
+        /// The PC does not know this device yet: someone there must approve it. Both screens show `code`.
+        case pairing(code: String)
+        /// The host presented a key other than the one pinned when it was paired. Nothing was sent.
+        case hostChanged(seen: String)
         case streaming
         case failed(String)
         case ended
@@ -272,7 +280,7 @@ final class StreamSession {
     /// iPhone: always landscape (long edge across); a PC desktop in portrait is rarely wanted,
     /// and the session turns the phone sideways. iPad: the orientation it is held in now.
     static func options(for host: Host, screen: UIScreen?) -> AetherOptions {
-        var o = AetherOptions(display: 0, width: 0, height: 0, refresh_hz: 0, virtual_display: false, only_display: false)
+        var o = AetherOptions(display: 0, width: 0, height: 0, refresh_hz: 0, virtual_display: false, only_display: false, host_pin: nil)
         guard host.resolution != .mirror else { return o }
         // Native panel pixels (nativeBounds is always portrait; screen.bounds follows the
         // interface orientation).
@@ -312,7 +320,8 @@ final class StreamSession {
         pipeline.onClipboard = { [clipboard] kind, seq, items in
             Task { @MainActor in clipboard.handle(kind: kind, seq: seq, items: items) }
         }
-        pipeline.connect(address: address, options: Self.options(for: host, screen: screen), deviceName: DeviceModel.name,
+        pipeline.connect(address: address, options: Self.options(for: host, screen: screen), pin: HostPins.pin(for: host.id),
+                         deviceName: DeviceModel.name,
                          clipboard: clipboard.isEnabled) { [weak self] kind, text, stats in
             Task { @MainActor in self?.handle(kind, text, stats) }
         }
@@ -357,6 +366,13 @@ final class StreamSession {
         }
     }
 
+    /// After a host-key warning, when the user trusts the PC again (it was reinstalled): forget the
+    /// old key and connect; the PC asks for approval if it no longer knows this device.
+    func repair() {
+        HostPins.clear(host.id)
+        retry()
+    }
+
     func retry() {
         stop()
         // The old core thread is shutting down on its own; a new connection gets a new core session.
@@ -371,13 +387,21 @@ final class StreamSession {
         case AETHER_EVENT_CONNECTED:
             fingerprint = text
             handshakeDone = true
+        case AETHER_EVENT_PAIRING:
+            phase = .pairing(code: text)
         case AETHER_EVENT_VIDEO:
+            // First session with this host: pin the key it presented (confirmed by the pairing
+            // code if it asked; a host that already knew this device proved it by letting it in).
+            if HostPins.pin(for: host.id) == nil { HostPins.set(fingerprint, for: host.id) }
             videoLabel = "\(text) · \(s.width)×\(s.height) @ \(s.stream_fps) Hz"
             pipeline.videoSize = CGSize(width: Int(s.width), height: Int(s.height))
             phase = .streaming
         case AETHER_EVENT_ERROR:
             stop()   // frees the core session; its thread has already finished
             phase = .failed(text)
+        case AETHER_EVENT_HOST_CHANGED:
+            stop()
+            phase = .hostChanged(seen: text)
         case AETHER_EVENT_CLOSED:
             if phase != .ended, started { phase = .failed("The host ended the session.") }
         default:

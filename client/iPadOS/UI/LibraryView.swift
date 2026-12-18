@@ -175,6 +175,8 @@ struct LibraryView: View {
         case "connecting": .connecting
         case "session", "hud", "controls": .streaming
         case "failed": .failed("No answer from 100.64.0.10:9777 within 5 s. Is aether-host running on the PC?")
+        case "pairing": .pairing(code: "295 104")
+        case "changed": .hostChanged(seen: "e7c28d2edf5fd53262f65b5322620ae308f4135a6b0629eed4b2ac32e6a4abe0")
         default: nil
         }
         if demo == "hud" { SessionCenter.shared.hudExpanded = true }
@@ -363,6 +365,7 @@ private struct HostCard: View {
         switch state {
         case .online(_, let via): "\(host.pathLabel(via)) · \(via)"
         case .offline: waking ? "Waking… · \(host.address)" : (host.wakeMAC != nil ? "Asleep or off · tap to wake" : "Offline · \(host.address)")
+        case .identityChanged: "Identity changed · tap for details"
         case .unknown: host.address
         }
     }
@@ -424,6 +427,7 @@ extension HostStatus.Reachability {
     var tint: Color {
         switch self {
         case .online: .green
+        case .identityChanged: .red
         case .offline: .gray
         case .unknown: .secondary
         }
@@ -432,6 +436,7 @@ extension HostStatus.Reachability {
     var shortLabel: String {
         switch self {
         case .online(let ms, _): formatMs(ms)
+        case .identityChanged: "Not trusted"
         case .offline: "Offline"
         case .unknown: "Checking"
         }
@@ -440,6 +445,7 @@ extension HostStatus.Reachability {
     var accessibilityText: String {
         switch self {
         case .online(let ms, _): "Online, \(formatMs(ms)) round trip"
+        case .identityChanged: "Answering with a different identity than when it was paired"
         case .offline: "Offline"
         case .unknown: "Checking"
         }

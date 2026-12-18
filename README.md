@@ -43,8 +43,12 @@ at 1440p144, is kept in PROJECT.md.)
 - **Bitrate**: auto-negotiated at connect from resolution x refresh (about 0.12 bits per pixel),
   doubled on LAN (cap 250 Mbit/s), or fixed from the tray. FEC is fixed at 30%. Runtime-adaptive
   bitrate and FEC are on the roadmap.
+- **Pairing**: a new iPad or iPhone has to be approved on the PC (Approve / Deny prompt, with a
+  six-digit code that both screens show). Devices use mutual TLS with a key kept in the Keychain, and
+  they pin the PC's key: if it changes, the app refuses to connect and offers to pair again. The tray's
+  Paired devices menu removes a device. Unpaired devices only see that the PC is online.
 - **Windows service** (LocalSystem): UAC prompts and the lock screen work remotely.
-- **Tray menu**: status, addresses, disconnect, bitrate, virtual display, logs, service/startup,
+- **Tray menu**: status, addresses, disconnect, bitrate, virtual display, paired devices, logs, service/startup,
   restart, About.
 - **Session logs**: per-session JSONL performance logs in `C:\ProgramData\Aether\sessions`;
   `aether-host sessions [--last N] [--detail FILE]` summarises them.
@@ -79,7 +83,8 @@ For a virtual display, install the Zako VDD separately (the installer links to i
 bundled because its releases are test-signed only).
 
 **iPad / iPhone.** Sideload the IPA from Releases (SideStore). On first launch allow Local Network,
-then add the PC by its LAN or Tailscale address (the app learns the others). To avoid paste prompts
+then add the PC by its LAN or Tailscale address (the app learns the others). The first connection
+asks for approval on the PC: check that the codes match, then Approve. To avoid paste prompts
 for Ctrl+V when ⌘ isn't swapped: Settings > Aether > Paste from Other Apps > Allow.
 
 ## Build from source

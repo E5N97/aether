@@ -15,7 +15,7 @@ use aether_host_core::{sender::VideoSender, transport, EncodedFrame, DEFAULT_POR
 use aether_host_core::addrs;
 use aether_host_core::clipboard::{self as clip, ClipItem, EchoGuard, HostClipboard};
 use aether_host_windows::config::{auto_bitrate_mbps, Config};
-use aether_host_windows::{clock, display, input, paths, service, tray, vdd, Pipeline, PipelineConfig};
+use aether_host_windows::{clock, display, input, pairing, paths, service, tray, vdd, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
 use aether_client::LossSim;
 use aether_protocol::Codec;
@@ -135,10 +135,16 @@ enum Cmd {
         detail: Option<String>,
     },
     /// Check whether a host is online (what the iPad/iPhone library does), without starting a session.
-    Probe { addr: String },
+    Probe {
+        addr: String,
+        #[command(flatten)]
+        device: DeviceArgs,
+    },
     /// Test receiver: connect, reassemble, report latency, optionally save the H.264 stream.
     Recv {
         addr: SocketAddr,
+        #[command(flatten)]
+        device: DeviceArgs,
         #[arg(short, long, default_value_t = 0)]
         display: u32,
         #[arg(short, long, default_value_t = 10)]
@@ -170,6 +176,45 @@ enum Cmd {
         #[arg(long, hide = true)]
         test_clipboard: bool,
     },
+}
+
+/// How the test receiver and `probe` present themselves to a host, as a device would.
+#[derive(clap::Args, Clone)]
+struct DeviceArgs {
+    /// This test device's key (PKCS#8 DER), created if missing. Default: test-device-key.der in
+    /// the data directory.
+    #[arg(long)]
+    identity: Option<PathBuf>,
+    /// Connect without a key, as an old app would (the host refuses to pair it).
+    #[arg(long)]
+    anonymous: bool,
+    /// The host's key fingerprint (hex) to insist on, as a paired device does.
+    #[arg(long)]
+    pin: Option<String>,
+}
+
+impl DeviceArgs {
+    fn identity(&self) -> Result<Option<Arc<transport::Identity>>> {
+        if self.anonymous {
+            return Ok(None);
+        }
+        let path = self.identity.clone().unwrap_or_else(|| paths::data_dir().join("test-device-key.der"));
+        let key = match std::fs::read(&path) {
+            Ok(k) => k,
+            Err(_) => {
+                let k = transport::Identity::generate_key()?;
+                std::fs::write(&path, &k)?;
+                k
+            }
+        };
+        let id = transport::Identity::from_pkcs8(&key, "aether-device")?;
+        println!("device key {} ({})", &transport::fingerprint_hex(&id.fingerprint)[..16], path.display());
+        Ok(Some(Arc::new(id)))
+    }
+
+    fn pin(&self) -> Result<Option<[u8; 32]>> {
+        self.pin.as_deref().map(|p| transport::parse_fingerprint(p).ok_or_else(|| anyhow::anyhow!("--pin: 64 hex characters"))).transpose()
+    }
 }
 
 #[derive(Subcommand)]
@@ -284,11 +329,14 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Bench { enc, seconds } => bench(enc, seconds).await,
-        Cmd::Probe { addr } => {
-            match tokio::task::spawn_blocking(move || aether_client::probe(&addr, Duration::from_secs(2))).await? {
+        Cmd::Probe { addr, device } => {
+            let (id, pin) = (device.identity()?, device.pin()?);
+            match tokio::task::spawn_blocking(move || aether_client::probe(&addr, Duration::from_secs(2), id.as_deref(), pin)).await? {
                 Ok(p) => {
-                    println!("online, rtt {:.2} ms", p.rtt.as_secs_f64() * 1000.0);
+                    let key = p.fingerprint.map(|f| transport::fingerprint_hex(&f)).unwrap_or_default();
+                    println!("online, rtt {:.2} ms, host key {key}", p.rtt.as_secs_f64() * 1000.0);
                     if let Some(i) = p.info {
+                        println!("{}", if i.paired { "paired: full details" } else { "not paired: the host sent only its name" });
                         println!("{} ({}), virtual display {}", i.name, i.os, if i.virtual_display { "available" } else { "unavailable" });
                         for a in i.addresses {
                             println!("  {:<9} {:<40} {}", a.kind, a.ip, a.interface);
@@ -300,14 +348,14 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Serve { enc, bind, fec, fec_min, service } => serve(enc, bind, fec, fec_min, service).await,
-        Cmd::Recv { addr, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out, test_clipboard } => {
+        Cmd::Recv { addr, device, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out, test_clipboard } => {
             let mut mode = aether_client::Mode::default();
             if let Some(v) = virtual_display {
                 let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
                 let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
                 mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only };
             }
-            recv(addr, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out, test_clipboard)
+            recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out, test_clipboard)
         }
     }
 }
@@ -381,11 +429,13 @@ async fn bench(enc: EncodeArgs, seconds: u64) -> Result<()> {
 struct Cancel {
     notify: tokio::sync::Notify,
     reason: Mutex<String>,
+    /// The device streaming (its key fingerprint), so unpairing it ends its session.
+    device: Option<[u8; 32]>,
 }
 
 impl Cancel {
-    fn new() -> Arc<Cancel> {
-        Arc::new(Cancel { notify: tokio::sync::Notify::new(), reason: Mutex::new(String::new()) })
+    fn new(device: Option<[u8; 32]>) -> Arc<Cancel> {
+        Arc::new(Cancel { notify: tokio::sync::Notify::new(), reason: Mutex::new(String::new()), device })
     }
 
     fn cancel(&self, reason: &str) {
@@ -409,6 +459,12 @@ struct Host {
     clipboard: Option<Arc<dyn HostClipboard>>,
     /// Quitting / restarting: refuse new sessions.
     shutting_down: AtomicBool,
+    /// This host's key fingerprint (what paired devices pin).
+    fingerprint: [u8; 32],
+    /// A pairing prompt is on screen: one at a time.
+    pairing: AtomicBool,
+    /// Devices denied recently (no new prompt for them for a while).
+    denied: Mutex<std::collections::HashMap<[u8; 32], Instant>>,
 }
 
 impl Host {
@@ -430,10 +486,10 @@ impl Host {
 
 /// Bind the port, retrying for a few seconds: a host that is restarting, or that the service is
 /// taking over from, may still hold it.
-async fn bind_server(bind: SocketAddr) -> Result<transport::Server> {
+async fn bind_server(bind: SocketAddr, identity: &transport::Identity) -> Result<transport::Server> {
     let mut tries = 0;
     loop {
-        match transport::server(bind) {
+        match transport::server(bind, identity) {
             Ok(s) => return Ok(s),
             Err(e) if tries < 20 => {
                 if tries == 0 {
@@ -449,7 +505,8 @@ async fn bind_server(bind: SocketAddr) -> Result<transport::Server> {
 
 async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, service_host: bool) -> Result<()> {
     vdd::recover(); // monitors left off by a session that crashed
-    let server = bind_server(bind).await?;
+    let identity = pairing::host_identity()?;
+    let server = bind_server(bind, &identity).await?;
     let all = addrs::list();
     let mut shown: Vec<String> = all.iter().map(|a| a.ip.to_string()).collect();
     if shown.is_empty() {
@@ -473,7 +530,10 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
         Err(e) => println!("Virtual display (device resolution): not available: {e:#}"),
     }
     println!("Settings and session logs: {}", paths::data_dir().display());
-    println!("Waiting for a device to connect...  (host key {})", &transport::fingerprint_hex(&server.cert_fingerprint)[..16]);
+    let paired = pairing::Allowlist::host().list();
+    println!("Host key {} (devices pin it at pairing)", transport::fingerprint_hex(&server.cert_fingerprint));
+    println!("Paired devices: {} ({}); a new device must be approved on this PC", paired.len(), pairing::Allowlist::host().path().display());
+    println!("Waiting for a device to connect...");
     let (act_tx, mut actions) = tokio::sync::mpsc::unbounded_channel::<tray::Action>();
     let tx = act_tx.clone();
     let host = Arc::new(Host {
@@ -488,6 +548,9 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
         pipeline: Default::default(),
         clipboard: start_clipboard(),
         shutting_down: AtomicBool::new(false),
+        fingerprint: server.cert_fingerprint,
+        pairing: AtomicBool::new(false),
+        denied: Default::default(),
     });
     if service_host {
         // The service is stopping (or moving to another session): end cleanly.
@@ -518,6 +581,13 @@ async fn tray_action(host: &Arc<Host>, a: tray::Action) {
     use tray::Action;
     match a {
         Action::Disconnect => host.cancel_current("disconnected from the PC's tray menu"),
+        Action::Unpaired(fp) => {
+            if let Some(c) = host.current.lock().unwrap().as_ref() {
+                if c.device.is_some_and(|d| transport::fingerprint_hex(&d) == fp) {
+                    c.cancel("this device was removed from the PC's paired devices");
+                }
+            }
+        }
         Action::Quit => {
             println!("quitting");
             host.shutdown("the PC host is restarting (update or restart): reconnect in a few seconds").await;
@@ -595,9 +665,19 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         Ok(Ok(Msg::Hello(h))) => h,
         _ => return conn.close(0u32.into(), b"bad hello"),
     };
+    // Who is this? A device that presented a key on the paired list; anyone else may only check
+    // that the host is up, or ask to be paired.
+    let device = transport::peer_fingerprint(&conn);
+    let paired = device.and_then(|fp| pairing::Allowlist::host().find(&fp));
     if hello.probe {
-        // Online check from the device's library: say who and where we are, no session.
-        let _ = ctl::write(&mut send, Msg::HostInfo(host_info())).await;
+        // Online check from the device's library. A paired device learns who and where we are;
+        // others only the PC's name (enough to show it online), nothing about its network.
+        let info = if paired.is_some() {
+            pb::HostInfo { paired: true, ..host_info() }
+        } else {
+            pb::HostInfo { name: host_name(), ..Default::default() }
+        };
+        let _ = ctl::write(&mut send, Msg::HostInfo(info)).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
         return;
     }
@@ -608,15 +688,31 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     if host.shutting_down.load(Ordering::SeqCst) {
         return conn.close(0u32.into(), b"host shutting down");
     }
-    let name = if hello.device_name.is_empty() { "Device".to_string() } else { hello.device_name.clone() };
+    // Shown in the approval prompt and the tray: printable, and not too long.
+    let name: String = hello.device_name.chars().filter(|c| !c.is_control()).take(48).collect();
+    let name = if name.trim().is_empty() { "Device".to_string() } else { name };
+    let os: String = hello.os.chars().filter(|c| !c.is_control()).take(48).collect();
+    match (device, paired) {
+        (Some(fp), Some(_)) => pairing::Allowlist::host().touch(&fp),
+        _ => {
+            // Not paired: ask at the PC. An unknown device never takes over a running session.
+            if let Err(reason) = pair(&conn, &mut send, &host, device, &name, &os).await {
+                println!("{} {name} ({os}) from {}: not paired: {reason}", aether_host_windows::sys::local_time_string(), conn.remote_address());
+                let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason, keep_session: false })).await;
+                let _ = send.finish();
+                let _ = tokio::time::timeout(Duration::from_secs(1), conn.closed()).await;
+                return conn.close(0u32.into(), b"not paired");
+            }
+        }
+    }
     println!(
-        "{} {name} ({}) connected from {}, display {}, wants {}x{}@{} virtual={} only={}",
-        aether_host_windows::sys::local_time_string(), hello.os, conn.remote_address(), start.selected_display, start.width, start.height,
+        "{} {name} ({os}) connected from {}, display {}, wants {}x{}@{} virtual={} only={}",
+        aether_host_windows::sys::local_time_string(), conn.remote_address(), start.selected_display, start.width, start.height,
         start.refresh_hz, start.virtual_display, start.only_display
     );
 
     // Take over from any session still running (e.g. the same device reconnecting after a blip).
-    let cancel = Cancel::new();
+    let cancel = Cancel::new(device);
     if let Some(old) = host.current.lock().unwrap().replace(cancel.clone()) {
         old.cancel(&format!("replaced by a new connection from {name}"));
     }
@@ -1148,9 +1244,87 @@ fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
     }
 }
 
+fn host_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
+}
+
+/// How long a denied device waits before it may ask again (no prompt spam).
+const DENIED_COOLDOWN: Duration = Duration::from_secs(30);
+/// How long the PC's prompt waits for an answer.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Ask someone at the PC to approve a device that is not paired yet. `Ok` once approved (the
+/// device is on the list and has been told); `Err(reason for the device)` otherwise.
+async fn pair(
+    conn: &aether_host_core::quinn::Connection,
+    send: &mut aether_host_core::quinn::SendStream,
+    host: &Host,
+    device: Option<[u8; 32]>,
+    name: &str,
+    os: &str,
+) -> std::result::Result<(), String> {
+    let Some(fp) = device else {
+        return Err("This PC needs devices to pair first, and this version of the Aether app cannot. Update the app.".into());
+    };
+    {
+        let mut denied = host.denied.lock().unwrap();
+        denied.retain(|_, at| at.elapsed() < DENIED_COOLDOWN);
+        if denied.contains_key(&fp) {
+            return Err("The PC denied this device a moment ago. Try again in half a minute.".into());
+        }
+    }
+    if host.pairing.swap(true, Ordering::SeqCst) {
+        return Err("Another device is waiting for approval on the PC. Try again in a moment.".into());
+    }
+    struct Busy<'a>(&'a AtomicBool);
+    impl Drop for Busy<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _busy = Busy(&host.pairing);
+
+    let code = transport::pairing_code(&host.fingerprint, &fp);
+    println!(
+        "{} {name} ({os}) from {} asks to pair: code {code}, device key {}",
+        aether_host_windows::sys::local_time_string(),
+        conn.remote_address(),
+        &transport::fingerprint_hex(&fp)[..16]
+    );
+    let pending = pb::PairResponse { pending: true, host_spki_sha256: host.fingerprint.to_vec(), ..Default::default() };
+    ctl::write(send, Msg::PairResponse(pending)).await.map_err(|e| e.to_string())?;
+    host.tray.toast(&format!("{name} wants to connect"), &format!("Pairing code {code}. Approve or deny it on this PC."));
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let from = conn.remote_address().ip().to_canonical().to_string();
+    let prompt = pairing::ApprovalPrompt::show(name, os, &from, &code, move |yes| {
+        let _ = tx.send(yes);
+    });
+    let approved = tokio::select! {
+        a = rx => a.unwrap_or(false),
+        _ = conn.closed() => {
+            println!("{name} gave up waiting for approval");
+            prompt.close();
+            return Err("cancelled".into());
+        }
+        _ = tokio::time::sleep(APPROVAL_TIMEOUT) => {
+            prompt.close();
+            return Err("Nobody approved this device on the PC in time.".into());
+        }
+    };
+    if !approved {
+        host.denied.lock().unwrap().insert(fp, Instant::now());
+        return Err("The PC denied this device.".into());
+    }
+    pairing::Allowlist::host().add(&fp, name, os).map_err(|e| format!("The PC could not save the pairing: {e}"))?;
+    println!("{name} paired (key {})", &transport::fingerprint_hex(&fp)[..16]);
+    let accepted = pb::PairResponse { accepted: true, host_spki_sha256: host.fingerprint.to_vec(), ..Default::default() };
+    ctl::write(send, Msg::PairResponse(accepted)).await.map_err(|e| e.to_string())
+}
+
 fn host_info() -> pb::HostInfo {
     pb::HostInfo {
-        name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into()),
+        name: host_name(),
         os: "Windows".into(),
         addresses: addrs::list()
             .into_iter()
@@ -1162,6 +1336,7 @@ fn host_info() -> pb::HostInfo {
             .map(|d| pb::Display { id: d.index as u32, name: d.device_name, width: d.width, height: d.height, refresh_hz: d.refresh_hz, primary: d.x == 0 && d.y == 0, is_virtual: false })
             .collect(),
         virtual_display: vdd::available(),
+        paired: false,
     }
 }
 
@@ -1311,7 +1486,14 @@ impl aether_client::Handler for RecvHandler {
                 }
                 s.enc.clear(); s.net.clear(); s.total.clear();
             }
-            aether_client::Event::Closed { reason, error } => {
+            aether_client::Event::Pairing { code } => {
+                println!("not paired yet: the PC is asking for approval. Pairing code {code}");
+            }
+            aether_client::Event::Closed { host_key_changed: Some(seen), reason, .. } => {
+                println!("HOST KEY CHANGED: {}", transport::fingerprint_hex(&seen));
+                s.closed = Some(reason);
+            }
+            aether_client::Event::Closed { reason, error, .. } => {
                 if error { s.closed = Some(reason); }
             }
         }
@@ -1319,7 +1501,7 @@ impl aether_client::Handler for RecvHandler {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>, test_clipboard: bool) -> Result<()> {
+fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>, test_clipboard: bool) -> Result<()> {
     let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
     let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, audio: RecvAudio { keep: audio_out.is_some(), ..Default::default() }, ..Default::default() }));
     let cfg = aether_client::Config {
@@ -1329,6 +1511,8 @@ fn recv(addr: SocketAddr, display: u32, seconds: u64, out: Option<PathBuf>, loss
         os: "Windows test receiver".into(),
         loss,
         mode,
+        identity: device.identity()?,
+        pin: device.pin()?,
     };
     let session = aether_client::Session::start(cfg, RecvHandler(state.clone()));
     let stop_reports = AtomicBool::new(false);

@@ -118,7 +118,7 @@ struct Host: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// Hosts the user has added, persisted in UserDefaults. (Tailnet discovery arrives with pairing in M4.)
+/// Hosts the user has added, persisted in UserDefaults. Each host's pinned key is in [`HostPins`].
 @MainActor @Observable
 final class HostLibrary {
     private(set) var hosts: [Host]
@@ -153,11 +153,14 @@ final class HostLibrary {
 
     /// Remember what a probe told us about the host.
     func learn(_ id: Host.ID, _ info: HostStatus.Info) {
+        // A host that has not paired this device sends only its name: keep what we knew.
+        guard info.paired != false else { return }
         update(id) { $0.knownAddresses = info.addresses }
     }
 
     func remove(_ id: Host.ID) {
         hosts.removeAll { $0.id == id }
+        if defaults != nil { HostPins.clear(id) }
         save()
     }
 

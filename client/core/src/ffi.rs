@@ -4,10 +4,11 @@
 //! `aether_disconnect` blocks until that thread has exited, so no callback runs after it returns.
 
 use crate::{Config, Event, Frame, Handler, Mode, Session, Stats};
+use aether_host_core::transport::{fingerprint_hex, parse_fingerprint, HostKeyChanged, Identity};
 use aether_protocol::control::{pb, Msg};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[repr(C)]
 pub struct AetherFrame {
@@ -21,11 +22,13 @@ pub struct AetherFrame {
     pub encode_us: u64,
 }
 
-pub const AETHER_EVENT_CONNECTED: i32 = 1; // text = host certificate SHA-256 (hex)
+pub const AETHER_EVENT_CONNECTED: i32 = 1; // text = host key fingerprint, SHA-256 of its public key (hex)
 pub const AETHER_EVENT_VIDEO: i32 = 2; //     text = codec name; stats has width/height/fps
 pub const AETHER_EVENT_STATS: i32 = 3; //     once a second
 pub const AETHER_EVENT_CLOSED: i32 = 4; //    text = reason; final event
 pub const AETHER_EVENT_ERROR: i32 = 5; //     text = error; final event
+pub const AETHER_EVENT_PAIRING: i32 = 6; //   text = pairing code ("123 456"): the PC is asking for approval
+pub const AETHER_EVENT_HOST_CHANGED: i32 = 7; // text = the key fingerprint the host presented (hex); final event
 
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
 pub type EventCb = extern "C" fn(ctx: *mut c_void, kind: i32, text: *const c_char, stats: *const Stats);
@@ -135,7 +138,11 @@ impl Handler for FfiHandler {
                 self.last = s;
                 self.emit(AETHER_EVENT_STATS, "", &s);
             }
-            Event::Closed { reason, error } => {
+            Event::Pairing { code } => self.emit(AETHER_EVENT_PAIRING, &code, &self.last.clone()),
+            Event::Closed { host_key_changed: Some(seen), .. } => {
+                self.emit(AETHER_EVENT_HOST_CHANGED, &fingerprint_hex(&seen), &self.last.clone())
+            }
+            Event::Closed { reason, error, .. } => {
                 let kind = if error { AETHER_EVENT_ERROR } else { AETHER_EVENT_CLOSED };
                 self.emit(kind, &reason, &self.last.clone());
             }
@@ -158,6 +165,9 @@ pub struct AetherOptions {
     pub virtual_display: bool,
     /// Host turns its physical monitors off while streaming.
     pub only_display: bool,
+    /// The host's key fingerprint saved at pairing (64 hex characters, NUL-terminated), or NULL
+    /// for a host not paired yet. Another key ends the session with AETHER_EVENT_HOST_CHANGED.
+    pub host_pin: *const c_char,
 }
 
 /// Connect and start streaming. Returns NULL only if `addr` is NULL; connection failures arrive
@@ -187,7 +197,9 @@ pub unsafe extern "C" fn aether_connect(
         refresh_hz: 0,
         virtual_display: false,
         only_display: false,
+        host_pin: std::ptr::null(),
     });
+    let pin = pin_arg(o.host_pin);
     let mode = Mode {
         width: o.width,
         height: o.height,
@@ -195,7 +207,7 @@ pub unsafe extern "C" fn aether_connect(
         virtual_display: o.virtual_display,
         only_display: o.only_display,
     };
-    let cfg = Config { addr, display: o.display, device_name, os: "iPadOS".into(), loss: None, mode };
+    let cfg = Config { addr, display: o.display, device_name, os: "iPadOS".into(), loss: None, mode, identity: identity(), pin };
     let on_audio = CbSlot::default();
     let on_clipboard = CbSlot::default();
     let h = FfiHandler { ctx: Ctx(ctx), on_frame, on_event, on_audio: on_audio.clone(), on_clipboard: on_clipboard.clone(), last: Stats::default() };
@@ -453,16 +465,83 @@ fn json_str(s: &str) -> String {
     o
 }
 
+/// This device's identity, set once by the app ([`aether_set_identity`]) and used by every
+/// connection and probe after that.
+static IDENTITY: Mutex<Option<Arc<Identity>>> = Mutex::new(None);
+
+fn identity() -> Option<Arc<Identity>> {
+    IDENTITY.lock().unwrap().clone()
+}
+
+/// A malformed pin matches no key (fails closed), it never means "not paired".
+unsafe fn pin_arg(p: *const c_char) -> Option<[u8; 32]> {
+    if p.is_null() {
+        return None;
+    }
+    Some(parse_fingerprint(&CStr::from_ptr(p).to_string_lossy()).unwrap_or([0; 32]))
+}
+
+/// Write `s` NUL-terminated into `out` if it fits.
+unsafe fn write_c(s: &str, out: *mut c_char, len: usize) -> bool {
+    if out.is_null() || s.len() >= len {
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(s.as_ptr(), out as *mut u8, s.len());
+    *out.add(s.len()) = 0;
+    true
+}
+
+/// A new device key (PKCS#8 DER, ECDSA P-256) for the app to keep in the Keychain. Returns its
+/// length, or 0 if `out` (of `cap` bytes; 256 is plenty) is too small or generation failed.
+///
+/// # Safety
+/// `out` must point to `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn aether_generate_identity(out: *mut u8, cap: usize) -> usize {
+    match Identity::generate_key() {
+        Ok(k) if !out.is_null() && k.len() <= cap => {
+            std::ptr::copy_nonoverlapping(k.as_ptr(), out, k.len());
+            k.len()
+        }
+        _ => 0,
+    }
+}
+
+/// Use this key (from [`aether_generate_identity`]) as the device's identity for every later
+/// connection and probe. Writes the device's fingerprint (64 hex characters, NUL-terminated)
+/// to `fingerprint` if it is not NULL (65 bytes). False if the key cannot be loaded.
+///
+/// # Safety
+/// `key` must point to `len` bytes; `fingerprint` to `fingerprint_len` writable bytes or be NULL.
+#[no_mangle]
+pub unsafe extern "C" fn aether_set_identity(key: *const u8, len: usize, fingerprint: *mut c_char, fingerprint_len: usize) -> bool {
+    if key.is_null() {
+        return false;
+    }
+    match Identity::from_pkcs8(std::slice::from_raw_parts(key, len), "aether-device") {
+        Ok(id) => {
+            write_c(&fingerprint_hex(&id.fingerprint), fingerprint, fingerprint_len);
+            *IDENTITY.lock().unwrap() = Some(Arc::new(id));
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Is the host at `addr` online? Blocks up to `timeout_ms`. Returns the round-trip time in µs,
-/// or -1 if it did not answer. If `info` is not NULL and the host sent its details, writes them
-/// there as NUL-terminated JSON (truncated to `info_len`):
-/// `{"name":…,"os":…,"virtual_display":bool,"addresses":[{"ip":…,"kind":"tailscale"|"lan","interface":…,"mac":…}]}`.
+/// -1 if it did not answer, or -2 if it answered with a key other than `host_pin` (its
+/// fingerprint saved at pairing; NULL for a host not paired yet). If `info` is not NULL, writes
+/// NUL-terminated JSON there (truncated to `info_len`):
+/// `{"name":…,"os":…,"virtual_display":bool,"paired":bool,"fingerprint":…,"addresses":[{"ip":…,"kind":"tailscale"|"lan","interface":…,"mac":…}]}`.
+/// A host that does not know this device sends only its name (`paired` false, nothing else).
+/// On -2, `{"fingerprint":…}` is the key the host presented.
 /// Safe to call while a session to the same host is streaming.
 ///
 /// # Safety
-/// `addr` must be NUL-terminated; `info` must point to `info_len` writable bytes or be NULL.
+/// `addr` must be NUL-terminated, `host_pin` too or NULL; `info` must point to `info_len`
+/// writable bytes or be NULL.
 #[no_mangle]
-pub unsafe extern "C" fn aether_probe(addr: *const c_char, timeout_ms: u32, info: *mut c_char, info_len: usize) -> i64 {
+pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_char, timeout_ms: u32, info: *mut c_char, info_len: usize) -> i64 {
     if addr.is_null() {
         return -1;
     }
@@ -470,24 +549,62 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, timeout_ms: u32, info
         *info = 0;
     }
     let addr = CStr::from_ptr(addr).to_string_lossy();
-    let Ok(p) = crate::probe(&addr, std::time::Duration::from_millis(timeout_ms as u64)) else { return -1 };
-    if let (Some(i), false) = (&p.info, info.is_null() || info_len == 0) {
+    let id = identity();
+    let p = match crate::probe(&addr, std::time::Duration::from_millis(timeout_ms as u64), id.as_deref(), pin_arg(host_pin)) {
+        Ok(p) => p,
+        Err(e) => {
+            return match e.downcast_ref::<HostKeyChanged>() {
+                Some(k) => {
+                    write_c(&format!("{{\"fingerprint\":\"{}\"}}", fingerprint_hex(&k.seen)), info, info_len);
+                    -2
+                }
+                None => -1,
+            }
+        }
+    };
+    if let Some(i) = &p.info {
         let addrs: Vec<String> = i
             .addresses
             .iter()
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
+            i.paired,
+            json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),
             addrs.join(",")
         );
-        if j.len() < info_len {
-            std::ptr::copy_nonoverlapping(j.as_ptr(), info as *mut u8, j.len());
-            *info.add(j.len()) = 0;
-        }
+        write_c(&j, info, info_len);
     }
     p.rtt.as_micros().min(i64::MAX as u128) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_round_trip() {
+        let mut key = [0u8; 256];
+        let n = unsafe { aether_generate_identity(key.as_mut_ptr(), key.len()) };
+        assert!(n > 0);
+        assert_eq!(unsafe { aether_generate_identity(key.as_mut_ptr(), 8) }, 0, "too small");
+        let mut fp = [0 as c_char; 65];
+        assert!(unsafe { aether_set_identity(key.as_ptr(), n, fp.as_mut_ptr(), fp.len()) });
+        let fp = unsafe { CStr::from_ptr(fp.as_ptr()) }.to_str().unwrap().to_string();
+        assert_eq!(parse_fingerprint(&fp), identity().map(|i| i.fingerprint));
+        assert!(!unsafe { aether_set_identity(b"junk".as_ptr(), 4, std::ptr::null_mut(), 0) });
+    }
+
+    #[test]
+    fn pins() {
+        let hex = CString::new("ab".repeat(32)).unwrap();
+        assert_eq!(unsafe { pin_arg(hex.as_ptr()) }, Some([0xab; 32]));
+        assert_eq!(unsafe { pin_arg(std::ptr::null()) }, None);
+        let bad = CString::new("abc").unwrap();
+        assert_eq!(unsafe { pin_arg(bad.as_ptr()) }, Some([0; 32]), "fails closed");
+    }
 }

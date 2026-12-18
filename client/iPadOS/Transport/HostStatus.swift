@@ -13,9 +13,16 @@ final class HostStatus {
         /// `via`: the address that answered.
         case online(rttMs: Double, via: String)
         case offline
+        /// It answered, but with a key other than the one pinned at pairing. `via`: that address.
+        case identityChanged(via: String)
 
         var isOnline: Bool { if case .online = self { true } else { false } }
-        var via: String? { if case .online(_, let v) = self { v } else { nil } }
+        var via: String? {
+            switch self {
+            case .online(_, let v), .identityChanged(let v): v
+            default: nil
+            }
+        }
     }
 
     struct Info: Decodable, Equatable, Sendable {
@@ -23,6 +30,10 @@ final class HostStatus {
         var os: String
         var virtual_display: Bool
         var addresses: [HostAddress]
+        /// False: the host does not know this device and sent only its name. Nil from hosts
+        /// older than pairing.
+        var paired: Bool? = nil
+        var fingerprint: String? = nil
     }
 
     private(set) var states: [Host.ID: Reachability] = [:]
@@ -42,16 +53,20 @@ final class HostStatus {
         await withTaskGroup(of: Void.self) { group in
             for host in hosts where !inFlight.contains(host.id) {
                 inFlight.insert(host.id)
-                let (id, candidates) = (host.id, host.allAddresses)
+                let (id, candidates, pin) = (host.id, host.allAddresses, HostPins.pin(for: host.id))
                 // Same network as the PC? Then go direct: a LAN address skips Tailscale's VPN
                 // (on iPadOS every packet passes through its app), which costs round-trip time
                 // and adds jitter to video and audio.
                 let lan = host.knownAddresses.filter { $0.kind == "lan" }.sorted { !$0.isIPv6 && $1.isIPv6 }.map(\.ip)
                 group.addTask { [weak self] in
-                    if let hit = await Self.firstAnswer(lan) {
+                    if let hit = await Self.firstAnswer(lan, pin: pin) {
                         await MainActor.run { [hit] in
                             guard let self else { return }
                             self.inFlight.remove(id)
+                            if hit.1.us == Self.probeKeyChanged {
+                                self.states[id] = .identityChanged(via: hit.0)
+                                return
+                            }
                             self.states[id] = .online(rttMs: Double(hit.1.us) / 1000, via: hit.0)
                             self.addressRTT[hit.0] = Double(hit.1.us) / 1000
                             if let info = hit.1.info, self.infos[id] != info {
@@ -62,15 +77,17 @@ final class HostStatus {
                         return
                     }
                     // Otherwise the saved address first; the rest only if it does not answer.
-                    var result = await Self.probe(candidates[0])
+                    var result = await Self.probe(candidates[0], pin: pin)
                     var via = candidates[0]
-                    if result.us < 0, candidates.count > 1 {
-                        if let hit = await Self.firstAnswer(Array(candidates.dropFirst())) { (via, result) = hit }
+                    if result.us == Self.probeNoAnswer, candidates.count > 1 {
+                        if let hit = await Self.firstAnswer(Array(candidates.dropFirst()), pin: pin) { (via, result) = hit }
                     }
                     await MainActor.run { [result, via] in
                         guard let self else { return }
                         self.inFlight.remove(id)
-                        if result.us >= 0 {
+                        if result.us == Self.probeKeyChanged {
+                            self.states[id] = .identityChanged(via: via)
+                        } else if result.us >= 0 {
                             self.states[id] = .online(rttMs: Double(result.us) / 1000, via: via)
                             self.addressRTT[via] = Double(result.us) / 1000
                         } else {
@@ -89,7 +106,8 @@ final class HostStatus {
     /// Check each of a host's addresses (for the long-press menu).
     func probeAll(_ host: Host) async {
         await withTaskGroup(of: (String, Int64).self) { group in
-            for a in host.allAddresses { group.addTask { (a, await Self.probe(a).us) } }
+            let pin = HostPins.pin(for: host.id)
+            for a in host.allAddresses { group.addTask { (a, await Self.probe(a, pin: pin).us) } }
             for await (a, us) in group {
                 if us >= 0 { addressRTT[a] = Double(us) / 1000 } else { addressRTT.removeValue(forKey: a) }
             }
@@ -104,10 +122,15 @@ final class HostStatus {
         }
     }
 
-    private nonisolated static func firstAnswer(_ addrs: [String]) async -> (String, (us: Int64, info: Info?))? {
+    /// `aether_probe` results that are not a round trip.
+    nonisolated static let probeNoAnswer: Int64 = -1
+    nonisolated static let probeKeyChanged: Int64 = -2
+
+    /// The first address that answers at all (a host with the wrong key counts: it is there).
+    private nonisolated static func firstAnswer(_ addrs: [String], pin: String?) async -> (String, (us: Int64, info: Info?))? {
         await withTaskGroup(of: (String, (us: Int64, info: Info?)).self) { group in
-            for a in addrs { group.addTask { (a, await probe(a)) } }
-            for await (a, r) in group where r.us >= 0 {
+            for a in addrs { group.addTask { (a, await probe(a, pin: pin)) } }
+            for await (a, r) in group where r.us != probeNoAnswer {
                 group.cancelAll()
                 return (a, r)
             }
@@ -117,7 +140,7 @@ final class HostStatus {
 
     /// One-off check of an address (the editor's "Test Connection"): RTT in ms and the host's name.
     nonisolated static func check(_ address: String) async -> (rttMs: Double, name: String?)? {
-        let r = await probe(address)
+        let r = await probe(address, pin: nil)
         return r.us >= 0 ? (Double(r.us) / 1000, r.info?.name) : nil
     }
 
@@ -131,11 +154,11 @@ final class HostStatus {
     #endif
 
     /// Blocking C call, so it runs on a background thread.
-    private nonisolated static func probe(_ address: String) async -> (us: Int64, info: Info?) {
+    private nonisolated static func probe(_ address: String, pin: String?) async -> (us: Int64, info: Info?) {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
                 var buf = [CChar](repeating: 0, count: 4096)
-                let us = aether_probe(address, 1500, &buf, buf.count)
+                let us = pin.withOptionalCString { aether_probe(address, $0, 1500, &buf, buf.count) }
                 let json = String(cString: buf)
                 let info = json.isEmpty ? nil : try? JSONDecoder().decode(Info.self, from: Data(json.utf8))
                 cont.resume(returning: (us, info))

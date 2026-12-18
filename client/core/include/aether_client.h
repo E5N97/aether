@@ -39,11 +39,13 @@ typedef struct AetherStats {
 } AetherStats;
 
 enum {
-    AETHER_EVENT_CONNECTED = 1,  // text: host certificate SHA-256 (hex)
+    AETHER_EVENT_CONNECTED = 1,  // text: host key fingerprint (SHA-256 of its public key, hex)
     AETHER_EVENT_VIDEO = 2,      // text: codec name; stats: width/height/stream_fps
     AETHER_EVENT_STATS = 3,      // once a second
     AETHER_EVENT_CLOSED = 4,     // text: reason (final event)
     AETHER_EVENT_ERROR = 5,      // text: error (final event)
+    AETHER_EVENT_PAIRING = 6,    // text: pairing code "123 456"; the PC is asking someone to approve this device
+    AETHER_EVENT_HOST_CHANGED = 7, // text: fingerprint the host presented, not the pinned one (final event)
 };
 
 typedef void (*AetherFrameCallback)(void *ctx, const AetherFrame *frame);
@@ -56,7 +58,15 @@ typedef struct AetherOptions {
     uint32_t refresh_hz;
     bool virtual_display;   // host creates a display at width x height @ refresh_hz
     bool only_display;      // host turns its physical monitors off while streaming
+    const char *host_pin;   // host fingerprint saved at pairing (64 hex chars), NULL if not paired yet
 } AetherOptions;
+
+// Device identity (mutual TLS). Generate a key once, keep it in the Keychain, and set it at every
+// launch before connecting or probing. aether_generate_identity returns the key length (0 = failed;
+// 256 bytes is plenty). aether_set_identity writes the device fingerprint (65 bytes with NUL) if
+// fingerprint is not NULL; false if the key cannot be loaded.
+size_t aether_generate_identity(uint8_t *out, size_t cap);
+bool aether_set_identity(const uint8_t *key, size_t len, char *fingerprint, size_t fingerprint_len);
 
 // addr: "host", "host:port", "100.x.y.z", "fd7a::1", "[fd7a::1]:9777" (port defaults to 9777).
 // options may be NULL. Never blocks.
@@ -120,10 +130,12 @@ void aether_send_scroll(AetherSession *session, float dx, float dy, bool precise
 
 // Blocks until the network thread exits; no callbacks after it returns. Not from a callback.
 void aether_disconnect(AetherSession *session);
-// Is the host online? Blocks up to timeout_ms. Returns RTT in microseconds, or -1. Safe mid-session.
-// If info is not NULL, receives the host's details as JSON:
-// {"name","os","virtual_display","addresses":[{"ip","kind":"tailscale"|"lan","interface","mac"}]}
-int64_t aether_probe(const char *addr, uint32_t timeout_ms, char *info, size_t info_len);
+// Is the host online? Blocks up to timeout_ms. Returns RTT in microseconds, -1 (no answer) or -2 (the
+// host presented a key other than host_pin, its fingerprint saved at pairing; NULL if not paired yet).
+// Safe mid-session. If info is not NULL, receives the host's details as JSON:
+// {"name","os","virtual_display","paired","fingerprint","addresses":[{"ip","kind":"tailscale"|"lan","interface","mac"}]}
+// A host that has not paired this device sends only "name" (and "paired": false). On -2: {"fingerprint"}.
+int64_t aether_probe(const char *addr, const char *host_pin, uint32_t timeout_ms, char *info, size_t info_len);
 #ifdef __cplusplus
 }
 #endif
