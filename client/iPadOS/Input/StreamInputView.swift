@@ -28,7 +28,15 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     private var pointer: UIPointerInteraction?
 
     /// Windows paints its own cursor into the video during a window drag: ours would show twice.
-    var windowsDrawsCursor = false { didSet { if windowsDrawsCursor { cursor.isHidden = true } } }
+    var windowsDrawsCursor = false {
+        didSet {
+            guard windowsDrawsCursor else { return }
+            // At once: Core Animation would otherwise fade it out, a grey arrow trailing the drag.
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            cursor.isHidden = true
+            CATransaction.commit()
+        }
+    }
     private let cursor = CAShapeLayer()
     private var pointerTouch: UITouch?
     private var heldButtons: Set<UInt32> = []
@@ -77,7 +85,9 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
                 // Start the PC cursor where the iPad's was; relative moves take over from there.
                 pipeline?.pointer(Float(lockedPos.x), Float(lockedPos.y))
             }
-            cursor.isHidden = true
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            cursor.isHidden = true   // at once, no fade
+            CATransaction.commit()
             attachMice()
         } else {
             for m in GCMouse.mice() { detach(m) }
@@ -338,6 +348,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
             withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }
         }
         case .keyboardP: return { c.capturePointer.toggle() }
+        case .keyboardF: return { withAnimation(.smooth(duration: 0.3)) { c.fullScreen.toggle() } }
         case .keyboardW: return { c.disconnectRequest += 1 }
         case .keyboardDeleteOrBackspace: return { [weak self] in self?.pipeline?.secureAttention() }
         default: return nil
@@ -354,6 +365,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
             ("i", c.hudExpanded ? "Hide Statistics" : "Show Statistics", "gauge.with.dots.needle.67percent"),
             ("h", c.showHUD ? "Hide Latency Pill" : "Show Latency Pill", "capsule"),
             ("p", c.capturePointer ? "Release Pointer to iPad" : "Give Pointer to PC", "cursorarrow"),
+            ("f", c.fullScreen ? "Show Menu Bar" : "Full Screen", "arrow.up.left.and.arrow.down.right"),
             ("w", "Disconnect", "power"),
             ("\u{8}", "Ctrl + Alt + Del on the PC", "lock.shield"),
         ]
@@ -373,6 +385,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         case "h": withAnimation(.smooth) { c.showHUD.toggle() }
         case "i": withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }
         case "p": c.capturePointer.toggle()
+        case "f": withAnimation(.smooth(duration: 0.3)) { c.fullScreen.toggle() }
         case "w": c.disconnectRequest += 1
         case "\u{8}": pipeline?.secureAttention()
         default: break

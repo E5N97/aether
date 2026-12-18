@@ -22,6 +22,10 @@ struct SessionView: View {
     private var failed: Bool { if case .failed = session.phase { true } else { false } }
 
     var body: some View {
+        VStack(spacing: 0) {
+        if !center.fullScreen {
+            SessionMenuBar().transition(.move(edge: .top).combined(with: .opacity))
+        }
         ZStack {
             StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
                        capturePointer: center.pointerLocked && streaming, streamActive: streaming,
@@ -71,6 +75,8 @@ struct SessionView: View {
                     .allowsHitTesting(false)
             }
         }
+        }
+        .animation(.smooth(duration: 0.3), value: center.fullScreen)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.6), value: session.phase)
         .animation(.smooth(duration: 0.35), value: center.showHUD)
         .persistentSystemOverlays(.hidden)
