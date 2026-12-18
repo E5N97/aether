@@ -49,6 +49,8 @@ final class SessionCenter {
     @ObservationIgnored var onDisconnect: (() -> Void)?
     /// Open or close the session's control bar (⌘⎋).
     var controlsRequest = 0
+    /// Bring the faded ⋯ orb back (⌥⌘O).
+    var orbRequest = 0
     var addHostRequest = 0
     var connectRequest: Host?
 }

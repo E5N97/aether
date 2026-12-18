@@ -348,6 +348,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         guard m == [.command, .alternate] else { return nil }
         switch k.keyCode {
         case .keyboardC: return { c.controlsRequest += 1 }
+        case .keyboardO: return { c.orbRequest += 1 }
         case .keyboardH: return { withAnimation(.smooth) { c.showHUD.toggle() } }
         case .keyboardI: return {
             withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }
@@ -367,6 +368,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         let c = SessionCenter.shared
         let items: [(String, String, String)] = [
             ("c", c.controlsOpen ? "Hide Controls" : "Show Controls", "slider.horizontal.3"),
+            ("o", "Show ⋯ Button", "ellipsis.circle"),
             ("i", c.hudExpanded ? "Hide Statistics" : "Show Statistics", "gauge.with.dots.needle.67percent"),
             ("h", c.showHUD ? "Hide Latency Pill" : "Show Latency Pill", "capsule"),
             ("p", c.capturePointer ? "Release Pointer to iPad" : "Give Pointer to PC", "cursorarrow"),
@@ -387,6 +389,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         let c = SessionCenter.shared
         switch command.input {
         case "c": c.controlsRequest += 1
+        case "o": c.orbRequest += 1
         case "h": withAnimation(.smooth) { c.showHUD.toggle() }
         case "i": withAnimation(.bouncy(duration: 0.45)) { c.hudExpanded.toggle(); if c.hudExpanded { c.showHUD = true } }
         case "p": c.capturePointer.toggle()

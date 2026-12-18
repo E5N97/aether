@@ -12,6 +12,11 @@ struct SessionView: View {
     @Namespace private var glass
     @State private var expanded = false
     @State private var orbFade: Task<Void, Never>?
+    /// Where the closed orb was dragged to, from its resting place above the taskbar clock.
+    @AppStorage("orbOffsetX") private var orbX: Double = 0
+    @AppStorage("orbOffsetY") private var orbY: Double = 0
+    @State private var orbDrag: CGSize = .zero
+    @State private var overlayArea: CGSize = .zero
     @State private var center: SessionCenter
 
     init(host: Host, address: String? = nil, demo: StreamSession.Phase? = nil, center: SessionCenter = .shared) {
@@ -54,7 +59,9 @@ struct SessionView: View {
                     // 48 pt on the iPad); open, the bar flies out to the top-right corner.
                     controls
                         .padding(.bottom, expanded ? 0 : 58)
+                        .offset(expanded ? .zero : CGSize(width: orbX + orbDrag.width, height: orbY + orbDrag.height))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: expanded ? .topTrailing : .bottomTrailing)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { overlayArea = $0 }
                 }
             }
             .padding(.horizontal, 16)
@@ -100,6 +107,7 @@ struct SessionView: View {
         .onDisappear { center.streamActive = false; center.edgeReleased = false }
         .onAppear { center.fullScreen = !SessionCenter.showMenuBarSetting }
         .onChange(of: center.controlsRequest) { setExpanded(!expanded) }
+        .onChange(of: center.orbRequest) { revealOrb() }
         .onDisappear {
             center.controlsOpen = false
             center.hudExpanded = false
@@ -242,6 +250,7 @@ struct SessionView: View {
                 .frame(width: 64, height: 64)
                 .contentShape(.rect)
                 .onTapGesture { revealOrb() }
+                .gesture(orbDragGesture)
                 .background {
                     Button("Session controls") { setExpanded(true) }
                                         .opacity(0)
@@ -264,7 +273,7 @@ struct SessionView: View {
     private func scheduleOrbFade() {
         orbFade?.cancel()
         orbFade = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, !expanded else { return }
             withAnimation(.smooth(duration: 0.6)) { center.orbVisible = false }
         }
@@ -285,7 +294,26 @@ struct SessionView: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
         .glassEffectID("controls", in: glass)
+        .highPriorityGesture(orbDragGesture)
         .accessibilityLabel("Session controls")
+    }
+
+    /// Drag the closed orb anywhere on screen (it stays where it is dropped, across sessions).
+    private var orbDragGesture: some Gesture {
+        DragGesture(minimumDistance: 6)
+            .onChanged { v in
+                orbFade?.cancel()
+                center.orbVisible = true
+                orbDrag = v.translation
+            }
+            .onEnded { v in
+                let size: CGFloat = 44, bottom: CGFloat = 58
+                let w = max(overlayArea.width - size, 0), h = max(overlayArea.height - size - bottom, 0)
+                orbX = min(0, max(-w, orbX + v.translation.width))
+                orbY = min(bottom, max(-h, orbY + v.translation.height))
+                orbDrag = .zero
+                scheduleOrbFade()
+            }
     }
 
     private var controlBar: some View {
@@ -512,6 +540,7 @@ private struct ConnectingCard: View {
 private struct ShortcutHints: View {
     private let rows: [(String, String, String)] = [
         ("C", "Controls", "slider.horizontal.3"),
+        ("O", "Show the ⋯ button", "ellipsis.circle"),
         ("I", "Statistics", "gauge.with.dots.needle.67percent"),
         ("H", "Latency pill", "capsule"),
         ("P", "Capture / release pointer", "cursorarrow"),
