@@ -233,6 +233,8 @@ final class StreamPipeline: @unchecked Sendable {
 /// UI-facing state of one remote session.
 @MainActor @Observable
 final class StreamSession {
+    /// The window this session streams in (its pointer and menu state).
+    @ObservationIgnored weak var center: SessionCenter?
     enum Phase: Equatable {
         case connecting
         /// The PC does not know this device yet: someone there must approve it. Both screens show `code`.
@@ -394,7 +396,7 @@ final class StreamSession {
         case AETHER_EVENT_WINDOWS_CURSOR:
             pipeline.onWindowsCursor?(text == "1")
         case AETHER_EVENT_POINTER_TOP_EDGE:
-            if SessionCenter.shared.capturePointer { SessionCenter.shared.edgeReleased = true }
+            if let c = center ?? Optional(SessionCenter.shared), c.capturePointer { c.edgeReleased = true }
         case AETHER_EVENT_VIDEO:
             // First session with this host: pin the key it presented (confirmed by the pairing
             // code if it asked; a host that already knew this device proved it by letting it in).

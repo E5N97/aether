@@ -5,6 +5,8 @@ struct LibraryView: View {
     @Environment(HostLibrary.self) private var library
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var activeHost: Launch?
+    /// This window's session state (each iPadOS window streams on its own).
+    @State private var center = SessionCenter()
     @State private var editing: Host?
     @State private var removing: Host?
     @State private var status = HostStatus()
@@ -40,12 +42,13 @@ struct LibraryView: View {
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: connectTap)
         // Menu bar: Aether ▸ Add Host…, Session ▸ Connect To.
-        .onChange(of: SessionCenter.shared.addHostRequest) { addHost() }
-        .onChange(of: SessionCenter.shared.connectRequest) { _, h in
-            if let h { connect(h); SessionCenter.shared.connectRequest = nil }
+        .onChange(of: center.addHostRequest) { addHost() }
+        .onChange(of: center.connectRequest) { _, h in
+            if let h { connect(h); center.connectRequest = nil }
         }
-        .background { SessionPresenter(launch: activeHost, library: library) }
-        .onChange(of: SessionCenter.shared.disconnectRequest) { activeHost = nil }
+        .background { SessionPresenter(launch: activeHost, library: library, center: center) }
+        .background { KeyWindowTracker(center: center) }
+        .onChange(of: center.disconnectRequest) { activeHost = nil }
         // Check hosts while the library is on screen; pause while streaming.
         .task(id: activeHost == nil) {
             guard activeHost == nil, !isDemo else { return }
@@ -179,7 +182,7 @@ struct LibraryView: View {
         case "changed": .hostChanged(seen: "e7c28d2edf5fd53262f65b5322620ae308f4135a6b0629eed4b2ac32e6a4abe0")
         default: nil
         }
-        if demo == "hud" { SessionCenter.shared.hudExpanded = true }
+        if demo == "hud" { center.hudExpanded = true }
         if demo == "editor" { editing = first }
         if demo == "add" { addHost() }
         if let phase { activeHost = Launch(host: first, address: first.address, demo: phase) }

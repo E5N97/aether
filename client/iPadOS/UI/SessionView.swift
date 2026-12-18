@@ -12,10 +12,11 @@ struct SessionView: View {
     @Namespace private var glass
     @State private var expanded = false
     @State private var orbFade: Task<Void, Never>?
-    @State private var center = SessionCenter.shared
+    @State private var center: SessionCenter
 
-    init(host: Host, address: String? = nil, demo: StreamSession.Phase? = nil) {
+    init(host: Host, address: String? = nil, demo: StreamSession.Phase? = nil, center: SessionCenter = .shared) {
         _session = State(initialValue: StreamSession(host: host, address: address, demo: demo))
+        _center = State(initialValue: center)
     }
 
     private var streaming: Bool { session.phase == .streaming }
@@ -48,10 +49,12 @@ struct SessionView: View {
                             .frame(maxWidth: .infinity, alignment: .top)
                             .transition(.blurReplace)
                     }
-                    // Closed, the orb waits on the right edge halfway down, clear of the window's close
-                    // button and the menu bar; open, the bar flies out to the top-right corner.
+                    // Closed, the orb sits bottom-right just above the Windows taskbar's clock, clear
+                    // of windows' close buttons and the menu bar (a 200%-scaled taskbar is about
+                    // 48 pt on the iPad); open, the bar flies out to the top-right corner.
                     controls
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: expanded ? .topTrailing : .trailing)
+                        .padding(.bottom, expanded ? 0 : 58)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: expanded ? .topTrailing : .bottomTrailing)
                 }
             }
             .padding(.horizontal, 16)
@@ -87,6 +90,7 @@ struct SessionView: View {
         .sensoryFeedback(.error, trigger: failed) { _, now in now }
         .onAppear {
             center.session = session
+            session.center = center
             session.start()
             #if DEBUG
             if session.demo != nil, UserDefaults.standard.string(forKey: "AetherDemo") == "controls" { expanded = true }

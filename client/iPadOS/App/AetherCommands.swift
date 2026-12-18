@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// Shared state between the iPad menu bar and whatever is on screen.
+/// One window's session state, shared between the iPad menu bar and that window's views. Each
+/// window (iPadOS "New Window") has its own, so two windows can stream two PCs side by side.
 @MainActor @Observable
 final class SessionCenter {
-    static let shared = SessionCenter()
+    /// The key window's center: what the menu bar and keyboard act on.
+    static var shared: SessionCenter { KeyWindow.state.center }
 
     /// The session streaming now, if any.
     var session: StreamSession?
@@ -49,6 +51,43 @@ final class SessionCenter {
     var controlsRequest = 0
     var addHostRequest = 0
     var connectRequest: Host?
+}
+
+/// Tracks which window is key, so `SessionCenter.shared` (menus, shortcuts) follows focus.
+@MainActor @Observable
+final class KeyWindow {
+    static let state = KeyWindow()
+    var center = SessionCenter()
+}
+
+/// Put in each window's view tree: makes that window's center the shared one whenever the
+/// window becomes key.
+struct KeyWindowTracker: UIViewRepresentable {
+    let center: SessionCenter
+
+    final class Probe: UIView {
+        var center: SessionCenter?
+        private var token: NSObjectProtocol?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let token { NotificationCenter.default.removeObserver(token) }
+            token = nil
+            guard let window else { return }
+            token = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let c = self?.center { KeyWindow.state.center = c } }
+            }
+            if window.isKeyWindow, let center { KeyWindow.state.center = center }
+        }
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let v = Probe()
+        v.isUserInteractionEnabled = false
+        v.center = center
+        return v
+    }
+    func updateUIView(_ v: Probe, context: Context) { v.center = center }
 }
 
 /// The iPad menu bar: Aether's commands in Session, Display and Input menus. The session's ⌥⌘

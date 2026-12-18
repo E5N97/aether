@@ -26,6 +26,8 @@ final class SessionHostingController: UIHostingController<AnyView> {
 struct SessionPresenter: UIViewControllerRepresentable {
     let launch: Launch?
     let library: HostLibrary
+    /// This window's session state.
+    let center: SessionCenter
 
     final class Coordinator {
         var presented: (id: String, vc: SessionHostingController)?
@@ -43,27 +45,28 @@ struct SessionPresenter: UIViewControllerRepresentable {
 
     func updateUIViewController(_ anchor: UIViewController, context: Context) {
         let c = context.coordinator
-        let capture = SessionCenter.shared.pointerLocked
+        let capture = center.pointerLocked
         if let launch, c.presented?.id != launch.id, c.closed != launch.id {
             c.presented?.vc.dismiss(animated: false)
-            let root = SessionView(host: launch.host, address: launch.address, demo: launch.demo).environment(library)
+            let root = SessionView(host: launch.host, address: launch.address, demo: launch.demo, center: center).environment(library)
             let vc = SessionHostingController(rootView: AnyView(root))
             vc.modalPresentationStyle = .fullScreen
             vc.view.backgroundColor = .black
             vc.overrideUserInterfaceStyle = .dark   // glass over a desktop reads best dark, whatever the system look
             vc.capturePointer = capture
-            SessionCenter.shared.fullScreen = !SessionCenter.showMenuBarSetting
-            vc.statusBarHidden = SessionCenter.shared.fullScreen
-            SessionCenter.shared.onFullScreenChange = { [weak vc] on in vc?.statusBarHidden = on }
-            SessionCenter.shared.onPointerLockChange = { [weak vc] locked in vc?.capturePointer = locked }
+            center.fullScreen = !SessionCenter.showMenuBarSetting
+            vc.statusBarHidden = center.fullScreen
+            center.onFullScreenChange = { [weak vc] on in vc?.statusBarHidden = on }
+            center.onPointerLockChange = { [weak vc] locked in vc?.capturePointer = locked }
             let id = launch.id
-            SessionCenter.shared.onDisconnect = { [weak c] in
+            let center = center
+            center.onDisconnect = { [weak c, weak center] in
                 guard let c, let p = c.presented, p.id == id else { return }
                 p.vc.dismiss(animated: true)
                 c.presented = nil
                 c.closed = id
-                SessionCenter.shared.onPointerLockChange = nil
-                SessionCenter.shared.onDisconnect = nil
+                center?.onPointerLockChange = nil
+                center?.onDisconnect = nil
             }
             c.presented = (launch.id, vc)
             // The anchor may not be in a window on the very first update: present next turn.
@@ -82,10 +85,10 @@ struct SessionPresenter: UIViewControllerRepresentable {
                 anchor.present(vc, animated: true)
             }
         } else if launch == nil, let p = c.presented {
-            SessionCenter.shared.onDisconnect = nil
+            center.onDisconnect = nil
             p.vc.dismiss(animated: true)
             c.presented = nil
-            SessionCenter.shared.onPointerLockChange = nil
+            center.onPointerLockChange = nil
         }
         if launch == nil { c.closed = nil }
         c.presented?.vc.capturePointer = capture
