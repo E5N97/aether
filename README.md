@@ -48,7 +48,8 @@ at 1440p144, is kept in PROJECT.md.)
 - **Several PCs at once**: on iPad, open a new Aether window (the menu bar's File > New Window, or
   the app's icon in the Dock) and connect each window to a different PC. Each window streams on its
   own, side by side in Stage Manager or Windowed Apps, with its own pointer, controls and menu
-  state; the menu bar and keyboard follow the window in front.
+  state; the menu bar and keyboard follow the window in front. While streaming, Session > Connect To
+  opens a new window already connecting to the PC you pick.
 - **Bitrate**: auto-negotiated at connect from resolution x refresh (about 0.12 bits per pixel),
   doubled on LAN (cap 250 Mbit/s), or fixed from the tray. FEC is fixed at 30%. Runtime-adaptive
   bitrate and FEC are on the roadmap.
@@ -79,7 +80,7 @@ at 1440p144, is kept in PROJECT.md.)
 | ⌥⌘I | Statistics panel |
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |
-| ⌥⌘F | Full Screen / show the iPad menu bar (Settings > Aether > Show Menu Bar) |
+| ⌥⌘F | Show / hide the iPad menu bar (sessions start in Full Screen) |
 | ⌥⌘W | Disconnect |
 | ⌥⌘⌫ | Ctrl+Alt+Del |
 
