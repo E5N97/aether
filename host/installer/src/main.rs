@@ -39,7 +39,7 @@ fn main() {
         // Elevated half: do the work, report through the progress file, exit with 0 on success.
         let progress = value("--progress").map(std::path::PathBuf::from);
         let ok = match job.as_str() {
-            "install" => worker::install(progress.as_deref(), worker::InstallOptions { shortcut: has("--shortcut") }),
+            "install" => worker::install(progress.as_deref(), worker::InstallOptions { shortcut: has("--shortcut"), vdd: has("--vdd") }),
             "uninstall" => worker::uninstall(progress.as_deref(), worker::UninstallOptions { remove_data: has("--remove-data") }),
             _ => false,
         };
@@ -58,6 +58,9 @@ fn main() {
             let mut a = vec!["--worker", "install"];
             if !has("--no-shortcut") {
                 a.push("--shortcut");
+            }
+            if has("--vdd") {
+                a.push("--vdd");
             }
             sys::run_self_elevated_wait(&a)
         };
