@@ -270,6 +270,22 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
+    if double_clicked && service::installed() {
+        // Quit in the tray stops the service until the next restart; opening Aether again (Start
+        // menu, taskbar pin, the exe) brings it back. Starting it needs administrator rights.
+        match service::start() {
+            Ok(()) => return Ok(()),
+            Err(_) if !tray::is_elevated() && tray::relaunch_elevated() => return Ok(()),
+            Err(e) if tray::is_elevated() => {
+                tray::info_box(&format!("Aether host could not start its service.\n\n{e}"));
+                return Ok(());
+            }
+            Err(_) => {
+                tray::info_box("Starting the Aether service needs administrator approval.");
+                return Ok(());
+            }
+        }
+    }
     if double_clicked && !tray::is_elevated() {
         // The device-sized virtual display needs administrator rights (as Sunshine's service has).
         // If the user declines the UAC prompt, carry on without it.
