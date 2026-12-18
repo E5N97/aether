@@ -1,78 +1,156 @@
+<div align="center">
+
+<img src="docs/assets/icon.png" width="112" alt="Aether icon">
+
 # Aether
 
-Native, ultra-low-latency remote desktop. A Windows PC streams to an iPad Pro or iPhone with a
-Liquid Glass SwiftUI interface (macOS host planned). Full design notes: [PROJECT.md](PROJECT.md).
+**Your PC on your iPad, at about 21 ms from capture to glass.**
 
-## How it works
-- **Transport**: QUIC (Quinn). Video and audio travel as unreliable DATAGRAMs with Reed-Solomon FEC
-  and a newest-frame-wins reassembler; control, input and clipboard use reliable streams. BBR
-  congestion control. The LAN path is preferred when both devices share a network, Tailscale
-  otherwise. Sockets are marked real-time (`NET_SERVICE_TYPE_VI` on Apple, DSCP EF on Windows).
-- **Host**: DXGI Desktop Duplication, GPU NV12 conversion, **AMD AMF HEVC** (ultra-low-latency usage,
-  speed preset, CBR, one-frame VBV, infinite GOP with IDR only on request). Host-drawn cursor. The
-  host process runs its GPU work in the REALTIME scheduling class. An optional per-device virtual
-  display (Zako VDD) matches the iPad's resolution and refresh rate.
-- **Client**: VideoToolbox decode, then the **Air Protocol** renderer (`AVSampleBufferDisplayLayer`,
-  hardware overlay path, shown as an AIR badge in the latency pill). A Metal renderer is the
-  fallback (Display > Renderer). Audio: WASAPI loopback, 5 ms PCM frames, jitter buffer.
+Native remote desktop · HEVC at 120 Hz · Liquid Glass SwiftUI app · one PC per window · LAN or Tailscale
 
-## Encoder support
-| Encoder | Status |
-|---|---|
-| AMD AMF (HEVC) | Supported, tested |
-| NVIDIA NVENC (direct, NVIDIA's NVENC API) | Supported; Media Foundation tested on an RTX 3070 laptop, direct NVENC awaiting its first run |
-| Intel Quick Sync (through Media Foundation) | Supported, untested |
+[![Version 1.0](https://img.shields.io/badge/version-1.0-ec4899)](https://github.com/E5N97/aether/releases/latest)
+[![Host: Windows 10/11](https://img.shields.io/badge/host-Windows%2010%20%7C%2011-3b82f6)](#install)
+[![Client: iPadOS & iOS](https://img.shields.io/badge/client-iPadOS%20%26%20iOS-8b5cf6)](#install)
+[![GPUs: AMD · NVIDIA · Intel](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel-f97316)](#gpu-support)
+[![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-The encoder is picked by the GPU that drives the streamed display: AMF on AMD, NVENC directly on
-NVIDIA (P1 preset, ultra-low-latency tuning, no frame hold-back), the GPU's Media Foundation
-hardware encoder otherwise and as the fallback. `AETHER_ENCODER=amf`, `=nvenc` or `=mf` forces one. On a laptop with two GPUs, the display's GPU encodes: for
-the NVIDIA GPU, set the laptop to its discrete-GPU (MUX) mode.
+**[⬇︎ Download Aether-Setup-1.0.0.exe](https://github.com/E5N97/aether/releases/latest)** ·
+[What's new](#new-in-10) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
-## Measured
-iPad Pro 13" M4, 2752x2064 @ 120 Hz, Wi-Fi 7 LAN, Radeon RX 6800 XT host:
+<br>
 
-| Stage | Time |
-|---|---|
-| Capture to encoded | about 7 ms |
-| Network (one way; RTT about 3 ms) | 2-3 ms |
-| Decode | about 3 ms |
-| Display | about 8.5 ms |
-| **Capture to glass** | **about 21 ms p50** |
-| Stream latency (host + network + decode, as streaming overlays count it) | about 12.5 ms |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-light.svg">
+  <img src="docs/assets/arch-dark.svg" width="900" alt="Aether architecture: aether-host on a Windows PC captures, encodes and streams HEVC video and audio as QUIC datagrams with forward error correction to the Aether app on iPad or iPhone; input and clipboard return on reliable streams, over LAN or Tailscale">
+</picture>
 
-In-game (Marvel Rivals, 140+ fps) the stream holds a steady 120 fps with encode around 6.7 ms.
-Audio buffer is about 41 ms. (An older loopback-only micro-benchmark, 5.1 ms present to received
-at 1440p144, is kept in PROJECT.md.)
+</div>
+
+<br>
+
+Aether streams a Windows PC to an iPad Pro or iPhone with the lowest latency we could get out of the
+hardware. The host is a small Rust service that captures the screen on the GPU and encodes it with the
+GPU's own HEVC encoder; the client is a native SwiftUI app that decodes in hardware and puts frames
+straight onto the display's overlay plane. No cloud, no account, no relay: your devices talk directly,
+on your LAN or over your Tailscale network.
+
+> [!NOTE]
+> **Aether is made by one developer.** The Windows host is free to download here. The iPad and iPhone
+> app will ship through the App Store. Please [report anything that goes wrong](https://github.com/E5N97/aether/issues).
+
+## New in 1.0
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>🪟 Several PCs at once</h4>
+      Open a new Aether window on iPad and connect it to another PC. Each window streams on its own, side by
+      side in Stage Manager, with its own pointer, controls and menus. <b>Session ▸ Connect To</b> opens the
+      new window for you.
+    </td>
+    <td width="33%" valign="top">
+      <h4>🟩 NVIDIA, direct</h4>
+      Aether now talks to NVENC itself: P1 preset, ultra-low-latency tuning, no frame hold-back. Tested on an
+      RTX 3070 laptop over Tailscale: 27.6 ms median end to end, 0 dropped frames.
+    </td>
+    <td width="33%" valign="top">
+      <h4>🖥️ Virtual display in one click</h4>
+      The installer sets up the Zako virtual display driver for you (certificate, device and driver), so the
+      PC can match the iPad's exact resolution and refresh rate.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>⋯ A button that stays out of the way</h4>
+      The session button sits above the taskbar clock, fades after 5 seconds and comes back with ⌥⌘O. Drag it
+      anywhere and it stays there.
+    </td>
+    <td valign="top">
+      <h4>📊 A fairer rating</h4>
+      The latency rating now follows the stream's average and frame loss, with p95 spikes lowering it one
+      level, so a good Tailscale session no longer reads as Poor.
+    </td>
+    <td valign="top">
+      <h4>🧭 Menu bar fixes</h4>
+      Sessions open in Full Screen; ⌥⌘F shows the iPad menu bar, and its menus now fill in reliably. Version
+      details on the installer and host.
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/latency-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/latency-light.svg">
+  <img src="docs/assets/latency-dark.svg" width="900" alt="Latency breakdown: about 21 ms capture to glass on a LAN, 7 ms capture and encode, 2.5 ms network, 3 ms decode, 8.5 ms display">
+</picture>
+</div>
 
 ## Features
-- **Several PCs at once**: on iPad, open a new Aether window (the menu bar's File > New Window, or
-  the app's icon in the Dock) and connect each window to a different PC. Each window streams on its
-  own, side by side in Stage Manager or Windowed Apps, with its own pointer, controls and menu
-  state; the menu bar and keyboard follow the window in front. While streaming, Session > Connect To
-  opens a new window already connecting to the PC you pick.
-- **Bitrate**: auto-negotiated at connect from resolution x refresh (about 0.12 bits per pixel),
-  doubled on LAN (cap 250 Mbit/s), or fixed from the tray. FEC is fixed at 30%. Runtime-adaptive
-  bitrate and FEC are on the roadmap.
-- **Pairing**: a new iPad or iPhone has to be approved on the PC (Approve / Deny prompt, with a
-  six-digit code that both screens show). Devices use mutual TLS with a key kept in the Keychain, and
-  they pin the PC's key: if it changes, the app refuses to connect and offers to pair again. The tray's
-  Paired devices menu removes a device. Unpaired devices only see that the PC is online.
-- **Windows service** (LocalSystem): UAC prompts and the lock screen work remotely.
-- **Tray menu**: status, addresses, disconnect, bitrate, virtual display, paired devices, logs, service/startup,
-  restart, About.
-- **Session logs**: per-session JSONL performance logs in `C:\ProgramData\Aether\sessions`;
-  `aether-host sessions [--last N] [--detail FILE]` summarises them.
-- **Wake-on-LAN**: the host reports its MAC; tap an asleep PC or long-press > Wake PC (same network only).
-- **Clipboard** (text and PNG, 32 MB cap): PC copies land on the iPad immediately and travel on via
-  Universal Clipboard; iPad copies sync when you paste with ⌘V or the Paste to PC button
-  (Input > Share Clipboard with PC).
-- **Ctrl+Alt+Del** via SendSAS. The service enables the Software Secure Attention Sequence policy
-  for services at install and restores it at uninstall.
-- **Input**: pointer lock with raw relative trackpad/mouse and a Pointer Speed setting, touch,
-  peripheral bubbles, ⌘ mapped to Ctrl on the PC by default.
-- **Latency HUD**: a pill with 5-second averages, plus a detail panel with a rating.
 
-### Shortcuts while streaming
+- **Low latency first.** QUIC datagrams with 30% Reed-Solomon FEC and a newest-frame-wins reassembler,
+  BBR congestion control, real-time socket marking, and a host that runs its GPU work in the REALTIME
+  scheduling class.
+- **Native picture.** HEVC at the iPad's own resolution and up to 120 Hz, decoded by VideoToolbox and shown
+  through the Air Protocol renderer (the hardware overlay path; Metal as a fallback).
+- **Virtual display.** A per-device Zako virtual display matches the iPad's resolution and refresh rate;
+  optionally turn the PC's own monitors off while you stream.
+- **Works at the lock screen.** The host is a Windows service, so UAC prompts, the sign-in screen and
+  Ctrl+Alt+Del (⌥⌘⌫) all work remotely.
+- **Real input.** Pointer lock with raw relative trackpad and mouse, touch, ⌘ mapped to Ctrl, controller
+  bubbles, and a Pointer Speed setting.
+- **Sound.** WASAPI loopback in 5 ms frames with a jitter buffer (about 41 ms total).
+- **Clipboard both ways.** Text and PNG, 32 MB cap. PC copies land on the iPad at once and travel on via
+  Universal Clipboard; iPad copies go over when you paste.
+- **Secure pairing.** A new device must be approved on the PC with a six-digit code both screens show.
+  Mutual TLS, keys in the Keychain, and the PC's key pinned: if it changes, the app refuses to connect.
+- **Wake-on-LAN.** Tap an asleep PC to wake it (same network).
+- **Know your numbers.** A latency pill, a statistics panel with a rating, and per-session JSONL logs on
+  the PC (`aether-host sessions --last 5`).
+- **Tray menu.** Status, addresses, bitrate, virtual display, paired devices, logs, restart and About.
+
+## GPU support
+
+| GPU | Encoder | Status |
+|---|---|---|
+| AMD Radeon | AMF HEVC (ultra-low-latency usage, speed preset, one-frame VBV) | ✅ Tested (RX 6800 XT) |
+| NVIDIA GeForce / RTX | NVENC, direct (P1, ultra-low-latency tuning) | ✅ Tested (RTX 3070 laptop) |
+| Intel | Quick Sync through Media Foundation | 🟡 Supported, untested |
+
+The encoder follows the GPU that drives the streamed display, with the GPU's Media Foundation encoder as
+the fallback. `AETHER_ENCODER=amf`, `nvenc` or `mf` forces one. On a laptop with two GPUs, set it to its
+discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
+
+## Install
+
+**Windows host.** Download **Aether-Setup-1.0.0.exe** from
+[Releases](https://github.com/E5N97/aether/releases/latest) and run it. The animated installer sets up:
+
+- the Aether service and tray app;
+- a firewall rule (private networks, UDP 9777);
+- the virtual display driver (optional, on by default);
+- a Start menu entry and an Apps & Features uninstaller.
+
+At the end it shows the PC's addresses to type into the app.
+
+> [!IMPORTANT]
+> The installer isn't code-signed yet, so SmartScreen shows **"Windows protected your PC"**: choose
+> **More info ▸ Run anyway**. Some antivirus engines flag new unsigned remote-desktop tools by mistake;
+> it has been reported to Microsoft as a false positive.
+
+**iPad / iPhone.** The app will ship through the App Store.
+
+1. On first launch, allow Local Network.
+2. Add the PC by its LAN or Tailscale address. The app learns the other address by itself.
+3. The first connection asks for approval on the PC. Check that the codes match, then choose Approve.
+
+For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow.
+
+**What you need.** Windows 10 or 11 with an AMD, NVIDIA or Intel GPU. iPadOS or iOS 26+ (an M-series
+iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscale.
+
+## Shortcuts while streaming
 | Keys | Action |
 |---|---|
 | ⌥⌘C | Controls |
@@ -86,20 +164,23 @@ at 1440p144, is kept in PROJECT.md.)
 
 Hold ⌘ alone for the list. (⌘⎋ belongs to iPadOS Game Mode.)
 
-## Install
-**Windows host.** Download `Aether-Setup-0.1.0.exe` from the
-[Releases](https://github.com/E5N97/aether/releases) page. The animated installer sets up the
-service, a firewall rule (private networks, UDP 9777), a Start menu entry and an Apps & Features
-uninstaller, and shows the PC's addresses at the end. It is unsigned for now, so SmartScreen warns.
-Quit in the tray stops the service until the next restart; opening Aether from the Start menu
-starts it again (one UAC prompt).
-For a virtual display, install the Zako VDD separately (the installer links to it; it is not
-bundled because its releases are test-signed only).
+## Under the hood
 
-**iPad / iPhone.** The app is not published on Releases (it will ship through the App Store). On first launch allow Local Network,
-then add the PC by its LAN or Tailscale address (the app learns the others). The first connection
-asks for approval on the PC: check that the codes match, then Approve. To avoid paste prompts
-for Ctrl+V when ⌘ isn't swapped: Settings > Aether > Paste from Other Apps > Allow.
+| Stage | How | Time (LAN) |
+|---|---|---|
+| Capture | DXGI Desktop Duplication, GPU NV12 conversion, host-drawn cursor | |
+| Encode | AMF / NVENC / Media Foundation HEVC, CBR, infinite GOP, IDR on request | 7 ms with capture |
+| Network | QUIC (Quinn) datagrams + FEC; LAN preferred, Tailscale otherwise | 2-3 ms |
+| Decode | VideoToolbox | about 3 ms |
+| Display | Air Protocol (`AVSampleBufferDisplayLayer` overlay) or Metal | about 8.5 ms |
+| **Total** | | **about 21 ms p50** |
+
+Measured on an iPad Pro 13" M4 at 2752×2064 and 120 Hz over Wi-Fi 7, with a Radeon RX 6800 XT. In-game
+(Marvel Rivals, 140+ fps) the stream holds 120 fps with encode around 6.7 ms. Design notes:
+[PROJECT.md](PROJECT.md).
+
+Running over Tailscale encrypts twice (QUIC's TLS inside WireGuard). The cost is a few microseconds a packet,
+so Aether keeps its own encryption and pinning either way.
 
 ## Build from source
 Windows host:
@@ -111,7 +192,7 @@ cargo build --release
 .\target\release\aether-host.exe recv 127.0.0.1:9777   # test receiver (--loss 2 --burst 3 simulates Wi-Fi)
 .\target\release\aether-host.exe bench -d 0            # local capture+encode latency
 .\target\release\aether-host.exe sessions --last 5     # recent session performance
-host\installer\build.ps1                               # Aether-Setup-0.1.0.exe
+host\installer\build.ps1                               # Aether-Setup-1.0.0.exe
 cargo test
 ```
 iPad client (Mac, from the repo root):
@@ -131,5 +212,5 @@ The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/projec
 `aether/1`, and `package aether.v1` in the proto.
 
 ## Roadmap
-Runtime-adaptive bitrate and FEC · auto-reconnect when
-the host restarts · macOS host (NSPasteboard clipboard etc.) · code signing.
+
+Runtime-adaptive bitrate and FEC · auto-reconnect when the host restarts · macOS host · code signing.
