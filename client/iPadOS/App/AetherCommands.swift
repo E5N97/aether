@@ -59,7 +59,9 @@ final class SessionCenter {
 @MainActor @Observable
 final class KeyWindow {
     static let state = KeyWindow()
-    var center = SessionCenter()
+    private(set) var center = SessionCenter()
+    /// Switch only on a real change: every assignment re-evaluates the menu bar's commands.
+    func make(_ c: SessionCenter) { if center !== c { center = c } }
 }
 
 /// Put in each window's view tree: makes that window's center the shared one whenever the
@@ -76,9 +78,9 @@ struct KeyWindowTracker: UIViewRepresentable {
             token = nil
             guard let window else { return }
             token = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { if let c = self?.sessionCenter { KeyWindow.state.center = c } }
+                MainActor.assumeIsolated { if let c = self?.sessionCenter { KeyWindow.state.make(c) } }
             }
-            if window.isKeyWindow, let sessionCenter { KeyWindow.state.center = sessionCenter }
+            if window.isKeyWindow, let sessionCenter { KeyWindow.state.make(sessionCenter) }
         }
         deinit { if let token { NotificationCenter.default.removeObserver(token) } }
     }

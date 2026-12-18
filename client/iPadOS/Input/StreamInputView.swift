@@ -363,27 +363,31 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
 
     /// The same shortcuts as key commands that win over iPadOS's own menu (⌥⌘H is Hide Others,
     /// ⌥⌘W Close All): without priority the system takes them and they never arrive here.
-    override var keyCommands: [UIKeyCommand]? {
-        // Titled, so holding ⌘ lists them in iPadOS's shortcut overlay.
-        let c = SessionCenter.shared
+    /// Built once with fixed titles: iPadOS rebuilds the menu bar whenever this list changes, and
+    /// a fresh list on every query (titles following state) kept it rebuilding, so its menus
+    /// opened empty or flickered while a session was on screen.
+    override var keyCommands: [UIKeyCommand]? { Self.sessionCommands }
+
+    private static let sessionCommands: [UIKeyCommand] = {
         let items: [(String, String, String)] = [
-            ("c", c.controlsOpen ? "Hide Controls" : "Show Controls", "slider.horizontal.3"),
+            ("c", "Show / Hide Controls", "slider.horizontal.3"),
             ("o", "Show ⋯ Button", "ellipsis.circle"),
-            ("i", c.hudExpanded ? "Hide Statistics" : "Show Statistics", "gauge.with.dots.needle.67percent"),
-            ("h", c.showHUD ? "Hide Latency Pill" : "Show Latency Pill", "capsule"),
-            ("p", c.capturePointer ? "Release Pointer to iPad" : "Give Pointer to PC", "cursorarrow"),
-            ("f", c.fullScreen ? "Show Menu Bar" : "Full Screen", "arrow.up.left.and.arrow.down.right"),
+            ("i", "Show / Hide Statistics", "gauge.with.dots.needle.67percent"),
+            ("h", "Show / Hide Latency Pill", "capsule"),
+            ("p", "Capture / Release Pointer", "cursorarrow"),
+            ("f", "Full Screen / Menu Bar", "arrow.up.left.and.arrow.down.right"),
             ("w", "Disconnect", "power"),
             ("\u{8}", "Ctrl + Alt + Del on the PC", "lock.shield"),
         ]
         return items.map { letter, title, symbol in
-            let k = UIKeyCommand(title: title, image: UIImage(systemName: symbol), action: #selector(aetherShortcut(_:)),
+            // Titled, so holding ⌘ lists them in iPadOS's shortcut overlay.
+            let k = UIKeyCommand(title: title, image: UIImage(systemName: symbol), action: #selector(StreamInputView.aetherShortcut(_:)),
                                  input: letter, modifierFlags: [.command, .alternate])
             k.discoverabilityTitle = title
             k.wantsPriorityOverSystemBehavior = true
             return k
         }
-    }
+    }()
 
     @objc private func aetherShortcut(_ command: UIKeyCommand) {
         let c = SessionCenter.shared
