@@ -47,6 +47,8 @@ pub struct Pipeline {
     /// were merged into a later one because the media thread was busy: frames lost before encode.
     pub dwm_frames: Arc<AtomicU64>,
     pub dwm_merged: Arc<AtomicU64>,
+    /// Windows itself is painting the cursor into the frames (window drag on a virtual display).
+    pub windows_cursor: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -73,6 +75,8 @@ impl Pipeline {
         let info = VideoInfo { width: d.width & !1, height: d.height & !1, fps: d.refresh_hz.max(30) };
         let force_idr = Arc::new(AtomicBool::new(true));
         let draw_cursor = Arc::new(AtomicBool::new(false));
+        let windows_cursor = Arc::new(AtomicBool::new(false));
+        let wc = windows_cursor.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let dwm_frames = Arc::new(AtomicU64::new(0));
         let dwm_merged = Arc::new(AtomicU64::new(0));
@@ -184,6 +188,7 @@ impl Pipeline {
                     let now_dragging = indirect && display::window_drag_active();
                     if now_dragging != dragging {
                         dragging = now_dragging;
+                        wc.store(dragging, Ordering::Relaxed);
                         eprintln!("cursor: window drag {} (virtual display)", if dragging { "started, Windows draws the cursor" } else { "ended" });
                     }
                     let mut apply = |p: &capture::Pointer, ov: &mut cursor::Overlay| {
@@ -333,7 +338,7 @@ impl Pipeline {
             })?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, dwm_frames, dwm_merged, stop, thread: Some(thread) }),
+            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, dwm_frames, dwm_merged, windows_cursor, stop, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e.into())
