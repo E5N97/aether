@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 (2026-12-18)
+
+### Fixed
+- Uninstall no longer reads the virtual display settings path that Aether 1.0 left (Aether's own
+  folder) as another app using the driver. It removes what 1.0.1 or later recorded and leaves 1.0's
+  unrecorded certificate and settings path in place.
+
 ## 1.0.1 (2026-12-18)
 
 ### Security
