@@ -393,6 +393,8 @@ final class StreamSession {
             phase = .pairing(code: text)
         case AETHER_EVENT_WINDOWS_CURSOR:
             pipeline.onWindowsCursor?(text == "1")
+        case AETHER_EVENT_POINTER_TOP_EDGE:
+            if SessionCenter.shared.capturePointer { SessionCenter.shared.edgeReleased = true }
         case AETHER_EVENT_VIDEO:
             // First session with this host: pin the key it presented (confirmed by the pairing
             // code if it asked; a host that already knew this device proved it by letting it in).

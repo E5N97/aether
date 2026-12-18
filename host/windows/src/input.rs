@@ -25,6 +25,10 @@ pub struct Injector {
     buttons: HashSet<u32>,
     /// Sub-pixel remainder of relative moves, so slow trackpad motion is not rounded away.
     frac: (f32, f32),
+    /// How far the pointer has been pushed up past the top of the display (points), and whether that
+    /// went far enough to hand the pointer back to the device.
+    edge_push: f32,
+    top_edge: bool,
 }
 
 /// HID usage → (set-1 scancode, extended). `None` for usages handled as virtual keys or unknown.
@@ -140,7 +144,7 @@ impl InputThread {
             .name("aether-input".into())
             .spawn(move || {
                 let _ = crate::desktop::follow_input_desktop();
-                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0) };
+                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false };
                 let mut checked = std::time::Instant::now();
                 loop {
                     match rx.recv_timeout(std::time::Duration::from_millis(250)) {
@@ -190,7 +194,7 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
 
 impl Injector {
     pub fn new(rect: Rect) -> Self {
-        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0) }
+        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false }
     }
 
     pub fn set_rect(&mut self, rect: Rect) {
@@ -244,7 +248,26 @@ impl Injector {
         if ix != 0.0 || iy != 0.0 {
             send(&[mouse(MOUSEEVENTF_MOVE, ix as i32, iy as i32, 0)]);
         }
+        self.track_top_edge(dy);
     }
+
+    /// Pushing on up while the cursor sits on the top row (no button held) lets the device take its
+    /// pointer back, to reach its menu bar. Read with [`Injector::take_top_edge`].
+    fn track_top_edge(&mut self, dy: f32) {
+        const PUSH: f32 = 80.0;
+        if dy >= 0.0 || !self.buttons.is_empty() {
+            if dy > 0.0 { self.edge_push = 0.0; }
+            return;
+        }
+        let top = self.rect.map_or_else(|| unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) }, |r| r.y);
+        let mut p = windows::Win32::Foundation::POINT::default();
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_err() { return; }
+        if p.y > top { self.edge_push = 0.0; return; }
+        self.edge_push += -dy;
+        if self.edge_push >= PUSH { self.edge_push = 0.0; self.top_edge = true; }
+    }
+
+    pub fn take_top_edge(&mut self) -> bool { std::mem::take(&mut self.top_edge) }
 
     /// 0 left, 1 right, 2 middle, 3 back, 4 forward.
     pub fn button(&mut self, button: u32, down: bool) {

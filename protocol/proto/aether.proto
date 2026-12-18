@@ -22,6 +22,7 @@ message Envelope {
     ClipboardAck clipboard_ack = 23;
     ClipboardMode clipboard_mode = 24;
     SecureAttention secure_attention = 25;
+    PointerEdge pointer_edge = 26;    // host → client
   }
 }
 
@@ -69,6 +70,10 @@ message CursorMode {
 
 // Client → host: Ctrl+Alt+Del. Windows ignores a simulated keystroke for it; the host calls SendSAS.
 message SecureAttention {}
+
+// Host → client: the captured pointer was pushed on past the top of the screen. The client lets go
+// of it, so the device's own menu bar can be reached; a click on the stream captures it again.
+message PointerEdge {}
 
 // Pairing. A device presents its own certificate (mutual TLS); the host keeps a list of approved
 // devices by the SHA-256 of their public key (SPKI). An unknown device that asks for a session

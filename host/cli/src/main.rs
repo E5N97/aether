@@ -978,6 +978,7 @@ async fn session(
     let kf_requests = Arc::new(AtomicU64::new(0));
     let kf = kf_requests.clone();
     let (ev_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<ControlEvent>();
+    let edge_out = out_tx.clone();
     let control = tokio::spawn(async move {
         // Injection runs on its own thread, which follows the input desktop (UAC prompts).
         let input = input::InputThread::spawn(rect);
@@ -994,7 +995,13 @@ async fn session(
                 },
                 Ok(Msg::Input(ev)) => {
                     if let Some(e) = ev.event {
-                        input.run(move |inj| inject(inj, e));
+                        let edge = edge_out.clone();
+                        input.run(move |inj| {
+                            inject(inj, e);
+                            if inj.take_top_edge() {
+                                let _ = edge.send(Msg::PointerEdge(pb::PointerEdge {}));
+                            }
+                        });
                     }
                 }
                 Ok(Msg::Stats(r)) => {
@@ -1519,6 +1526,9 @@ impl aether_client::Handler for RecvHandler {
             }
             aether_client::Event::WindowsCursor(on) => {
                 if !s.quiet { println!("windows draws the cursor: {on}"); }
+            }
+            aether_client::Event::PointerTopEdge => {
+                if !s.quiet { println!("pointer pushed past the top edge"); }
             }
             aether_client::Event::Pairing { code } => {
                 println!("not paired yet: the PC is asking for approval. Pairing code {code}");

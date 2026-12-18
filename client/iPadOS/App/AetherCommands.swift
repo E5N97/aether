@@ -15,10 +15,15 @@ final class SessionCenter {
     var capturePointer = true { didSet { lockChanged() } }
     /// The session's control bar is open.
     var controlsOpen = false { didSet { lockChanged() } }
-    /// Full Screen: the stream takes the whole screen and the session's menu bar is hidden.
-    var fullScreen = UserDefaults.standard.bool(forKey: "fullScreenStream") {
-        didSet { UserDefaults.standard.set(fullScreen, forKey: "fullScreenStream") }
+    /// Full Screen: the stream takes the whole screen. Off shows the session's own menu bar above
+    /// it (Settings ▸ Aether ▸ Menu Bar Above Stream; off by default, the iPad's menu bar is used).
+    var fullScreen = !UserDefaults.standard.bool(forKey: SessionCenter.menuBarKey) {
+        didSet { UserDefaults.standard.set(!fullScreen, forKey: SessionCenter.menuBarKey) }
     }
+    static let menuBarKey = "sessionMenuBar"
+    /// The pointer was pushed past the top of the PC screen: the iPad has it, so its menu bar can be
+    /// reached. A click on the stream hands it back to the PC.
+    var edgeReleased = false { didSet { lockChanged() } }
     /// Video is on screen. Before the first frame, or after the PC drops, the pointer stays the iPad's.
     var streamActive = false { didSet { lockChanged() } }
     /// The full-screen session controller (UIKit, outside SwiftUI's updates) follows the lock here.
@@ -27,7 +32,7 @@ final class SessionCenter {
     /// What the stream actually does: captured, except while the control bar or the stats panel
     /// is open, so the trackpad can click them (with the pointer captured every click goes to
     /// the PC). Closing them captures it again.
-    var pointerLocked: Bool { capturePointer && streamActive && !controlsOpen && !hudExpanded }
+    var pointerLocked: Bool { capturePointer && streamActive && !edgeReleased && !controlsOpen && !hudExpanded }
     /// The orb is showing (it fades away a few seconds after use, leaving the video alone on screen).
     var orbVisible = true
     /// ⌘ held on its own during a session: the shortcut list is showing.

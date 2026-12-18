@@ -224,6 +224,11 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     // MARK: clicks and touches
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // Released at the top edge: a click on the stream gives the pointer back to the PC (and stays here).
+        if SessionCenter.shared.edgeReleased, touches.contains(where: { $0.type == .indirectPointer }) {
+            SessionCenter.shared.edgeReleased = false
+            return
+        }
         if !isFirstResponder { _ = becomeFirstResponder() }
         guard pointerTouch == nil, let t = touches.first, !(pointerLocked && t.type == .indirectPointer) else { return }
         stopMomentum()

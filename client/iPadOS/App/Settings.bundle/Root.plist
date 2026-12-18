@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Streaming</string>
+			<key>FooterText</key>
+			<string>Shows Aether's own menu bar above the stream, with the stream below it. Off: the stream fills the screen and the iPad's menu bar is used; push the pointer against the top of the screen to reach it. ⌥⌘F switches during a session.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Menu Bar Above Stream</string>
+			<key>Key</key>
+			<string>sessionMenuBar</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+	</array>
+</dict>
+</plist>
