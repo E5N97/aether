@@ -93,7 +93,7 @@ impl Pipeline {
                     let gpu = display::open(&d)?;
                     let cap = capture::Capture::new(&gpu.device, &gpu.output)?;
                     let conv = convert::Converter::new(&gpu.device, &gpu.context, w, h, fps, 3)?;
-                    let enc = amf::Encoder::new(&gpu.device, amf::EncoderConfig { codec: cfg.codec, width: w, height: h, fps, bitrate_bps: cfg.bitrate_bps })?;
+                    let enc = crate::encoder::Encoder::new(&gpu.device, amf::EncoderConfig { codec: cfg.codec, width: w, height: h, fps, bitrate_bps: cfg.bitrate_bps })?;
                     Ok((gpu, cap, conv, enc))
                 };
                 let (gpu, mut cap, mut conv, enc) = match setup() {

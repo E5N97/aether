@@ -2,6 +2,8 @@
 //! Every image stays on the GPU; only the compressed bitstream reaches the CPU.
 
 pub mod amf;
+pub mod encoder;
+pub mod mfenc;
 pub mod audio;
 pub mod clipboard;
 pub mod sas;

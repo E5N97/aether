@@ -20,8 +20,13 @@ Liquid Glass SwiftUI interface (macOS host planned). Full design notes: [PROJECT
 | Encoder | Status |
 |---|---|
 | AMD AMF (HEVC) | Supported, tested |
-| NVIDIA NVENC | Planned (will be listed supported, untested when it lands) |
-| Intel (Windows hardware encoder) | Planned (same) |
+| NVIDIA NVENC (through Media Foundation) | Supported, untested on NVIDIA hardware yet |
+| Intel Quick Sync (through Media Foundation) | Supported, untested |
+
+The encoder is picked by the GPU that drives the streamed display: AMF on AMD, the GPU's Media
+Foundation hardware encoder otherwise (about 3 ms more latency than AMF on the same AMD GPU).
+`AETHER_ENCODER=mf` or `=amf` forces one. On a laptop with two GPUs, the display's GPU encodes: for
+the NVIDIA GPU, set the laptop to its discrete-GPU (MUX) mode.
 
 ## Measured
 iPad Pro 13" M4, 2752x2064 @ 120 Hz, Wi-Fi 7 LAN, Radeon RX 6800 XT host:
