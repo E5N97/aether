@@ -127,10 +127,16 @@ in the video path, all protocol types versioned.
 - Encode: **AMD AMF direct** (dev PC: Red Devil RX 6800 XT, VCN 3.0) via a hand-written binding to
   `amfrt64.dll`. The BGRA desktop goes to NV12 (BT.709 limited) through the D3D11 video processor, and the NV12 texture is wrapped as an
   AMFSurface (zero-copy). ULTRA_LOW_LATENCY usage, SPEED preset, CBR, VBV of one frame, no B-frames, infinite GOP, IDR only on
-  request. NVENC and a Windows hardware-encoder fallback are planned behind the same interface.
-- Threads: one media thread (capture → convert → encode) at MMCSS "Pro Audio" + TIME_CRITICAL,
-  pinned to CCD0 of the Ryzen 9 5900X (cores share L3). D3D11 device GPU priority set to 7. The process runs its GPU work in the REALTIME scheduling class.
-- Virtual display (optional): Zako VDD, a per-device display matching the iPad's resolution and refresh. Installed separately: its releases are test-signed only, so the installer links to it rather than bundling it.
+  request. Direct NVENC (NVIDIA) and Media Foundation (any other hardware encoder) sit behind the same interface.
+- Threads: one media thread (capture → convert → encode) and a collector, at MMCSS "Pro Audio" + TIME_CRITICAL. Pinned to one
+  L3 on CPUs with several (CCD0 of the Ryzen 9 5900X; the V-cache CCD on X3D parts), to the first 12 logical CPUs on other
+  CPUs with more than 12 (as 1.0 did everywhere; measured better on a 5900HX laptop), and not at all with 12 or fewer or with
+  several processor groups. `AETHER_PIN=off|auto|<mask>` overrides it. D3D11 device GPU priority set to 7. The process runs
+  its GPU work in the REALTIME scheduling class.
+- Virtual display (optional): Zako VDD v0.18.2 (MIT, test-signed), a per-device display matching the iPad's resolution and
+  refresh, bundled in the installer. Setup checks the zip's SHA-256 and the certificate's thumbprint before anything is
+  extracted or trusted, records what it adds in `HKLM\SOFTWARE\Aether\VirtualDisplay` (admin-only), and the opt-in
+  uninstall removes only that, keeping anything another app may still use.
 - Audio: WASAPI loopback → 5 ms PCM frames.
 - Input: `SendInput` for keys and mouse; Ctrl+Alt+Del via `SendSAS`. The service enables the Software SAS policy for services at install and restores it at uninstall.
 - Clipboard: text and PNG, two-way, 32 MB cap.

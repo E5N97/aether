@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.5 (2026-12-18)
+
+### Changed
+- **Pinning as in 1.0 on single-L3 CPUs.** CPUs with one L3 cache and more than 12 logical processors
+  (Ryzen laptops such as the 5900HX, single-CCD desktops, Intel) pin the media threads to the first 12
+  again, as 1.0 did. On a 5900HX laptop with an RTX 3070 the pinned runs had the better p95 (45 ms against
+  52 ms). Multi-CCD Ryzen keeps the L3 choice (the same cores on a 5900X); CPUs with 12 or fewer threads
+  and machines with several processor groups aren't pinned. `AETHER_PIN` still overrides it.
+
+### Docs
+- README and PROJECT.md describe the bundled, verified virtual display driver, the opt-in removal on
+  uninstall, updating in place, and the pinning rules.
+
 ## 1.0.4 (2026-12-18)
 
 ### Fixed
