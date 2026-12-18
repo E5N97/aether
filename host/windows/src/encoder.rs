@@ -46,14 +46,6 @@ impl Encoder {
         Ok(Encoder::Mf(mfenc::Encoder::new(device, cfg)?))
     }
 
-    /// Re-encode the last frame over a still desktop so the GPU never drops to its idle clocks.
-    /// Off unless `AETHER_KEEP_WARM=1`: on the RTX 3070 laptop it made things worse (median stream
-    /// latency 28.8 -> 36.6 ms, encode 16 -> 46 ms at 10-40 fps), as the repeats queue ahead of
-    /// real frames on a GPU that is also rendering the desktop.
-    pub fn keep_warm(&self) -> bool {
-        std::env::var("AETHER_KEEP_WARM").ok().as_deref() == Some("1")
-    }
-
     pub fn codec(&self) -> Codec {
         match self {
             Encoder::Amf(e) => e.codec(),

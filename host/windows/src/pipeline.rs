@@ -170,13 +170,6 @@ impl Pipeline {
                 };
                 let mut last_nv12 = None;
                 let mut last_sent = Instant::now();
-                // Keep-warm (AETHER_KEEP_WARM=1, off by default): a still desktop is re-encoded at
-                // ~60 fps to keep the GPU's clocks up (about 4-5 Mbit/s of repeats on a still screen).
-                const WARM_INTERVAL: Duration = Duration::from_millis(16);
-                let keep_warm = enc.keep_warm();
-                if keep_warm {
-                    eprintln!("encoder: keep-warm on (still desktop re-encoded at about 60 fps)");
-                }
                 let frame_ms = (1000 / fps).max(1);
                 // Never encode faster than the refresh rate. A cursor move that comes in less than a
                 // frame after the last encode waits: the next desktop frame (if the screen is
@@ -298,8 +291,7 @@ impl Pipeline {
                             }
                         }
                         Ok(capture::Next::Idle) => {
-                            let due = (cfg.idle_refresh_ms > 0 && last_sent.elapsed() >= Duration::from_millis(cfg.idle_refresh_ms))
-                                || (keep_warm && last_sent.elapsed() >= WARM_INTERVAL);
+                            let due = cfg.idle_refresh_ms > 0 && last_sent.elapsed() >= Duration::from_millis(cfg.idle_refresh_ms);
                             match (&last_nv12, due || fi.load(Ordering::Relaxed)) {
                                 (Some(t), true) => (Clone::clone(t), clock::now_us()),
                                 _ => continue,
