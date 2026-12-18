@@ -50,7 +50,9 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "CompanyName", "Aether"
+      VALUE "LegalCopyright", "Copyright (C) 2026 Aether"
       VALUE "FileDescription", "Aether Setup"
+      VALUE "Comments", "Installs the Aether remote desktop host service for streaming this PC to an iPad or iPhone."
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "aether-setup"
       VALUE "OriginalFilename", "aether-setup.exe"
