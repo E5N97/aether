@@ -4,6 +4,7 @@
 pub mod amf;
 pub mod encoder;
 pub mod mfenc;
+pub mod nvenc;
 pub mod audio;
 pub mod clipboard;
 pub mod sas;
