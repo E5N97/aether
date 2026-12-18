@@ -32,14 +32,7 @@ static VDD_ZIP: &[u8] = include_bytes!("../assets/zakovdd-0.18.2.zip");
 
 fn setup_vdd() -> Result<Option<String>, String> {
     if aether_host_windows::vdd::installed() {
-        // Aether 1.0's "remove data" could delete the driver's settings folder and leave the
-        // driver pointing at it: put the folder back.
-        if aether_host_windows::vdd_setup::config_missing() {
-            let dir = unpack_vdd()?;
-            aether_host_windows::vdd_setup::repair_config(&dir)?;
-            return Ok(Some("already installed, settings restored".into()));
-        }
-        return Ok(Some("already installed".into()));
+        return Ok(Some(repair_vdd_config()?.unwrap_or("already installed").into()));
     }
     let dir = unpack_vdd()?;
     let config = aether_host_windows::vdd_setup::config_dir();
@@ -50,6 +43,18 @@ fn setup_vdd() -> Result<Option<String>, String> {
         std::thread::sleep(Duration::from_millis(300));
     }
     Ok(None)
+}
+
+/// Aether 1.0's "remove data" could delete the driver's settings folder and leave the driver
+/// pointing at it (it then runs on built-in defaults): put the folder back. Runs on every install
+/// and update with the driver present, whether or not the virtual display switch was shown.
+fn repair_vdd_config() -> Result<Option<&'static str>, String> {
+    if !aether_host_windows::vdd::installed() || !aether_host_windows::vdd_setup::config_missing() {
+        return Ok(None);
+    }
+    let dir = unpack_vdd()?;
+    aether_host_windows::vdd_setup::repair_config(&dir)?;
+    Ok(Some("virtual display settings restored"))
 }
 
 /// Unpack the bundled driver release into the staging folder; returns that folder.
@@ -235,7 +240,17 @@ pub fn install(progress: Option<&Path>, opts: InstallOptions) -> bool {
             } else {
                 sys::remove_shortcut();
             }
-            Ok(None)
+            // With the switch hidden (driver already installed) the display step doesn't run.
+            if opts.vdd {
+                return Ok(None);
+            }
+            match repair_vdd_config() {
+                Ok(done) => Ok(done.map(String::from)),
+                Err(e) => {
+                    eprintln!("vdd: {e}");
+                    Ok(None) // never fails the update
+                }
+            }
         })?;
         if opts.vdd {
             p.step("display", setup_vdd)?;

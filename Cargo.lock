@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aether-client"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aether-host-core",
  "aether-protocol",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "aether-host"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aether-client",
  "aether-host-core",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "aether-host-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aether-protocol",
  "anyhow",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "aether-host-windows"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aether-host-core",
  "anyhow",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "aether-protocol"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "bytes",
  "prost",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "aether-setup"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "aether-host-core",
  "aether-host-windows",

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4 (2026-12-18)
+
+### Fixed
+- **Virtual display settings folder, on updates too.** With the driver already installed Setup hides
+  the virtual display switch, so 1.0.3's repair never ran. Every install and update now puts back the
+  driver's settings folder when the driver points at Aether's folder and it is missing.
+
 ## 1.0.3 (2026-12-18)
 
 ### Fixed
