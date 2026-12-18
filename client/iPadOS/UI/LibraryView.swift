@@ -11,6 +11,9 @@ struct LibraryView: View {
     @State private var removing: Host?
     @State private var status = HostStatus()
     @State private var connectTap = 0
+    /// Session ▸ Connect To from a window that is already streaming opens a new window that
+    /// connects to this host straight away.
+    var autoConnect: Host.ID? = nil
 
     private var compact: Bool { sizeClass == .compact }
 
@@ -63,6 +66,9 @@ struct LibraryView: View {
                 for h in library.hosts where status.state(h.id).isOnline { await status.probeAll(h) }
                 try? await Task.sleep(for: .seconds(13))
             }
+        }
+        .onAppear {
+            if let id = autoConnect, activeHost == nil, let h = library.host(id) { connect(h) }
         }
         #if DEBUG
         .onAppear(perform: debugLaunch)

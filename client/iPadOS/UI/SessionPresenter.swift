@@ -78,7 +78,7 @@ struct SessionPresenter: UIViewControllerRepresentable {
             vc.view.backgroundColor = .black
             vc.overrideUserInterfaceStyle = .dark   // glass over a desktop reads best dark, whatever the system look
             vc.capturePointer = capture
-            center.fullScreen = !SessionCenter.showMenuBarSetting
+            center.fullScreen = true
             vc.statusBarHidden = center.fullScreen
             center.onFullScreenChange = { [weak vc] on in vc?.statusBarHidden = on }
             center.onPointerLockChange = { [weak vc] locked in vc?.capturePointer = locked }

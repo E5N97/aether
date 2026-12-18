@@ -25,11 +25,11 @@ struct AetherApp: App {
                 .peripheralBubbles()
         }
         .commands { AetherCommands(library: library) }
-        // Each Stage Manager window can host its own session (later milestone).
+        // Session ▸ Connect To while this window streams: a new window that connects to that PC.
         WindowGroup("Session", for: Host.ID.self) { $hostID in
-            if let id = hostID, let host = library.host(id) {
-                SessionView(host: host)
-            }
+            LibraryView(autoConnect: hostID)
+                .environment(library)
+                .peripheralBubbles()
         }
     }
 }

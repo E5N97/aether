@@ -18,14 +18,13 @@ final class SessionCenter {
     /// The session's control bar is open.
     var controlsOpen = false { didSet { lockChanged() } }
     /// Full Screen: the stream takes the whole screen. Off keeps the status bar, where iPadOS shows
-    /// its menu bar, with the stream below it (Settings ▸ Aether ▸ Show Menu Bar; ⌥⌘F).
-    var fullScreen = !SessionCenter.showMenuBarSetting {
-        didSet { UserDefaults.standard.set(!fullScreen, forKey: SessionCenter.menuBarKey); onFullScreenChange?(fullScreen) }
+    /// its menu bar, with the stream below it.
+    /// Every session starts in Full Screen (menu bar hidden); ⌥⌘F or Display ▸ Full Screen shows
+    /// the menu bar. (Starting with it shown left its menus empty on the first session.)
+    var fullScreen = true {
+        didSet { onFullScreenChange?(fullScreen) }
     }
     @ObservationIgnored var onFullScreenChange: ((Bool) -> Void)?
-    static let menuBarKey = "sessionMenuBar"
-    /// On unless switched off (a Settings bundle default is not registered with UserDefaults).
-    static var showMenuBarSetting: Bool { UserDefaults.standard.object(forKey: menuBarKey) as? Bool ?? true }
     /// The pointer was pushed past the top of the PC screen: the iPad has it, so its menu bar can be
     /// reached. A click on the stream hands it back to the PC.
     var edgeReleased = false { didSet { lockChanged() } }
@@ -129,14 +128,18 @@ struct AetherCommands: Commands {
 struct SessionMenuItems: View {
     let library: HostLibrary
     private var center: SessionCenter { .shared }
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Menu("Connect To") {
             ForEach(library.hosts) { h in
-                Button(h.name, systemImage: h.symbol) { center.connectRequest = h }
+                // A window that is already streaming opens a new window for the other PC.
+                Button(h.name, systemImage: h.symbol) {
+                    if center.session != nil { openWindow(value: h.id) } else { center.connectRequest = h }
+                }
             }
         }
-        .disabled(center.session != nil || library.hosts.isEmpty)
+        .disabled(library.hosts.isEmpty)
         Button("Disconnect  ⌥⌘W", systemImage: "xmark") { center.disconnectRequest += 1 }
             .disabled(center.session == nil)
         Divider()

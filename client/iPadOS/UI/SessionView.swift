@@ -105,7 +105,7 @@ struct SessionView: View {
         }
         .onChange(of: streaming) { _, now in center.streamActive = now; if now { scheduleOrbFade() } }
         .onDisappear { center.streamActive = false; center.edgeReleased = false }
-        .onAppear { center.fullScreen = !SessionCenter.showMenuBarSetting }
+        .onAppear { center.fullScreen = true }
         .onChange(of: center.controlsRequest) { setExpanded(!expanded) }
         .onChange(of: center.orbRequest) { revealOrb() }
         .onDisappear {
