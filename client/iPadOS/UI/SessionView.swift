@@ -245,17 +245,15 @@ struct SessionView: View {
         } else if center.orbVisible || !streaming {
             orb
         } else {
-            // Invisible tap target where the orb was (renders nothing over the video).
+            // Hidden: nothing on screen and nothing to tap; ⌥⌘O (or ⌥⌘C) brings it back. VoiceOver
+            // can still reach the controls.
             Color.clear
-                .frame(width: 64, height: 64)
-                .contentShape(.rect)
-                .onTapGesture { revealOrb() }
-                .gesture(orbDragGesture)
-                .background {
-                    Button("Session controls") { setExpanded(true) }
-                                        .opacity(0)
-                }
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement()
                 .accessibilityLabel("Show session controls")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { setExpanded(true) }
         }
     }
 
