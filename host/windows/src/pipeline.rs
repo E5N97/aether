@@ -43,6 +43,8 @@ pub struct Pipeline {
     pub force_idr: Arc<AtomicBool>,
     /// Draw the PC cursor into the video (the client has locked its pointer and shows none).
     pub draw_cursor: Arc<AtomicBool>,
+    /// Windows itself is painting the cursor into the frames (window drag on a virtual display).
+    pub windows_cursor: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -69,6 +71,8 @@ impl Pipeline {
         let info = VideoInfo { width: d.width & !1, height: d.height & !1, fps: d.refresh_hz.max(30) };
         let force_idr = Arc::new(AtomicBool::new(true));
         let draw_cursor = Arc::new(AtomicBool::new(false));
+        let windows_cursor = Arc::new(AtomicBool::new(false));
+        let wc = windows_cursor.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
 
@@ -133,6 +137,7 @@ impl Pipeline {
                     let now_dragging = indirect && display::window_drag_active();
                     if now_dragging != dragging {
                         dragging = now_dragging;
+                        wc.store(dragging, Ordering::Relaxed);
                         eprintln!("cursor: window drag {} (virtual display)", if dragging { "started, Windows draws the cursor" } else { "ended" });
                     }
                     let mut apply = |p: &capture::Pointer, ov: &mut cursor::Overlay| {
@@ -278,7 +283,7 @@ impl Pipeline {
             })?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, stop, thread: Some(thread) }),
+            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, windows_cursor, stop, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e.into())

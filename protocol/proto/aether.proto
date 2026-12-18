@@ -60,7 +60,12 @@ message HostAddress {
 
 // Client → host: who draws the cursor. With the iPad pointer locked to the stream there is no
 // iPad cursor, so the host draws the PC cursor into the video.
-message CursorMode { bool host_draws = 1; }
+message CursorMode {
+  bool host_draws = 1;
+  // Host → client: Windows is painting the cursor into the video itself (a window drag on a
+  // virtual display), so a cursor the client draws on its own would show twice.
+  bool windows_draws = 2;
+}
 
 // Client → host: Ctrl+Alt+Del. Windows ignores a simulated keystroke for it; the host calls SendSAS.
 message SecureAttention {}

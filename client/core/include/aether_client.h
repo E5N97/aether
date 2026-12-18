@@ -46,6 +46,7 @@ enum {
     AETHER_EVENT_ERROR = 5,      // text: error (final event)
     AETHER_EVENT_PAIRING = 6,    // text: pairing code "123 456"; the PC is asking someone to approve this device
     AETHER_EVENT_HOST_CHANGED = 7, // text: fingerprint the host presented, not the pinned one (final event)
+    AETHER_EVENT_WINDOWS_CURSOR = 8, // text: "1" while Windows paints the cursor into the video (window drag), "0" after
 };
 
 typedef void (*AetherFrameCallback)(void *ctx, const AetherFrame *frame);

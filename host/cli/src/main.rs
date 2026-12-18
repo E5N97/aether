@@ -961,6 +961,20 @@ async fn session(
 
     let force = pipeline.force_idr.clone();
     let draw_cursor = pipeline.draw_cursor.clone();
+    // Tell the device while Windows paints the cursor itself, so it hides any cursor of its own.
+    let windows_cursor = pipeline.windows_cursor.clone();
+    let wc_out = out_tx.clone();
+    let wc_task = tokio::spawn(async move {
+        let mut last = false;
+        while !wc_out.is_closed() {
+            let now = windows_cursor.load(Ordering::Relaxed);
+            if now != last {
+                last = now;
+                let _ = wc_out.send(Msg::CursorMode(pb::CursorMode { host_draws: false, windows_draws: now }));
+            }
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+    });
     let kf_requests = Arc::new(AtomicU64::new(0));
     let kf = kf_requests.clone();
     let (ev_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<ControlEvent>();
@@ -1073,6 +1087,7 @@ async fn session(
         }
     };
     control.abort();
+    wc_task.abort();
     uni.abort();
     if let Some(c) = clipboard {
         c.abort();
@@ -1502,6 +1517,9 @@ impl aether_client::Handler for RecvHandler {
                 }
                 s.enc.clear(); s.net.clear(); s.total.clear();
             }
+            aether_client::Event::WindowsCursor(on) => {
+                if !s.quiet { println!("windows draws the cursor: {on}"); }
+            }
             aether_client::Event::Pairing { code } => {
                 println!("not paired yet: the PC is asking for approval. Pairing code {code}");
             }
@@ -1721,7 +1739,7 @@ fn recv_body(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>, se
         use aether_protocol::control::pb::input_event::Event as E;
         session.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(E::PointerMove(pb::PointerMove { relative: false, x: 0.5, y: 0.5 })) }));
         // Host-drawn cursor, swept fast in a circle (cursor ghosting / latency test).
-        session.send(Msg::CursorMode(pb::CursorMode { host_draws: true }));
+        session.send(Msg::CursorMode(pb::CursorMode { host_draws: true, windows_draws: false }));
         std::thread::sleep(Duration::from_millis(500));
         let until = Instant::now() + Duration::from_secs(seconds.saturating_sub(4));
         let t0 = Instant::now();
