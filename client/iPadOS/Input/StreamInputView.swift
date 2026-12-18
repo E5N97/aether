@@ -24,8 +24,8 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     weak var pipeline: StreamPipeline?
     /// This window's session. Shortcuts act on it, not on whichever window iPadOS thinks is key:
     /// with two sessions open, ⌥⌘W used to close the wrong one (or none).
-    weak var center: SessionCenter?
-    private var sc: SessionCenter { center ?? KeyWindow.state.center }
+    weak var sessionCenter: SessionCenter?
+    private var sc: SessionCenter { sessionCenter ?? KeyWindow.state.center }
     var swapCommandControl = true
     /// No stream on screen (connecting, or the PC dropped): the iPad keeps its own pointer.
     var streamActive = false { didSet { if streamActive != oldValue { pointer?.invalidate() } } }
@@ -625,7 +625,7 @@ struct StreamView: UIViewControllerRepresentable {
         let vc = StreamViewController(renderer: .current)
         vc.streamView.onPresented = onPresented
         vc.streamView.pipeline = pipeline
-        vc.streamView.center = center
+        vc.streamView.sessionCenter = center
         pipeline.onWindowsCursor = { [weak v = vc.streamView] on in v?.windowsDrawsCursor = on }
         vc.streamView.swapCommandControl = swapCommandControl
         vc.streamView.streamActive = streamActive
