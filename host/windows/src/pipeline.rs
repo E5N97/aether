@@ -26,34 +26,68 @@ pub struct PipelineConfig {
     pub pin_ccd0: bool,
 }
 
-/// Logical processors (group 0) sharing the first L3 cache, when the CPU has more than one L3
-/// (Ryzen 5900X/5950X/7950X…: one per CCD). `None` on a single-L3 CPU (most laptops, Intel), where
-/// pinning would only take cores away. Detected once from the processor's cache topology.
+/// Logical processors sharing one L3 cache, for the media threads, when that helps: on a CPU with
+/// more than one L3 (Ryzen 5900X/5950X/7950X, 7945HX: one per CCD; Strix Point: one per core
+/// cluster) the capture, convert and encode threads then hand frames over inside one cache
+/// instead of across the Infinity Fabric. `None` (not pinned) on single-L3 CPUs (most laptops,
+/// all current Intel client CPUs including hybrid ones, where Windows' own scheduling is better)
+/// and on machines with more than one processor group. Detected once from the cache topology.
 pub fn first_l3_mask() -> Option<usize> {
     static MASK: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *MASK.get_or_init(|| {
-        let m = detect_first_l3_mask();
+        let (l3s, groups) = cache_topology();
+        let m = choose_l3(&l3s, groups);
         match m {
-            Some(m) => eprintln!("pipeline: pinning media threads to the first L3 (CPU mask {m:#x})"),
-            None => eprintln!("pipeline: one L3 cache domain, media threads not pinned"),
+            Some(m) => eprintln!("pipeline: pinning media threads to one L3 cache (CPU mask {m:#x})"),
+            None if groups > 1 => eprintln!("pipeline: {groups} processor groups, media threads not pinned"),
+            None => eprintln!("pipeline: {} L3 cache domain(s), media threads not pinned", l3s.len()),
         }
         m
     })
 }
 
-fn detect_first_l3_mask() -> Option<usize> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct L3 {
+    group: u16,
+    mask: usize,
+    bytes: u32,
+}
+
+/// Which L3's processors to pin to, if any.
+/// - Only on a single processor group: `SetThreadAffinityMask` applies the mask within whatever
+///   group the thread runs in, and on 65+ CPU machines that need not be group 0.
+/// - Only with two or more L3s.
+/// - The largest L3 (the V-cache CCD on X3D parts; the full-size Zen 5 cluster on Strix Point);
+///   on equal sizes the one holding CPU 0, Windows' first CCD.
+/// - At least 4 logical processors in it, so the media threads aren't squeezed.
+fn choose_l3(l3s: &[L3], groups: u16) -> Option<usize> {
+    if groups != 1 {
+        return None;
+    }
+    let g0: Vec<L3> = l3s.iter().copied().filter(|c| c.group == 0 && c.mask != 0).collect();
+    if g0.len() < 2 {
+        return None;
+    }
+    let best = g0.iter().max_by_key(|c| (c.bytes, c.mask & 1, std::cmp::Reverse(c.mask)))?;
+    (best.mask.count_ones() >= 4).then_some(best.mask)
+}
+
+fn cache_topology() -> (Vec<L3>, u16) {
     use windows::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, RelationCache, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
     };
+    let mut l3 = Vec::new();
     unsafe {
+        let groups = windows::Win32::System::Threading::GetActiveProcessorGroupCount();
         let mut len = 0u32;
         let _ = GetLogicalProcessorInformationEx(RelationCache, None, &mut len);
         if len == 0 {
-            return None;
+            return (l3, groups);
         }
         let mut buf = vec![0u8; len as usize];
-        GetLogicalProcessorInformationEx(RelationCache, Some(buf.as_mut_ptr().cast()), &mut len).ok()?;
-        let mut l3 = Vec::new();
+        if GetLogicalProcessorInformationEx(RelationCache, Some(buf.as_mut_ptr().cast()), &mut len).is_err() {
+            return (l3, groups);
+        }
         let mut off = 0usize;
         while off + std::mem::size_of::<u32>() * 2 <= len as usize {
             let rec = &*(buf.as_ptr().add(off) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX);
@@ -64,18 +98,12 @@ fn detect_first_l3_mask() -> Option<usize> {
                 let c = &rec.Anonymous.Cache;
                 if c.Level == 3 {
                     let g = c.Anonymous.GroupMask;
-                    if g.Group == 0 && g.Mask != 0 {
-                        l3.push(g.Mask);
-                    }
+                    l3.push(L3 { group: g.Group, mask: g.Mask, bytes: c.CacheSize });
                 }
             }
             off += rec.Size as usize;
         }
-        if l3.len() < 2 {
-            return None;
-        }
-        // The L3 that holds CPU 0 (the first CCD).
-        l3.iter().copied().find(|m| m & 1 == 1).or(l3.first().copied())
+        (l3, groups)
     }
 }
 
@@ -420,14 +448,51 @@ impl Drop for Pipeline {
 
 #[cfg(test)]
 mod tests {
+    use super::{choose_l3, L3};
+
+    const MB: u32 = 1 << 20;
+
+    fn l3(mask: usize, mb: u32) -> L3 {
+        L3 { group: 0, mask, bytes: mb * MB }
+    }
+
     #[test]
-    fn first_l3_mask_is_a_subset_of_this_cpu() {
-        let m = super::detect_first_l3_mask();
+    fn this_pc() {
+        let (l3s, groups) = super::cache_topology();
+        let m = choose_l3(&l3s, groups);
         let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        eprintln!("first L3 mask: {m:?} ({n} logical CPUs)");
+        eprintln!("{groups} group(s), {n} logical CPUs, L3s {l3s:x?} -> {m:x?}");
         if let Some(m) = m {
-            assert!(m & 1 == 1, "contains CPU 0");
-            assert!(m.count_ones() as usize > 0 && (m.count_ones() as usize) < n, "a strict subset");
+            assert!((m.count_ones() as usize) < n, "a strict subset");
         }
+    }
+
+    /// Cache layouts as Windows reports them (one L3 record per cache, group-0 masks).
+    #[test]
+    fn topologies() {
+        // Ryzen 9 5900X (this PC): two CCDs of 6 cores / 12 threads, 32 MB each.
+        assert_eq!(choose_l3(&[l3(0xfff, 32), l3(0xfff000, 32)], 1), Some(0xfff));
+        // Ryzen 9 5950X / 7950X / 9950X: two CCDs of 8 cores.
+        assert_eq!(choose_l3(&[l3(0xffff, 32), l3(0xffff_0000, 32)], 1), Some(0xffff));
+        // Ryzen 9 7950X3D / 9950X3D: the V-cache CCD (96 MB), whichever CCD Windows lists it as.
+        assert_eq!(choose_l3(&[l3(0xffff, 96), l3(0xffff_0000, 32)], 1), Some(0xffff));
+        assert_eq!(choose_l3(&[l3(0xffff, 32), l3(0xffff_0000, 96)], 1), Some(0xffff_0000));
+        // Single CCD desktops (5800X, 7800X3D, 9700X) and APUs: one L3, not pinned.
+        assert_eq!(choose_l3(&[l3(0xffff, 96)], 1), None);
+        // Mobile: 5900HX / 6900HX / 7840HS (monolithic, one L3): not pinned.
+        assert_eq!(choose_l3(&[l3(0xffff, 16)], 1), None);
+        // Mobile: 7945HX / 9955HX (Dragon/Fire Range, two CCDs): pinned like the desktop part.
+        assert_eq!(choose_l3(&[l3(0xffff, 32), l3(0xffff_0000, 32)], 1), Some(0xffff));
+        // Mobile: Ryzen AI 9 HX 370 (Strix Point): 4 Zen 5 cores with 16 MB, 8 Zen 5c with 8 MB.
+        assert_eq!(choose_l3(&[l3(0xff, 16), l3(0xff_ff00, 8)], 1), Some(0xff));
+        // Intel hybrid (i9-13900K, Core Ultra 7 155H, 258V): P and E cores share one L3 (Meteor
+        // and Lunar Lake's low-power E cores have none), so never pinned.
+        assert_eq!(choose_l3(&[l3(0xffff_ffff, 36)], 1), None);
+        assert_eq!(choose_l3(&[l3(0x3f_ffff, 24)], 1), None);
+        assert_eq!(choose_l3(&[], 1), None);
+        // Threadripper / EPYC with more than 64 threads: several processor groups, not pinned.
+        assert_eq!(choose_l3(&[l3(0xffff, 32), l3(0xffff_0000, 32), L3 { group: 1, mask: 0xffff, bytes: 32 * MB }], 2), None);
+        // Two tiny clusters (2 threads each): not worth squeezing the media threads onto.
+        assert_eq!(choose_l3(&[l3(0b11, 4), l3(0b1100, 4)], 1), None);
     }
 }

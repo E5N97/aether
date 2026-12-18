@@ -54,7 +54,7 @@ fn setup_vdd() -> Result<Option<String>, String> {
     if !out.status.success() {
         return Err("unpack the display driver: tar failed".into());
     }
-    let config = aether_host_windows::paths::data_dir().join("vdd");
+    let config = aether_host_windows::vdd_setup::config_dir();
     aether_host_windows::vdd_setup::install(&dir, &config)?;
     // The adapter takes a moment to start and publish its interface.
     let until = Instant::now() + Duration::from_secs(15);
