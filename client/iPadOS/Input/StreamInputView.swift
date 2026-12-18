@@ -381,7 +381,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         ]
         return items.map { letter, title, symbol in
             // Titled, so holding ⌘ lists them in iPadOS's shortcut overlay.
-            let k = UIKeyCommand(title: title, image: UIImage(systemName: symbol), action: #selector(StreamInputView.aetherShortcut(_:)),
+            let k = UIKeyCommand(title: title, image: UIImage(systemName: symbol), action: #selector(StreamUIView.aetherShortcut(_:)),
                                  input: letter, modifierFlags: [.command, .alternate])
             k.discoverabilityTitle = title
             k.wantsPriorityOverSystemBehavior = true
