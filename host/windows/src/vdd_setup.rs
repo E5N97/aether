@@ -679,9 +679,12 @@ fn remove_with(sys: &mut impl System, rec: &RecordKey, expected_vdd_path: &Path)
     let mut done: Vec<&str> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
 
-    // Another app configured the driver: it relies on it, so leave everything.
+    // Another app configured the driver: it relies on it, so leave everything. Aether's own
+    // folder is never another app's, even when this record didn't set it (Aether 1.0 did not
+    // keep a record); it is then left in place but doesn't stop the rest.
     let (exists, current) = sys.vdd_path();
-    let ours = |p: &str| o.vdd_path.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(p));
+    let expected = expected_vdd_path.to_string_lossy();
+    let ours = |p: &str| p.eq_ignore_ascii_case(&expected) || o.vdd_path.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(p));
     if exists && !current.as_deref().is_some_and(ours) {
         return Ok(format!(
             "kept everything: another app has configured the Zako driver (settings in {})",
@@ -1142,6 +1145,25 @@ mod tests {
         assert!(s.starts_with("kept everything"), "{s}");
         assert_eq!(pc, before);
         assert_eq!(pc.adapters[0].id, theirs);
+    }
+
+    #[test]
+    fn settings_left_by_aether_1_0_are_not_another_apps() {
+        // Aether 1.0 installed everything without a record; the adapter and driver were then
+        // removed by hand, leaving its certificate and settings path (Aether's own folder).
+        let (dir, cfg) = driver_dir("from-1-0");
+        let rec = TestRec::new("from-1-0");
+        let mut pc = Fake { certs: vec!["Root".into(), "TrustedPublisher".into()], vdd: Some(cfg.to_string_lossy().into()), ..Default::default() };
+        install(&mut pc, &rec, &dir, &cfg);
+        let o = rec.0.load();
+        assert!(o.cert_stores.is_empty() && o.vdd_path.is_none(), "1.0's leftovers aren't claimed: {o:?}");
+        assert!(o.device.is_some() && o.driver_inf.is_some());
+        let s = uninstall(&mut pc, &rec, &cfg);
+        assert_eq!(s, "removed adapter, driver");
+        assert!(pc.adapters.is_empty() && pc.packages.is_empty());
+        assert_eq!(pc.certs.len(), 2, "unrecorded certificate kept");
+        assert!(pc.vdd.is_some(), "unrecorded settings path kept");
+        assert!(rec.0.load().is_empty());
     }
 
     #[test]
