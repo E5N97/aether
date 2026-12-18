@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 struct SessionView: View {
     @State private var session: StreamSession
     /// Close the session (the library dismisses the full-screen controller).
-    private func dismiss() { SessionCenter.shared.disconnectRequest += 1 }
+    private func dismiss() { center.disconnectRequest += 1 }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
@@ -29,7 +29,7 @@ struct SessionView: View {
 
     var body: some View {
         ZStack {
-            StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
+            StreamView(pipeline: session.pipeline, center: center, swapCommandControl: session.host.swapCommandControl,
                        capturePointer: center.pointerLocked && streaming, streamActive: streaming,
                        onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
                 .ignoresSafeArea(edges: center.fullScreen ? .all : [.horizontal, .bottom])
@@ -214,7 +214,7 @@ struct SessionView: View {
                 .font(.system(size: 40, weight: .medium))
                 .foregroundStyle(.orange)
                 .symbolEffect(.bounce, options: .nonRepeating, value: failed)
-            Text("Couldn't reach \(session.host.name)")
+            Text(session.everStreamed ? "Lost connection to \(session.host.name)" : "Couldn't reach \(session.host.name)")
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
             Text(reason)
@@ -222,6 +222,11 @@ struct SessionView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .lineLimit(5)
+            if session.everStreamed {
+                // Dropped mid-session: reconnect by itself after a visible 15 s countdown.
+                ReconnectCountdown(seconds: 15) { session.retry() }
+                    .id(reason + "\(session.attempt)")
+            }
             HStack(spacing: 12) {
                 Button("Close") { dismiss() }
                     .buttonStyle(.glass)
@@ -571,5 +576,41 @@ private struct ShortcutHints: View {
         .frame(width: 340)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// "Reconnecting in 15 s", counting down, with Cancel. At zero it runs `action` once.
+private struct ReconnectCountdown: View {
+    let seconds: Int
+    let action: () -> Void
+    @State private var left: Int?
+    @State private var cancelled = false
+
+    var body: some View {
+        Group {
+            if cancelled {
+                Text("Reconnect cancelled").foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 10) {
+                    ProgressView(value: Double(seconds - (left ?? seconds)), total: Double(seconds))
+                        .frame(width: 90)
+                    Text("Reconnecting in \(left ?? seconds) s")
+                        .monospacedDigit()
+                    Button("Cancel") { cancelled = true }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                }
+            }
+        }
+        .font(.callout)
+        .task {
+            left = seconds
+            while let l = left, l > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled || cancelled { return }
+                left = l - 1
+            }
+            if !cancelled { action() }
+        }
     }
 }

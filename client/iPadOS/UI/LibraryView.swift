@@ -13,7 +13,7 @@ struct LibraryView: View {
     @State private var connectTap = 0
     /// Session ▸ Connect To from a window that is already streaming opens a new window that
     /// connects to this host straight away.
-    var autoConnect: Host.ID? = nil
+    var autoConnect: ConnectRequest? = nil
 
     private var compact: Bool { sizeClass == .compact }
 
@@ -47,7 +47,8 @@ struct LibraryView: View {
         // Menu bar: Aether ▸ Add Host…, Session ▸ Connect To.
         .onChange(of: center.addHostRequest) { addHost() }
         .onChange(of: center.connectRequest) { _, h in
-            if let h { connect(h); center.connectRequest = nil }
+            // From the menu bar: wait for the menu to finish closing before presenting.
+            if let h { center.connectRequest = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { connect(h) } }
         }
         .background { SessionPresenter(launch: activeHost, library: library, center: center) }
         .background { KeyWindowTracker(center: center) }
@@ -68,7 +69,9 @@ struct LibraryView: View {
             }
         }
         .onAppear {
-            if let id = autoConnect, activeHost == nil, let h = library.host(id) { connect(h) }
+            guard let r = autoConnect, r.isFresh, activeHost == nil, let h = library.host(r.host) else { return }
+            // Let the new window settle before presenting the session over it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { connect(h) }
         }
         #if DEBUG
         .onAppear(perform: debugLaunch)

@@ -252,6 +252,10 @@ final class StreamSession {
     /// "Tailscale", "LAN" or "WAN": how `address` reaches the host.
     let path: String
     private(set) var phase: Phase = .connecting
+    /// Video arrived at least once: a later failure is a dropped connection, not a failed one.
+    private(set) var everStreamed = false
+    /// Counts connection attempts, so a new failure restarts the reconnect countdown.
+    private(set) var attempt = 0
     /// The secure connection is up (host key known); video has not started yet.
     private(set) var handshakeDone = false
     private(set) var stats = LatencyStats.empty
@@ -378,6 +382,7 @@ final class StreamSession {
     }
 
     func retry() {
+        attempt += 1
         stop()
         // The old core thread is shutting down on its own; a new connection gets a new core session.
         Task { @MainActor in
@@ -404,6 +409,7 @@ final class StreamSession {
             videoLabel = "\(text) · \(s.width)×\(s.height) @ \(s.stream_fps) Hz"
             pipeline.videoSize = CGSize(width: Int(s.width), height: Int(s.height))
             phase = .streaming
+            everStreamed = true
         case AETHER_EVENT_ERROR:
             stop()   // frees the core session; its thread has already finished
             phase = .failed(text)

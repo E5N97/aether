@@ -22,6 +22,10 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     private var link: CADisplayLink?
 
     weak var pipeline: StreamPipeline?
+    /// This window's session. Shortcuts act on it, not on whichever window iPadOS thinks is key:
+    /// with two sessions open, ⌥⌘W used to close the wrong one (or none).
+    weak var center: SessionCenter?
+    private var sc: SessionCenter { center ?? KeyWindow.state.center }
     var swapCommandControl = true
     /// No stream on screen (connecting, or the PC dropped): the iPad keeps its own pointer.
     var streamActive = false { didSet { if streamActive != oldValue { pointer?.invalidate() } } }
@@ -230,8 +234,8 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         // Released at the top edge: a click on the stream gives the pointer back to the PC (and stays here).
-        if SessionCenter.shared.edgeReleased, touches.contains(where: { $0.type == .indirectPointer }) {
-            SessionCenter.shared.edgeReleased = false
+        if sc.edgeReleased, touches.contains(where: { $0.type == .indirectPointer }) {
+            sc.edgeReleased = false
             return
         }
         if !isFirstResponder { _ = becomeFirstResponder() }
@@ -348,7 +352,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     /// menu bar's key commands never see them: catch them here first.
     private func shortcut(_ k: UIKey) -> (() -> Void)? {
         let m = k.modifierFlags.intersection([.command, .alternate, .control, .shift])
-        let c = SessionCenter.shared
+        let c = sc
         // (⌘⎋ is iPadOS's Game Mode shortcut, so the controls are ⌥⌘C.)
         guard m == [.command, .alternate] else { return nil }
         switch k.keyCode {
@@ -395,7 +399,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     }()
 
     @objc private func aetherShortcut(_ command: UIKeyCommand) {
-        let c = SessionCenter.shared
+        let c = sc
         switch command.input {
         case "c": c.controlsRequest += 1
         case "o": c.orbRequest += 1
@@ -416,7 +420,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     private var hintTimer: DispatchWorkItem?
 
     private func commandHold(_ k: UIKey, down: Bool) {
-        let c = SessionCenter.shared
+        let c = sc
         let isCommand = k.keyCode == .keyboardLeftGUI || k.keyCode == .keyboardRightGUI
         let isOption = k.keyCode == .keyboardLeftAlt || k.keyCode == .keyboardRightAlt
         hintTimer?.cancel()
@@ -483,7 +487,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     /// new; then the keys wait for the PC's ack (≈ one round trip, at most ~0.3 s for text).
     /// Keys pressed meanwhile queue behind them, so ⌘ let go early still pastes.
     private func syncThenSend(_ keys: [(UInt32, Bool)]) {
-        guard !holding, let clip = SessionCenter.shared.session?.clipboard, clip.needsSync,
+        guard !holding, let clip = sc.session?.clipboard, clip.needsSync,
               let pending = clip.readPasteboard() else {
             for (u, d) in keys { send(u, down: d) }
             return
@@ -508,7 +512,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     /// Win+V.)
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)) {
-            return swapCommandControl && (SessionCenter.shared.session?.clipboard.isEnabled ?? false)
+            return swapCommandControl && (sc.session?.clipboard.isEnabled ?? false)
         }
         return super.canPerformAction(action, withSender: sender)
     }
@@ -608,6 +612,7 @@ final class StreamViewController: UIViewController {
 
 struct StreamView: UIViewControllerRepresentable {
     var pipeline: StreamPipeline
+    var center: SessionCenter?
     var swapCommandControl = true
     var capturePointer = true
     var streamActive = false
@@ -620,6 +625,7 @@ struct StreamView: UIViewControllerRepresentable {
         let vc = StreamViewController(renderer: .current)
         vc.streamView.onPresented = onPresented
         vc.streamView.pipeline = pipeline
+        vc.streamView.center = center
         pipeline.onWindowsCursor = { [weak v = vc.streamView] on in v?.windowsDrawsCursor = on }
         vc.streamView.swapCommandControl = swapCommandControl
         vc.streamView.streamActive = streamActive

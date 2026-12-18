@@ -106,7 +106,11 @@ struct SessionPresenter: UIViewControllerRepresentable {
                 } else {
                     vc.modalTransitionStyle = .crossDissolve
                 }
-                anchor.present(vc, animated: true)
+                Self.present(vc, from: anchor, tries: 20) { [weak c, weak center] in
+                    // Never shown (the window was busy, e.g. a menu still closing): release the
+                    // launch so the library's buttons work again.
+                    if c?.presented?.id == id { c?.presented = nil; center?.disconnectRequest += 1 }
+                }
             }
         } else if launch == nil, let p = c.presented {
             center.onDisconnect = nil
@@ -116,6 +120,24 @@ struct SessionPresenter: UIViewControllerRepresentable {
         }
         if launch == nil { c.closed = nil }
         c.presented?.vc.capturePointer = capture
+    }
+
+    /// Present once the anchor is in a window and free; a present() issued while a menu is still
+    /// closing is dropped silently, which left the library thinking a session was open.
+    @MainActor private static func present(_ vc: UIViewController, from anchor: UIViewController, tries: Int,
+                                           failed: @escaping () -> Void) {
+        if anchor.view.window != nil, anchor.presentedViewController == nil, !anchor.isBeingPresented {
+            anchor.present(vc, animated: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                if vc.presentingViewController == nil, !vc.isBeingPresented {
+                    if tries > 0 { present(vc, from: anchor, tries: tries - 1, failed: failed) } else { failed() }
+                }
+            }
+        } else if tries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { present(vc, from: anchor, tries: tries - 1, failed: failed) }
+        } else {
+            failed()
+        }
     }
 
     /// A zoom only reads well when nothing rotates: an iPhone held upright turns sideways for

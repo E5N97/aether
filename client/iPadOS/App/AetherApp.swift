@@ -26,8 +26,8 @@ struct AetherApp: App {
         }
         .commands { AetherCommands(library: library) }
         // Session ▸ Connect To while this window streams: a new window that connects to that PC.
-        WindowGroup("Session", for: Host.ID.self) { $hostID in
-            LibraryView(autoConnect: hostID)
+        WindowGroup("Session", for: ConnectRequest.self) { $request in
+            LibraryView(autoConnect: request)
                 .environment(library)
                 .peripheralBubbles()
         }

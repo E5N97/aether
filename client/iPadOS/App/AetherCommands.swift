@@ -135,7 +135,7 @@ struct SessionMenuItems: View {
             ForEach(library.hosts) { h in
                 // A window that is already streaming opens a new window for the other PC.
                 Button(h.name, systemImage: h.symbol) {
-                    if center.session != nil { openWindow(value: h.id) } else { center.connectRequest = h }
+                    if center.session != nil { openWindow(value: ConnectRequest(host: h.id)) } else { center.connectRequest = h }
                 }
             }
         }
@@ -234,4 +234,14 @@ struct PCShortcut: Identifiable, Sendable {
         for u in usages { p.key(u, down: true, modifiers: 0) }
         for u in usages.reversed() { p.key(u, down: false, modifiers: 0) }
     }
+}
+
+/// Session ▸ Connect To from a streaming window: opens a new window that connects to `host`.
+/// A fresh value every time (so iPadOS opens a new window rather than raising an old one), and
+/// only honoured while new (so a window iPadOS restores later doesn't connect by itself).
+struct ConnectRequest: Codable, Hashable {
+    var host: Host.ID
+    var made = Date()
+    var nonce = UUID()
+    var isFresh: Bool { Date().timeIntervalSince(made) < 20 }
 }
