@@ -12,6 +12,8 @@ final class StreamPipeline: @unchecked Sendable {
     typealias EventHandler = @Sendable (_ kind: Int, _ text: String, _ stats: AetherStats) -> Void
 
     let telemetry = Telemetry()
+    /// Windows paints the cursor into the video itself (a window drag): the stream view hides its own.
+    @MainActor var onWindowsCursor: ((Bool) -> Void)?
     /// PC sound. Fed on the network thread; thread-safe.
     let audio = AudioPlayer()
     private let renderer = OSAllocatedUnfairLock<(any FrameSink)?>(initialState: nil)
@@ -389,6 +391,8 @@ final class StreamSession {
             handshakeDone = true
         case AETHER_EVENT_PAIRING:
             phase = .pairing(code: text)
+        case AETHER_EVENT_WINDOWS_CURSOR:
+            pipeline.onWindowsCursor?(text == "1")
         case AETHER_EVENT_VIDEO:
             // First session with this host: pin the key it presented (confirmed by the pairing
             // code if it asked; a host that already knew this device proved it by letting it in).

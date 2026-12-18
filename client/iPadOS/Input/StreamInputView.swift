@@ -27,6 +27,8 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     var streamActive = false { didSet { if streamActive != oldValue { pointer?.invalidate() } } }
     private var pointer: UIPointerInteraction?
 
+    /// Windows paints its own cursor into the video during a window drag: ours would show twice.
+    var windowsDrawsCursor = false { didSet { if windowsDrawsCursor { cursor.isHidden = true } } }
     private let cursor = CAShapeLayer()
     private var pointerTouch: UITouch?
     private var heldButtons: Set<UInt32> = []
@@ -167,7 +169,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cursor.position = CGPoint(x: r.minX + x * r.width, y: r.minY + y * r.height)
-        cursor.isHidden = false
+        cursor.isHidden = windowsDrawsCursor
         CATransaction.commit()
     }
 
@@ -588,6 +590,7 @@ struct StreamView: UIViewControllerRepresentable {
         let vc = StreamViewController(renderer: .current)
         vc.streamView.onPresented = onPresented
         vc.streamView.pipeline = pipeline
+        pipeline.onWindowsCursor = { [weak v = vc.streamView] on in v?.windowsDrawsCursor = on }
         vc.streamView.swapCommandControl = swapCommandControl
         vc.streamView.streamActive = streamActive
         vc.capturePointer = capturePointer

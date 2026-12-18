@@ -29,6 +29,7 @@ pub const AETHER_EVENT_CLOSED: i32 = 4; //    text = reason; final event
 pub const AETHER_EVENT_ERROR: i32 = 5; //     text = error; final event
 pub const AETHER_EVENT_PAIRING: i32 = 6; //   text = pairing code ("123 456"): the PC is asking for approval
 pub const AETHER_EVENT_HOST_CHANGED: i32 = 7; // text = the key fingerprint the host presented (hex); final event
+pub const AETHER_EVENT_WINDOWS_CURSOR: i32 = 8; // text = "1" while Windows paints the cursor into the video, "0" after
 
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
 pub type EventCb = extern "C" fn(ctx: *mut c_void, kind: i32, text: *const c_char, stats: *const Stats);
@@ -139,6 +140,7 @@ impl Handler for FfiHandler {
                 self.emit(AETHER_EVENT_STATS, "", &s);
             }
             Event::Pairing { code } => self.emit(AETHER_EVENT_PAIRING, &code, &self.last.clone()),
+            Event::WindowsCursor(on) => self.emit(AETHER_EVENT_WINDOWS_CURSOR, if on { "1" } else { "0" }, &self.last.clone()),
             Event::Closed { host_key_changed: Some(seen), .. } => {
                 self.emit(AETHER_EVENT_HOST_CHANGED, &fingerprint_hex(&seen), &self.last.clone())
             }
@@ -377,7 +379,7 @@ pub unsafe extern "C" fn aether_send_stats(s: *mut AetherSession, st: *const Aet
 #[no_mangle]
 pub unsafe extern "C" fn aether_set_host_cursor(s: *mut AetherSession, host_draws: bool) {
     if let Some(s) = s.as_ref() {
-        s.0.send(Msg::CursorMode(pb::CursorMode { host_draws }));
+        s.0.send(Msg::CursorMode(pb::CursorMode { host_draws, windows_draws: false }));
     }
 }
 
