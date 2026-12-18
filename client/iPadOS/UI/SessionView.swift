@@ -48,8 +48,10 @@ struct SessionView: View {
                             .frame(maxWidth: .infinity, alignment: .top)
                             .transition(.blurReplace)
                     }
+                    // Closed, the orb waits on the right edge halfway down, clear of the window's close
+                    // button and the menu bar; open, the bar flies out to the top-right corner.
                     controls
-                        .frame(maxWidth: .infinity, alignment: .topTrailing)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: expanded ? .topTrailing : .trailing)
                 }
             }
             .padding(.horizontal, 16)
