@@ -34,7 +34,7 @@ pub struct Pointer {
 
 pub enum Next {
     /// New desktop image. Valid until `release()`; `present_qpc` = when DWM presented it.
-    Frame { texture: ID3D11Texture2D, present_qpc: i64, pointer: Pointer },
+    Frame { texture: ID3D11Texture2D, present_qpc: i64, pointer: Pointer, accumulated: u32 },
     /// Only the cursor changed.
     Pointer(Pointer),
     /// Nothing changed within the timeout.
@@ -122,7 +122,7 @@ impl Capture {
             return Ok(if pointer.position.is_some() || pointer.shape.is_some() { Next::Pointer(pointer) } else { Next::Idle });
         }
         let texture = res.unwrap().cast::<ID3D11Texture2D>()?;
-        Ok(Next::Frame { texture, present_qpc: info.LastPresentTime, pointer })
+        Ok(Next::Frame { texture, present_qpc: info.LastPresentTime, pointer, accumulated: info.AccumulatedFrames })
     }
 
     /// Give the image back to DWM. Call as soon as the GPU work reading it has been queued.
