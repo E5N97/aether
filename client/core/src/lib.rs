@@ -104,6 +104,11 @@ pub enum Event<'a> {
     /// Final event. The session thread exits after it. `host_key_changed`: the host presented a
     /// key other than the pinned one (its fingerprint); nothing was sent to it.
     Closed { reason: String, error: bool, host_key_changed: Option<[u8; 32]> },
+    /// Windows started (true) or stopped painting the cursor into the video itself: hide any
+    /// cursor the client draws meanwhile, or it shows twice.
+    WindowsCursor(bool),
+    /// The captured pointer was pushed past the top of the PC's screen: give it back to the device.
+    PointerTopEdge,
 }
 
 pub trait Handler: Send + 'static {
@@ -131,6 +136,8 @@ enum Cmd {
 enum Incoming {
     Clipboard(pb::Clipboard),
     Ack(u64, bool),
+    WindowsCursor(bool),
+    TopEdge,
 }
 
 pub struct Session {
@@ -340,6 +347,12 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Ok(Msg::ClipboardAck(a)) => {
                     let _ = tx.send(Incoming::Ack(a.seq, a.ok));
                 }
+                Ok(Msg::CursorMode(m)) => {
+                    let _ = tx.send(Incoming::WindowsCursor(m.windows_draws));
+                }
+                Ok(Msg::PointerEdge(_)) => {
+                    let _ = tx.send(Incoming::TopEdge);
+                }
                 Ok(Msg::Clipboard(c)) => {
                     let _ = tx.send(Incoming::Clipboard(c));
                 }
@@ -427,6 +440,8 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
             },
             Some(i) = incoming.recv() => match i {
                 Incoming::Ack(seq, ok) => h.clipboard_ack(seq, ok),
+                Incoming::WindowsCursor(on) => h.event(Event::WindowsCursor(on)),
+                Incoming::TopEdge => h.event(Event::PointerTopEdge),
                 // Transfers run side by side; one that finishes after a newer copy is stale.
                 Incoming::Clipboard(c) if c.seq > newest_clip || newest_clip == 0 => {
                     newest_clip = c.seq;

@@ -145,9 +145,11 @@ fn probe() -> Result<Option<String>, String> {
     let mut last = String::new();
     while Instant::now() < until {
         match host(&exe, &["probe", "127.0.0.1:9777"]) {
-            Ok(out) if out.starts_with("online") => {
-                // "online, rtt 0.31 ms" → "0.31 ms"
-                let rtt = out.lines().next().and_then(|l| l.split("rtt ").nth(1)).map(str::to_string);
+            // A "device key …" line can come first (pairing).
+            Ok(out) if out.lines().any(|l| l.starts_with("online")) => {
+                // "online, rtt 0.31 ms, host key …" → "0.31 ms"
+                let line = out.lines().find(|l| l.starts_with("online")).unwrap_or_default();
+                let rtt = line.split("rtt ").nth(1).and_then(|s| s.split(',').next()).map(str::to_string);
                 return Ok(rtt);
             }
             Ok(out) => last = out,

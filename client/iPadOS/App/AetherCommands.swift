@@ -15,6 +15,18 @@ final class SessionCenter {
     var capturePointer = true { didSet { lockChanged() } }
     /// The session's control bar is open.
     var controlsOpen = false { didSet { lockChanged() } }
+    /// Full Screen: the stream takes the whole screen. Off keeps the status bar, where iPadOS shows
+    /// its menu bar, with the stream below it (Settings ▸ Aether ▸ Show Menu Bar; ⌥⌘F).
+    var fullScreen = !SessionCenter.showMenuBarSetting {
+        didSet { UserDefaults.standard.set(!fullScreen, forKey: SessionCenter.menuBarKey); onFullScreenChange?(fullScreen) }
+    }
+    @ObservationIgnored var onFullScreenChange: ((Bool) -> Void)?
+    static let menuBarKey = "sessionMenuBar"
+    /// On unless switched off (a Settings bundle default is not registered with UserDefaults).
+    static var showMenuBarSetting: Bool { UserDefaults.standard.object(forKey: menuBarKey) as? Bool ?? true }
+    /// The pointer was pushed past the top of the PC screen: the iPad has it, so its menu bar can be
+    /// reached. A click on the stream hands it back to the PC.
+    var edgeReleased = false { didSet { lockChanged() } }
     /// Video is on screen. Before the first frame, or after the PC drops, the pointer stays the iPad's.
     var streamActive = false { didSet { lockChanged() } }
     /// The full-screen session controller (UIKit, outside SwiftUI's updates) follows the lock here.
@@ -23,7 +35,7 @@ final class SessionCenter {
     /// What the stream actually does: captured, except while the control bar or the stats panel
     /// is open, so the trackpad can click them (with the pointer captured every click goes to
     /// the PC). Closing them captures it again.
-    var pointerLocked: Bool { capturePointer && streamActive && !controlsOpen && !hudExpanded }
+    var pointerLocked: Bool { capturePointer && streamActive && !edgeReleased && !controlsOpen && !hudExpanded }
     /// The orb is showing (it fades away a few seconds after use, leaving the video alone on screen).
     var orbVisible = true
     /// ⌘ held on its own during a session: the shortcut list is showing.
@@ -47,79 +59,107 @@ struct AetherCommands: Commands {
     let library: HostLibrary
     private var center: SessionCenter { .shared }
 
-    private var liveHost: Host? { center.session.flatMap { library.host($0.host.id) } }
-
-    private func setting<V>(_ key: WritableKeyPath<Host, V>, _ fallback: V) -> Binding<V> {
-        Binding(get: { liveHost?[keyPath: key] ?? fallback },
-                set: { v in if let h = liveHost { library.update(h.id) { $0[keyPath: key] = v } } })
-    }
-
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("Add Host…") { center.addHostRequest += 1 }
                 .keyboardShortcut("n")
                 .disabled(center.session != nil)
         }
+        CommandMenu("Session") { SessionMenuItems(library: library) }
+        CommandMenu("Display") { DisplayMenuItems(library: library) }
+        CommandMenu("Input") { InputMenuItems(library: library) }
+    }
+}
 
-        CommandMenu("Session") {
-            Menu("Connect To") {
-                ForEach(library.hosts) { h in
-                    Button(h.name, systemImage: h.symbol) { center.connectRequest = h }
-                }
+/// Settings of the host being streamed, as menu bindings (the iPad menu bar and the session's own bar).
+@MainActor private struct LiveHostSettings {
+    let library: HostLibrary
+    var center: SessionCenter { .shared }
+    var liveHost: Host? { center.session.flatMap { library.host($0.host.id) } }
+
+    func binding<V>(_ key: WritableKeyPath<Host, V>, _ fallback: V) -> Binding<V> {
+        Binding(get: { liveHost?[keyPath: key] ?? fallback },
+                set: { v in if let h = liveHost { library.update(h.id) { $0[keyPath: key] = v } } })
+    }
+}
+
+struct SessionMenuItems: View {
+    let library: HostLibrary
+    private var center: SessionCenter { .shared }
+
+    var body: some View {
+        Menu("Connect To") {
+            ForEach(library.hosts) { h in
+                Button(h.name, systemImage: h.symbol) { center.connectRequest = h }
             }
-            .disabled(center.session != nil || library.hosts.isEmpty)
-            Button("Disconnect  ⌥⌘W", systemImage: "xmark") { center.disconnectRequest += 1 }
-                .disabled(center.session == nil)
-            Divider()
-            Menu("Send Keys to PC") {
-                ForEach(PCShortcut.all) { k in
-                    Button("\(k.title) (\(k.keys))") { if let s = center.session { k.send(to: s.pipeline) } }
-                }
-            }
+        }
+        .disabled(center.session != nil || library.hosts.isEmpty)
+        Button("Disconnect  ⌥⌘W", systemImage: "xmark") { center.disconnectRequest += 1 }
             .disabled(center.session == nil)
-        }
-
-        CommandMenu("Display") {
-            Toggle("Show Latency HUD  ⌥⌘H", isOn: Binding(get: { center.showHUD }, set: { center.showHUD = $0 }))
-            // The pill can't be clicked while the pointer belongs to the PC: open the panel from here.
-            Toggle("Statistics Details  ⌥⌘I", isOn: Binding(
-                get: { center.hudExpanded },
-                set: { on in withAnimation(.bouncy(duration: 0.45)) { center.hudExpanded = on; if on { center.showHUD = true } } }))
-            Divider()
-            Picker("Resolution (next connection)", selection: setting(\.resolution, .native)) {
-                ForEach(StreamResolution.allCases) { Text($0.title).tag($0) }
-            }
-            Picker("Refresh Rate", selection: setting(\.refreshHz, 120)) {
-                Text("120 Hz").tag(120)
-                Text("60 Hz").tag(60)
-            }
-            Toggle("Turn Off PC Monitors", isOn: setting(\.monitorsOff, true))
-            Picker("Renderer (next connection)", selection: Binding(
-                get: { RendererKind.current },
-                set: { UserDefaults.standard.set($0.rawValue, forKey: RendererKind.defaultsKey) })) {
-                ForEach(RendererKind.allCases) { Text($0.title).tag($0) }
+        Divider()
+        Menu("Send Keys to PC") {
+            ForEach(PCShortcut.all) { k in
+                Button("\(k.title) (\(k.keys))") { if let s = center.session { k.send(to: s.pipeline) } }
             }
         }
+        .disabled(center.session == nil)
+    }
+}
 
-        CommandMenu("Input") {
-            Toggle("Capture Pointer  ⌥⌘P", isOn: Binding(get: { center.capturePointer }, set: { center.capturePointer = $0 }))
-            Toggle("⌘ Acts as Ctrl", isOn: setting(\.swapCommandControl, true))
-            Picker("Pointer Speed", selection: Binding(
-                get: { UserDefaults.standard.object(forKey: "pointerSpeed") as? Double ?? 1.0 },
-                set: { UserDefaults.standard.set($0, forKey: "pointerSpeed") })) {
-                Text("Slow").tag(0.6)
-                Text("Normal").tag(1.0)
-                Text("Fast").tag(1.5)
-                Text("Fastest").tag(2.2)
-            }
-            Toggle("Share Clipboard with PC", isOn: Binding(
-                get: { center.session?.clipboard.isEnabled ?? ClipboardSync.enabled },
-                set: { on in
-                    if let s = center.session { s.clipboard.setEnabled(on) } else { UserDefaults.standard.set(on, forKey: ClipboardSync.enabledKey) }
-                }))
+struct DisplayMenuItems: View {
+    let library: HostLibrary
+    private var center: SessionCenter { .shared }
+
+    var body: some View {
+        let s = LiveHostSettings(library: library)
+        Toggle("Full Screen  ⌥⌘F", isOn: Binding(
+            get: { center.fullScreen },
+            set: { on in withAnimation(.smooth(duration: 0.3)) { center.fullScreen = on } }))
+        Divider()
+        Toggle("Show Latency HUD  ⌥⌘H", isOn: Binding(get: { center.showHUD }, set: { center.showHUD = $0 }))
+        // The pill can't be clicked while the pointer belongs to the PC: open the panel from here.
+        Toggle("Statistics Details  ⌥⌘I", isOn: Binding(
+            get: { center.hudExpanded },
+            set: { on in withAnimation(.bouncy(duration: 0.45)) { center.hudExpanded = on; if on { center.showHUD = true } } }))
+        Divider()
+        Picker("Resolution (next connection)", selection: s.binding(\.resolution, .native)) {
+            ForEach(StreamResolution.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("Refresh Rate", selection: s.binding(\.refreshHz, 120)) {
+            Text("120 Hz").tag(120)
+            Text("60 Hz").tag(60)
+        }
+        Toggle("Turn Off PC Monitors", isOn: s.binding(\.monitorsOff, true))
+        Picker("Renderer (next connection)", selection: Binding(
+            get: { RendererKind.current },
+            set: { UserDefaults.standard.set($0.rawValue, forKey: RendererKind.defaultsKey) })) {
+            ForEach(RendererKind.allCases) { Text($0.title).tag($0) }
         }
     }
+}
 
+struct InputMenuItems: View {
+    let library: HostLibrary
+    private var center: SessionCenter { .shared }
+
+    var body: some View {
+        let s = LiveHostSettings(library: library)
+        Toggle("Capture Pointer  ⌥⌘P", isOn: Binding(get: { center.capturePointer }, set: { center.capturePointer = $0 }))
+        Toggle("⌘ Acts as Ctrl", isOn: s.binding(\.swapCommandControl, true))
+        Picker("Pointer Speed", selection: Binding(
+            get: { UserDefaults.standard.object(forKey: "pointerSpeed") as? Double ?? 1.0 },
+            set: { UserDefaults.standard.set($0, forKey: "pointerSpeed") })) {
+            Text("Slow").tag(0.6)
+            Text("Normal").tag(1.0)
+            Text("Fast").tag(1.5)
+            Text("Fastest").tag(2.2)
+        }
+        Toggle("Share Clipboard with PC", isOn: Binding(
+            get: { center.session?.clipboard.isEnabled ?? ClipboardSync.enabled },
+            set: { on in
+                if let s = center.session { s.clipboard.setEnabled(on) } else { UserDefaults.standard.set(on, forKey: ClipboardSync.enabledKey) }
+            }))
+    }
 }
 
 /// Key chords for the PC that a touch screen (or an iPad keyboard) cannot type directly.

@@ -26,7 +26,7 @@ struct SessionView: View {
             StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
                        capturePointer: center.pointerLocked && streaming, streamActive: streaming,
                        onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
-                .ignoresSafeArea()
+                .ignoresSafeArea(edges: center.fullScreen ? .all : [.horizontal, .bottom])
 
             // The host's colours until the first frame arrives, then the desktop fades in.
             if !streaming {
@@ -71,10 +71,13 @@ struct SessionView: View {
                     .allowsHitTesting(false)
             }
         }
+        .animation(.smooth(duration: 0.3), value: center.fullScreen)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.6), value: session.phase)
         .animation(.smooth(duration: 0.35), value: center.showHUD)
-        .persistentSystemOverlays(.hidden)
-        .statusBarHidden()
+        // Not Full Screen: the status bar stays, and with it the iPad's menu bar (iPadOS 26 puts it
+        // there), with the stream below it.
+        .persistentSystemOverlays(center.fullScreen ? .hidden : .automatic)
+        .statusBarHidden(center.fullScreen)
         .background(.black)
         .preferredColorScheme(.dark)
         .peripheralBubbles()
@@ -88,7 +91,8 @@ struct SessionView: View {
             #endif
         }
         .onChange(of: streaming) { _, now in center.streamActive = now; if now { scheduleOrbFade() } }
-        .onDisappear { center.streamActive = false }
+        .onDisappear { center.streamActive = false; center.edgeReleased = false }
+        .onAppear { center.fullScreen = !SessionCenter.showMenuBarSetting }
         .onChange(of: center.controlsRequest) { setExpanded(!expanded) }
         .onDisappear {
             center.controlsOpen = false
@@ -505,6 +509,7 @@ private struct ShortcutHints: View {
         ("I", "Statistics", "gauge.with.dots.needle.67percent"),
         ("H", "Latency pill", "capsule"),
         ("P", "Capture / release pointer", "cursorarrow"),
+        ("F", "Full Screen / menu bar", "arrow.up.left.and.arrow.down.right"),
         ("W", "Disconnect", "power"),
         ("⌫", "Ctrl + Alt + Del", "lock.shield"),
     ]

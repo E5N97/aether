@@ -22,6 +22,7 @@ message Envelope {
     ClipboardAck clipboard_ack = 23;
     ClipboardMode clipboard_mode = 24;
     SecureAttention secure_attention = 25;
+    PointerEdge pointer_edge = 26;    // host → client
   }
 }
 
@@ -60,10 +61,19 @@ message HostAddress {
 
 // Client → host: who draws the cursor. With the iPad pointer locked to the stream there is no
 // iPad cursor, so the host draws the PC cursor into the video.
-message CursorMode { bool host_draws = 1; }
+message CursorMode {
+  bool host_draws = 1;
+  // Host → client: Windows is painting the cursor into the video itself (a window drag on a
+  // virtual display), so a cursor the client draws on its own would show twice.
+  bool windows_draws = 2;
+}
 
 // Client → host: Ctrl+Alt+Del. Windows ignores a simulated keystroke for it; the host calls SendSAS.
 message SecureAttention {}
+
+// Host → client: the captured pointer was pushed on past the top of the screen. The client lets go
+// of it, so the device's own menu bar can be reached; a click on the stream captures it again.
+message PointerEdge {}
 
 // Pairing. A device presents its own certificate (mutual TLS); the host keeps a list of approved
 // devices by the SHA-256 of their public key (SPKI). An unknown device that asks for a session

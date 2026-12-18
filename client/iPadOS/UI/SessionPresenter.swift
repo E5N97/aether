@@ -12,7 +12,9 @@ final class SessionHostingController: UIHostingController<AnyView> {
     override var prefersPointerLocked: Bool { capturePointer }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
-    override var prefersStatusBarHidden: Bool { true }
+    /// Full Screen hides the status bar, and the iPad's menu bar with it.
+    var statusBarHidden = true { didSet { if statusBarHidden != oldValue { setNeedsStatusBarAppearanceUpdate() } } }
+    override var prefersStatusBarHidden: Bool { statusBarHidden }
     /// iPhone: the stream is a landscape desktop, so the phone turns sideways for it.
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         traitCollection.userInterfaceIdiom == .phone ? .landscape : .all
@@ -50,6 +52,9 @@ struct SessionPresenter: UIViewControllerRepresentable {
             vc.view.backgroundColor = .black
             vc.overrideUserInterfaceStyle = .dark   // glass over a desktop reads best dark, whatever the system look
             vc.capturePointer = capture
+            SessionCenter.shared.fullScreen = !SessionCenter.showMenuBarSetting
+            vc.statusBarHidden = SessionCenter.shared.fullScreen
+            SessionCenter.shared.onFullScreenChange = { [weak vc] on in vc?.statusBarHidden = on }
             SessionCenter.shared.onPointerLockChange = { [weak vc] locked in vc?.capturePointer = locked }
             let id = launch.id
             SessionCenter.shared.onDisconnect = { [weak c] in
