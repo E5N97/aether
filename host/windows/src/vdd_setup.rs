@@ -346,6 +346,30 @@ pub fn config_dir() -> PathBuf {
     crate::paths::data_dir().join("vdd")
 }
 
+/// Create Aether's driver settings folder with the release's vdd_settings.xml, keeping any
+/// settings file already there.
+fn restore_config(dir: &Path, config: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(config).map_err(|e| format!("create {}: {e}", config.display()))?;
+    let settings = config.join("vdd_settings.xml");
+    if !settings.exists() {
+        std::fs::copy(dir.join("vdd_settings.xml"), &settings).map_err(|e| format!("copy settings: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The driver points at Aether's settings folder but its vdd_settings.xml is gone (Aether 1.0's
+/// uninstall with "remove data" deleted the folder and left the path set). The driver then runs
+/// on defaults and the host can't name the monitor after the device.
+pub fn config_missing() -> bool {
+    let config = config_dir();
+    vdd_path_setting().is_some_and(|p| p.eq_ignore_ascii_case(&config.to_string_lossy())) && !config.join("vdd_settings.xml").exists()
+}
+
+/// Put Aether's settings folder back from the driver release unpacked in `dir`.
+pub fn repair_config(dir: &Path) -> Result<(), String> {
+    restore_config(dir, &config_dir())
+}
+
 /// What Aether installed, as uninstall will see it (validated).
 pub fn owned() -> Ownership {
     RecordKey::machine().load().sanitized(&config_dir())
@@ -587,15 +611,15 @@ fn install_with(sys: &mut impl System, rec: &RecordKey, dir: &Path, config: &Pat
     }
 
     // Settings folder (where the driver reads vdd_settings.xml and Aether serves its EDIDs).
-    if !sys.vdd_path().0 {
-        std::fs::create_dir_all(config).map_err(|e| format!("create {}: {e}", config.display()))?;
-        let settings = config.join("vdd_settings.xml");
-        if !settings.exists() {
-            std::fs::copy(dir.join("vdd_settings.xml"), &settings).map_err(|e| format!("copy settings: {e}"))?;
-        }
+    let (exists, current) = sys.vdd_path();
+    if !exists {
+        restore_config(dir, config)?;
         let path = config.to_string_lossy().into_owned();
         sys.set_vdd_path(&path)?;
         rec.update(Ownership { vdd_path: Some(path), ..Default::default() });
+    } else if current.is_some_and(|c| c.eq_ignore_ascii_case(&config.to_string_lossy())) {
+        // Already Aether's folder (an earlier install set it): make sure it's still there.
+        restore_config(dir, config)?;
     }
 
     let adapters = sys.zako_adapters();
@@ -1154,7 +1178,10 @@ mod tests {
         let (dir, cfg) = driver_dir("from-1-0");
         let rec = TestRec::new("from-1-0");
         let mut pc = Fake { certs: vec!["Root".into(), "TrustedPublisher".into()], vdd: Some(cfg.to_string_lossy().into()), ..Default::default() };
+        // 1.0's "remove data" deleted the folder the path points at.
+        assert!(!cfg.exists());
         install(&mut pc, &rec, &dir, &cfg);
+        assert!(cfg.join("vdd_settings.xml").exists(), "Aether's settings folder restored");
         let o = rec.0.load();
         assert!(o.cert_stores.is_empty() && o.vdd_path.is_none(), "1.0's leftovers aren't claimed: {o:?}");
         assert!(o.device.is_some() && o.driver_inf.is_some());

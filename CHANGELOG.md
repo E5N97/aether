@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.3 (2026-12-18)
+
+### Fixed
+- **NVIDIA encode latency.** The encoder output thread no longer takes the encoder lock before each
+  frame (added in 1.0.1), which could make it wait out the next frame's submit. On a laptop RTX 3070
+  encode time rose from about 9 to 16 ms with it. Back to 1.0's behaviour.
+- **Virtual display settings folder.** Aether 1.0's uninstall with "remove data" deleted the driver's
+  settings folder but left the driver pointing at it, so the driver ran on defaults and the monitor
+  wasn't named after the device. Setup now puts the folder back, also when the driver is already
+  installed.
+
+### New
+- `AETHER_PIN=off|auto|<CPU mask>` overrides media-thread pinning, for comparing pinned and unpinned.
+
 ## 1.0.2 (2026-12-18)
 
 ### Fixed
