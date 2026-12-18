@@ -28,6 +28,8 @@ typedef struct {
     void *reg_tex[MAX_REGS];
     NV_ENC_REGISTERED_PTR reg[MAX_REGS];
     int nregs;
+    /* submitted: written by the capture thread (aether_nvenc_submit, under lock, atomically) and read
+     * by the collector without the lock. collected: written by the collector under lock. */
     unsigned submitted, collected;
     uint32_t width, height;
     uint64_t frame;
@@ -209,7 +211,7 @@ int aether_nvenc_submit(Nv *nv, ID3D11Texture2D *tex, int force_idr) {
         rc = fail(nv, NULL, 0, "encode", st);
         goto out;
     }
-    nv->submitted++;
+    InterlockedIncrement((volatile LONG *)&nv->submitted);
 out:
     LeaveCriticalSection(&nv->lock);
     return rc;
@@ -218,11 +220,12 @@ out:
 /* Wait for the oldest submitted frame and lock its bitstream: *data/*len stay valid until
  * aether_nvenc_unlock. *keyframe is 1 for an IDR/I frame. 0 on success. */
 int aether_nvenc_lock(Nv *nv, const uint8_t **data, uint32_t *len, int *keyframe) {
-    /* No lock here (as in 1.0): the collector is handed each frame only after aether_nvenc_submit
-     * returned, so submitted is already visible, and collected is written only by this thread.
-     * Taking the lock (1.0.1, 1.0.2) made the collector wait out any submit of the next frame
-     * (map + encode call); encode times on a laptop RTX 3070 rose from ~9 to ~16 ms. */
-    unsigned collected = nv->collected, submitted = nv->submitted;
+    /* No lock here: the capture thread may be submitting the next frame meanwhile, so submitted is
+     * read atomically (it is incremented atomically). Either value it can see counts the frame this
+     * collector was handed, which aether_nvenc_submit had already counted before returning. collected
+     * is written only by this thread. */
+    unsigned collected = nv->collected;
+    unsigned submitted = (unsigned)ReadAcquire((const volatile LONG *)&nv->submitted);
     if (collected == submitted) {
         snprintf(t_err, sizeof t_err, "nothing submitted");
         return -1;

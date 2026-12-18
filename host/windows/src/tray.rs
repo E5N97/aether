@@ -557,7 +557,14 @@ pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) 
     let show = wstr("Show file locations");
     let hide = wstr("Hide file locations");
     unsafe {
-        let icon = GetModuleHandleW(None).ok().and_then(|m| LoadIconW(Some(m.into()), PCWSTR(1 as _)).ok()).unwrap_or_default();
+        // The dialog draws its icon at its standard size (32 px at 100%): loading it at twice that
+        // gives it the 64 px art (scaled down) rather than the 16 px one LoadIconW picked.
+        let size = (64 * windows::Win32::UI::HiDpi::GetDpiForSystem() / 96) as i32;
+        let icon = GetModuleHandleW(None)
+            .ok()
+            .and_then(|m| LoadImageW(Some(m.into()), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).ok())
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
         let mut cfg = TASKDIALOGCONFIG {
             cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
             dwFlags: TDF_USE_HICON_MAIN | TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.6 (unreleased)
+
+### Fixed
+- **NVENC frame counter.** The encoder output thread read the submitted-frame counter without the
+  lock while the capture thread could be adding the next frame: a data race in C terms, though either
+  value it could see gave the same answer. The counter is now incremented and read atomically, with
+  no lock and no waiting.
+- The About window shows the Aether icon at full size (it was half size on high-DPI screens).
+
 ## 1.0.5 (2026-12-18)
 
 ### Changed
@@ -24,8 +33,9 @@
 
 ### Fixed
 - **NVIDIA encode latency.** The encoder output thread no longer takes the encoder lock before each
-  frame (added in 1.0.1), which could make it wait out the next frame's submit. On a laptop RTX 3070
-  encode time rose from about 9 to 16 ms with it. Back to 1.0's behaviour.
+  frame (added in 1.0.1), which could make it wait out the next frame's submit. Back to 1.0's
+  behaviour. (Correction: encode time on a laptop RTX 3070 stayed around 16 ms after this change, so
+  the lock was not what raised it from about 9 ms.)
 - **Virtual display settings folder.** Aether 1.0's uninstall with "remove data" deleted the driver's
   settings folder but left the driver pointing at it, so the driver ran on defaults and the monitor
   wasn't named after the device. Setup now puts the folder back, also when the driver is already
