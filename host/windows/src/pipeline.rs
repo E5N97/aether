@@ -170,8 +170,8 @@ impl Pipeline {
                 };
                 let mut last_nv12 = None;
                 let mut last_sent = Instant::now();
-                // Keep-warm (NVIDIA, Intel): a still desktop is re-encoded at ~60 fps, which keeps the
-                // GPU at speed for the next real change (about 4-5 Mbit/s of repeats on a still screen).
+                // Keep-warm (AETHER_KEEP_WARM=1, off by default): a still desktop is re-encoded at
+                // ~60 fps to keep the GPU's clocks up (about 4-5 Mbit/s of repeats on a still screen).
                 const WARM_INTERVAL: Duration = Duration::from_millis(16);
                 let keep_warm = enc.keep_warm();
                 if keep_warm {

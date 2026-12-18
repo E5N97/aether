@@ -46,15 +46,12 @@ impl Encoder {
         Ok(Encoder::Mf(mfenc::Encoder::new(device, cfg)?))
     }
 
-    /// Re-encode the last frame over a still desktop so the GPU never drops to its idle clocks:
-    /// on laptop NVIDIA GPUs the first frame after a pause took 16-22 ms to encode, against 9 ms
-    /// at full rate. Not for AMF (the desktop 6800 XT stays fast). `AETHER_KEEP_WARM=0|1` overrides.
+    /// Re-encode the last frame over a still desktop so the GPU never drops to its idle clocks.
+    /// Off unless `AETHER_KEEP_WARM=1`: on the RTX 3070 laptop it made things worse (median stream
+    /// latency 28.8 -> 36.6 ms, encode 16 -> 46 ms at 10-40 fps), as the repeats queue ahead of
+    /// real frames on a GPU that is also rendering the desktop.
     pub fn keep_warm(&self) -> bool {
-        match std::env::var("AETHER_KEEP_WARM").ok().as_deref() {
-            Some("0") => false,
-            Some("1") => true,
-            _ => !matches!(self, Encoder::Amf(_)),
-        }
+        std::env::var("AETHER_KEEP_WARM").ok().as_deref() == Some("1")
     }
 
     pub fn codec(&self) -> Codec {
