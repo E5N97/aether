@@ -7,10 +7,10 @@
 <style>
 /* Aether Setup. Drawn over the window's Mica backdrop: the page itself is transparent. */
 :root {
-  --crimson: #e0233f;
-  --crimson-hi: #ff4d6a;
-  --crimson-lo: #8e1428;
-  --gold: #f1c27d;
+  --accent: #1f7bff;
+  --accent-hi: #5aa8ff;
+  --accent-lo: #0b2f7a;
+  --ice: #8fdcff;
   --ok: #3ccf7a;
   --text: rgba(255,255,255,.96);
   --text-2: rgba(255,255,255,.66);
@@ -27,16 +27,16 @@
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --crimson: #d11b37;
-    --crimson-hi: #f0405c;
-    --text: rgba(20,8,12,.94);
-    --text-2: rgba(20,8,12,.62);
-    --text-3: rgba(20,8,12,.42);
+    --accent: #1668e3;
+    --accent-hi: #3d8bff;
+    --text: rgba(8,14,28,.94);
+    --text-2: rgba(8,14,28,.62);
+    --text-3: rgba(8,14,28,.42);
     --glass: rgba(255,255,255,.55);
     --glass-hi: rgba(255,255,255,.75);
     --stroke: rgba(0,0,0,.07);
     --stroke-hi: rgba(0,0,0,.12);
-    --shadow: 0 10px 30px rgba(80,10,25,.10);
+    --shadow: 0 10px 30px rgba(10,30,80,.10);
     --track: rgba(0,0,0,.08);
     color-scheme: light;
   }
@@ -52,7 +52,7 @@ body {
 }
 .display { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
 
-/* ---- Aurora: a slow crimson glow over the Mica, the iPad app's identity ---- */
+/* ---- Aurora: a slow azure glow over the Mica, the iPad app's identity ---- */
 #aurora { position: fixed; inset: -20%; pointer-events: none; opacity: 0; transition: opacity 1.4s var(--ease); }
 body.ready #aurora { opacity: 1; }
 #aurora i {
@@ -60,9 +60,9 @@ body.ready #aurora { opacity: 1; }
   animation: drift 22s ease-in-out infinite alternate;
 }
 @media (prefers-color-scheme: light) { #aurora i { mix-blend-mode: multiply; opacity: .16; } }
-#aurora i:nth-child(1) { width: 52%; height: 60%; left: 4%; top: -6%; background: radial-gradient(circle, var(--crimson) 0%, transparent 70%); }
-#aurora i:nth-child(2) { width: 46%; height: 52%; right: 0%; top: 36%; background: radial-gradient(circle, var(--crimson-lo) 0%, transparent 70%); animation-duration: 28s; animation-delay: -9s; }
-#aurora i:nth-child(3) { width: 30%; height: 34%; left: 36%; bottom: 4%; background: radial-gradient(circle, var(--gold) 0%, transparent 70%); opacity: .12; animation-duration: 34s; animation-delay: -4s; }
+#aurora i:nth-child(1) { width: 52%; height: 60%; left: 4%; top: -6%; background: radial-gradient(circle, var(--accent) 0%, transparent 70%); }
+#aurora i:nth-child(2) { width: 46%; height: 52%; right: 0%; top: 36%; background: radial-gradient(circle, var(--accent-lo) 0%, transparent 70%); animation-duration: 28s; animation-delay: -9s; }
+#aurora i:nth-child(3) { width: 30%; height: 34%; left: 36%; bottom: 4%; background: radial-gradient(circle, var(--ice) 0%, transparent 70%); opacity: .12; animation-duration: 34s; animation-delay: -4s; }
 @keyframes drift {
   0% { transform: translate(0,0) scale(1); }
   50% { transform: translate(6%, 4%) scale(1.12); }
@@ -83,13 +83,13 @@ body.ready #hero { opacity: 1; }
 #hero .art {
   position: absolute; inset: 0;
   background: url(icon.png) center / contain no-repeat;
-  filter: drop-shadow(0 14px 28px rgba(180, 10, 40, .45)) drop-shadow(0 2px 4px rgba(0,0,0,.3));
+  filter: drop-shadow(0 14px 28px rgba(20,90,220,.45)) drop-shadow(0 2px 4px rgba(0,0,0,.3));
   animation: float 6s ease-in-out infinite;
   border-radius: 23%;
 }
 body:not(.ready) #hero .art { transform: scale(.6); }
 body.ready #hero .art { animation: pop .9s var(--spring) both, float 6s ease-in-out .9s infinite; }
-@keyframes pop { from { transform: scale(.55); filter: blur(8px); opacity: 0; } to { transform: scale(1); filter: drop-shadow(0 14px 28px rgba(180,10,40,.45)) drop-shadow(0 2px 4px rgba(0,0,0,.3)); opacity: 1; } }
+@keyframes pop { from { transform: scale(.55); filter: blur(8px); opacity: 0; } to { transform: scale(1); filter: drop-shadow(0 14px 28px rgba(20,90,220,.45)) drop-shadow(0 2px 4px rgba(0,0,0,.3)); opacity: 1; } }
 @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
 /* Specular sheen sweeping across the glass "A" now and then. */
 #hero .sheen { position: absolute; inset: 0; border-radius: 23%; overflow: hidden; -webkit-mask: url(icon.png) center / contain no-repeat; mask: url(icon.png) center / contain no-repeat; animation: float 6s ease-in-out .9s infinite; }
@@ -105,7 +105,7 @@ body.ready #hero .art { animation: pop .9s var(--spring) both, float 6s ease-in-
 #ring { position: absolute; left: -24%; top: -24%; width: 148%; height: 148%; opacity: 0; transform: scale(.85) rotate(-90deg); transition: opacity .6s var(--ease), transform .9s var(--spring); overflow: visible; }
 body[data-page="progress"] #ring, body.finishing #ring { opacity: 1; transform: scale(1) rotate(-90deg); }
 #ring .track { fill: none; stroke: var(--track); stroke-width: 3.2; }
-#ring .bar { fill: none; stroke: url(#ringGrad); stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 339.3; stroke-dashoffset: 339.3; transition: stroke-dashoffset .9s var(--ease); filter: drop-shadow(0 0 6px rgba(255,60,90,.7)); }
+#ring .bar { fill: none; stroke: url(#ringGrad); stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 339.3; stroke-dashoffset: 339.3; transition: stroke-dashoffset .9s var(--ease); filter: drop-shadow(0 0 6px rgba(70,150,255,.7)); }
 #ring .comet { fill: none; stroke: rgba(255,255,255,.75); stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 18 321.3; transform-origin: 60px 60px; animation: spin 1.3s linear infinite; opacity: .0; transition: opacity .4s; }
 body.working #ring .comet { opacity: .9; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -158,7 +158,7 @@ h2 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weig
 .actions.center { justify-content: center; }
 .actions .left { margin-right: auto; }
 
-/* Buttons: a glassy crimson pill, a quiet glass one. */
+/* Buttons: a glassy azure pill, a quiet glass one. */
 button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-region: no-drag; }
 .btn {
   height: 38px; padding: 0 22px; border-radius: 19px; font-size: 14px; font-weight: 600; letter-spacing: .005em;
@@ -166,13 +166,13 @@ button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-r
   transition: transform .25s var(--spring), box-shadow .25s var(--ease), background .25s, opacity .25s;
 }
 .btn:active { transform: scale(.96); }
-.btn:focus-visible { box-shadow: 0 0 0 2px var(--text), 0 0 0 4px rgba(224,35,63,.5); }
+.btn:focus-visible { box-shadow: 0 0 0 2px var(--text), 0 0 0 4px rgba(31,123,255,.5); }
 .btn.primary {
   color: #fff;
-  background: linear-gradient(180deg, var(--crimson-hi) 0%, var(--crimson) 45%, #b5152f 100%);
-  box-shadow: 0 8px 22px rgba(224,35,63,.38), inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.15);
+  background: linear-gradient(180deg, var(--accent-hi) 0%, var(--accent) 45%, #1256c4 100%);
+  box-shadow: 0 8px 22px rgba(31,123,255,.38), inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.15);
 }
-.btn.primary:hover { box-shadow: 0 10px 28px rgba(224,35,63,.52), inset 0 1px 0 rgba(255,255,255,.45), inset 0 -1px 0 rgba(0,0,0,.15); transform: translateY(-1px); }
+.btn.primary:hover { box-shadow: 0 10px 28px rgba(31,123,255,.52), inset 0 1px 0 rgba(255,255,255,.45), inset 0 -1px 0 rgba(0,0,0,.15); transform: translateY(-1px); }
 .btn.primary:active { transform: scale(.96); }
 .btn.primary[disabled] { opacity: .45; cursor: default; box-shadow: none; transform: none; }
 .btn.big { height: 44px; padding: 0 30px; border-radius: 22px; font-size: 15px; }
@@ -204,7 +204,7 @@ button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-r
   transition: background .25s;
 }
 .row:hover { background: var(--glass-hi); }
-.row .ic { flex: none; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: linear-gradient(180deg, var(--crimson-hi), var(--crimson-lo)); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 4px 10px rgba(150,10,30,.3); }
+.row .ic { flex: none; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: linear-gradient(180deg, var(--accent-hi), var(--accent-lo)); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 4px 10px rgba(15,60,160,.3); }
 .row .ic svg { width: 18px; height: 18px; stroke: #fff; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .row .tx { flex: 1; min-width: 0; }
 .row .tx b { display: block; font-size: 14px; font-weight: 600; }
@@ -217,7 +217,7 @@ button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-r
 /* Toggle switch, Windows 11 proportions, Aether colours. */
 .switch { position: relative; width: 44px; height: 22px; flex: none; }
 .switch input { appearance: none; position: absolute; inset: 0; border-radius: 11px; cursor: pointer; background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-2); transition: background .25s, box-shadow .25s; outline: none; }
-.switch input:checked { background: var(--crimson); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.switch input:checked { background: var(--accent); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
 .switch input:focus-visible { box-shadow: 0 0 0 2px var(--text); }
 .switch i { position: absolute; top: 5px; left: 5px; width: 12px; height: 12px; border-radius: 6px; background: var(--text-2); pointer-events: none; transition: transform .35s var(--spring), width .2s, background .25s; }
 .switch input:checked + i { transform: translateX(22px); background: #fff; }
@@ -232,10 +232,10 @@ button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-r
 .step { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); text-align: center; transition: color .4s; }
 .step .dot { width: 26px; height: 26px; border-radius: 50%; position: relative; box-shadow: inset 0 0 0 1.5px var(--track); transition: box-shadow .4s, background .4s, transform .5s var(--spring); display: grid; place-items: center; }
 .step.active { color: var(--text); }
-.step.active .dot { box-shadow: inset 0 0 0 1.5px var(--crimson); transform: scale(1.08); }
-.step.active .dot::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--crimson-hi); animation: spin .8s linear infinite; }
+.step.active .dot { box-shadow: inset 0 0 0 1.5px var(--accent); transform: scale(1.08); }
+.step.active .dot::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--accent-hi); animation: spin .8s linear infinite; }
 .step.done { color: var(--text-2); }
-.step.done .dot { background: linear-gradient(180deg, var(--crimson-hi), var(--crimson)); box-shadow: 0 3px 10px rgba(224,35,63,.4); }
+.step.done .dot { background: linear-gradient(180deg, var(--accent-hi), var(--accent)); box-shadow: 0 3px 10px rgba(31,123,255,.4); }
 .step .dot svg { width: 14px; height: 14px; }
 .step .dot path { fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 20; stroke-dashoffset: 20; transition: stroke-dashoffset .4s var(--ease) .1s; }
 .step.done .dot path { stroke-dashoffset: 0; }
@@ -259,7 +259,7 @@ button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-r
 .others:empty { display: none; }
 .others .addr { margin-top: 0; }
 .hint { margin-top: 12px; font-size: 13px; line-height: 1.5; color: var(--text-2); display: flex; gap: 10px; align-items: flex-start; }
-.hint svg { flex: none; width: 18px; height: 18px; margin-top: 1px; stroke: var(--crimson-hi); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.hint svg { flex: none; width: 18px; height: 18px; margin-top: 1px; stroke: var(--accent-hi); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .hint b { color: var(--text); font-weight: 600; }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 rgba(60,207,122,.6); animation: beat 2s ease-out infinite; }
 .live-dot.off { background: var(--text-3); animation: none; }
@@ -271,7 +271,7 @@ button { font: inherit; border: 0; outline: none; cursor: pointer; -webkit-app-r
   -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
   transition: opacity .3s var(--ease), transform .5s var(--spring); pointer-events: none;
 }
-@media (prefers-color-scheme: light) { #toast { background: rgba(255,255,255,.92); color: #1a0a0e; } }
+@media (prefers-color-scheme: light) { #toast { background: rgba(255,255,255,.92); color: #0a0e1a; } }
 #toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
 
 /* ---- Error / uninstall ---- */
@@ -299,7 +299,7 @@ canvas#fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
   <svg id="ring" viewBox="0 0 120 120" aria-hidden="true">
     <defs>
       <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#ff6b84"/><stop offset=".55" stop-color="#e0233f"/><stop offset="1" stop-color="#f1c27d"/>
+        <stop offset="0" stop-color="#9fd4ff"/><stop offset=".55" stop-color="#1f7bff"/><stop offset="1" stop-color="#8fdcff"/>
       </linearGradient>
     </defs>
     <circle class="track" cx="60" cy="60" r="54"/>
@@ -355,7 +355,7 @@ canvas#fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
   <div class="spacer"></div>
   <div class="actions rise">
     <button class="btn link left" id="oback">Back</button>
-    <button class="btn primary" id="ogo"><svg viewBox="0 0 16 16"><path fill="#fff" d="M8 1 2.5 3v4.2c0 3.4 2.3 6.4 5.5 7.8 3.2-1.4 5.5-4.4 5.5-7.8V3L8 1Z" opacity=".95"/><path fill="#e0233f" d="M8 2.4v11.1c2.4-1.2 4.1-3.6 4.1-6.3V3.9L8 2.4Z" opacity=".55"/></svg><span id="ogolabel">Install</span></button>
+    <button class="btn primary" id="ogo"><svg viewBox="0 0 16 16"><path fill="#fff" d="M8 1 2.5 3v4.2c0 3.4 2.3 6.4 5.5 7.8 3.2-1.4 5.5-4.4 5.5-7.8V3L8 1Z" opacity=".95"/><path fill="#1f7bff" d="M8 2.4v11.1c2.4-1.2 4.1-3.6 4.1-6.3V3.9L8 2.4Z" opacity=".55"/></svg><span id="ogolabel">Install</span></button>
   </div>
 </section>
 
@@ -424,7 +424,7 @@ canvas#fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
   <div class="spacer"></div>
   <div class="actions rise">
     <button class="btn link left" id="ucancel">Cancel</button>
-    <button class="btn primary" id="ugo"><svg viewBox="0 0 16 16"><path fill="#fff" d="M8 1 2.5 3v4.2c0 3.4 2.3 6.4 5.5 7.8 3.2-1.4 5.5-4.4 5.5-7.8V3L8 1Z" opacity=".95"/><path fill="#e0233f" d="M8 2.4v11.1c2.4-1.2 4.1-3.6 4.1-6.3V3.9L8 2.4Z" opacity=".55"/></svg>Uninstall</button>
+    <button class="btn primary" id="ugo"><svg viewBox="0 0 16 16"><path fill="#fff" d="M8 1 2.5 3v4.2c0 3.4 2.3 6.4 5.5 7.8 3.2-1.4 5.5-4.4 5.5-7.8V3L8 1Z" opacity=".95"/><path fill="#1f7bff" d="M8 2.4v11.1c2.4-1.2 4.1-3.6 4.1-6.3V3.9L8 2.4Z" opacity=".55"/></svg>Uninstall</button>
   </div>
 </section>
 
@@ -638,7 +638,7 @@ function onDeclined() {
   }, 500);
 }
 
-/* ---- Finish: a burst of crimson and gold sparks from the ring ---- */
+/* ---- Finish: a burst of azure and ice sparks from the ring ---- */
 const fx = $("fx");
 const ctx = fx.getContext("2d");
 let parts = [];
@@ -649,7 +649,7 @@ function burst() {
   sizeFx(); // the window may have changed DPI since load
   const r = $("hero").getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2, rad = r.width * 0.74;
-  const colors = ["#ff4d6a", "#e0233f", "#ff8da0", "#f1c27d", "#ffffff"];
+  const colors = ["#5aa8ff", "#1f7bff", "#9cc9ff", "#8fdcff", "#ffffff"];
   for (let i = 0; i < 120; i++) {
     const a = Math.random() * Math.PI * 2, sp = 2.2 + Math.random() * 5.2;
     parts.push({
@@ -670,7 +670,7 @@ function tick() {
     if (p.ring) {
       p.r += 4.5; p.life -= .03;
       ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(255,90,115,${Math.max(0, p.life) * .55})`; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.strokeStyle = `rgba(90,168,255,${Math.max(0, p.life) * .55})`; ctx.lineWidth = 2.5; ctx.stroke();
       continue;
     }
     p.vx *= .975; p.vy = p.vy * .975 + .07; p.x += p.vx; p.y += p.vy; p.life -= p.decay;
@@ -689,7 +689,7 @@ function dissolve() {
   const r = $("hero").getBoundingClientRect();
   for (let i = 0; i < 70; i++) {
     parts.push({ x: r.left + Math.random() * r.width, y: r.top + Math.random() * r.height, vx: (Math.random() - .5) * 1.2, vy: -0.6 - Math.random() * 1.6,
-      life: 1, decay: .008 + Math.random() * .01, size: 1 + Math.random() * 2, color: Math.random() < .5 ? "#c9c2c4" : "#8e1428" });
+      life: 1, decay: .008 + Math.random() * .01, size: 1 + Math.random() * 2, color: Math.random() < .5 ? "#c2c8d4" : "#0b2f7a" });
   }
   if (!burst.running) { burst.running = true; requestAnimationFrame(tick); }
 }

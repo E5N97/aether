@@ -109,7 +109,7 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
 ⌥⌘W disconnect · ⌥⌘⌫ Ctrl+Alt+Del. Hold ⌘ alone for the list.
 
 ### Input feel
-- **Trackpad / mouse**: pointer lock (`prefersPointerLocked`) streams raw relative deltas through Windows acceleration, with a Pointer Speed setting. Without lock, absolute positioning. Two-finger scroll sends pixel-precise wheel deltas.
+- **Trackpad / mouse**: pointer lock (`prefersPointerLocked`) streams raw relative deltas through Windows acceleration, with a Pointer Speed setting. Without lock, absolute positioning. No lock and the iPad's own pointer while connecting or after the PC drops. Two-finger scroll sends pixel-precise wheel deltas.
 - **Keyboard**: `pressesBegan/Ended` with `UIKey.keyCode` (HID usage) is sent straight to scancodes. System shortcuts are captured where iPadOS allows.
 - **Touch**: Direct mode (tap = click, long-press = right-click, two-finger pan = scroll) or Trackpad mode.
 - **Pencil**: planned (Windows Ink via `InjectSyntheticPointerInput`, macOS tablet `CGEvent`s).
@@ -137,7 +137,7 @@ in the video path, all protocol types versioned.
 - Service: runs as LocalSystem so UAC prompts and the lock screen are reachable remotely. Tray menu: status, addresses, disconnect, bitrate, virtual display, logs, service/startup, restart, About.
 - Logs: per-session JSONL in `C:\ProgramData\Aether\sessions` (`aether-host sessions [--last N] [--detail FILE]`).
 - Wake-on-LAN: the host reports its MAC; same network only.
-- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned, so SmartScreen warns.
+- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned, so SmartScreen warns. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from the iOS phoenix art, zoomed in for tray sizes.
 
 ### 7.3 macOS host — `host/macos` (planned)
 ScreenCaptureKit → VideoToolbox (`kVTCompressionPropertyKey_RealTime`, low-latency rate control

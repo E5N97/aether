@@ -23,6 +23,9 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
 
     weak var pipeline: StreamPipeline?
     var swapCommandControl = true
+    /// No stream on screen (connecting, or the PC dropped): the iPad keeps its own pointer.
+    var streamActive = false { didSet { if streamActive != oldValue { pointer?.invalidate() } } }
+    private var pointer: UIPointerInteraction?
 
     private let cursor = CAShapeLayer()
     private var pointerTouch: UITouch?
@@ -41,7 +44,9 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
-        addInteraction(UIPointerInteraction(delegate: self))
+        let pi = UIPointerInteraction(delegate: self)
+        addInteraction(pi)
+        pointer = pi
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
         let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
         scroll.allowedScrollTypesMask = .all
@@ -174,7 +179,7 @@ class StreamUIView: UIView, UIPointerInteractionDelegate {
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        .hidden()   // our arrow replaces the iPad's round pointer
+        streamActive ? .hidden() : nil   // our arrow replaces the iPad's round pointer while streaming
     }
 
     private func setUpCursor() {
@@ -573,6 +578,7 @@ struct StreamView: UIViewControllerRepresentable {
     var pipeline: StreamPipeline
     var swapCommandControl = true
     var capturePointer = true
+    var streamActive = false
     /// Hands the renderer to the session once its layer exists.
     var onRenderer: (any FrameSink) -> Void = { _ in }
     var onPresented: (@Sendable (FrameTiming, CFTimeInterval) -> Void)?
@@ -583,6 +589,7 @@ struct StreamView: UIViewControllerRepresentable {
         vc.streamView.onPresented = onPresented
         vc.streamView.pipeline = pipeline
         vc.streamView.swapCommandControl = swapCommandControl
+        vc.streamView.streamActive = streamActive
         vc.capturePointer = capturePointer
         if let r = vc.streamView.renderer { onRenderer(r) }
         return vc
@@ -590,6 +597,7 @@ struct StreamView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: StreamViewController, context: Context) {
         vc.streamView.swapCommandControl = swapCommandControl
+        vc.streamView.streamActive = streamActive
         vc.capturePointer = capturePointer
     }
 }

@@ -15,13 +15,15 @@ final class SessionCenter {
     var capturePointer = true { didSet { lockChanged() } }
     /// The session's control bar is open.
     var controlsOpen = false { didSet { lockChanged() } }
+    /// Video is on screen. Before the first frame, or after the PC drops, the pointer stays the iPad's.
+    var streamActive = false { didSet { lockChanged() } }
     /// The full-screen session controller (UIKit, outside SwiftUI's updates) follows the lock here.
     @ObservationIgnored var onPointerLockChange: ((Bool) -> Void)?
     private func lockChanged() { onPointerLockChange?(pointerLocked) }
     /// What the stream actually does: captured, except while the control bar or the stats panel
     /// is open, so the trackpad can click them (with the pointer captured every click goes to
     /// the PC). Closing them captures it again.
-    var pointerLocked: Bool { capturePointer && !controlsOpen && !hudExpanded }
+    var pointerLocked: Bool { capturePointer && streamActive && !controlsOpen && !hudExpanded }
     /// The orb is showing (it fades away a few seconds after use, leaving the video alone on screen).
     var orbVisible = true
     /// ⌘ held on its own during a session: the shortcut list is showing.

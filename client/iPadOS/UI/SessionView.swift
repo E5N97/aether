@@ -24,7 +24,7 @@ struct SessionView: View {
     var body: some View {
         ZStack {
             StreamView(pipeline: session.pipeline, swapCommandControl: session.host.swapCommandControl,
-                       capturePointer: center.pointerLocked,
+                       capturePointer: center.pointerLocked && streaming, streamActive: streaming,
                        onRenderer: { session.pipeline.attach($0) }, onPresented: session.onPresented)
                 .ignoresSafeArea()
 
@@ -87,7 +87,8 @@ struct SessionView: View {
             if session.demo != nil, UserDefaults.standard.string(forKey: "AetherDemo") == "controls" { expanded = true }
             #endif
         }
-        .onChange(of: streaming) { _, now in if now { scheduleOrbFade() } }
+        .onChange(of: streaming) { _, now in center.streamActive = now; if now { scheduleOrbFade() } }
+        .onDisappear { center.streamActive = false }
         .onChange(of: center.controlsRequest) { setExpanded(!expanded) }
         .onDisappear {
             center.controlsOpen = false

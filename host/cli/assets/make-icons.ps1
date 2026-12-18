@@ -5,7 +5,11 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File host\cli\assets\make-icons.ps1
 param(
     [string]$Source = (Join-Path $PSScriptRoot '..\..\..\client\iPadOS\tools\icon\AppIcon-1024.png'),
-    [string]$OutDir = $PSScriptRoot
+    [string]$OutDir = $PSScriptRoot,
+    # Square of the art to use, as a fraction of its width, centred on the phoenix: the iOS tile
+    # leaves a wide margin that turns the bird into a few pixels at tray size, so Windows zooms in.
+    [double]$Zoom = 0.83,
+    [double]$CentreX = 0.5, [double]$CentreY = 0.493
 )
 Add-Type -AssemblyName System.Drawing
 $src = [System.Drawing.Image]::FromFile((Resolve-Path $Source))
@@ -18,10 +22,29 @@ function New-Frame([int]$size, [bool]$live) {
     $g.InterpolationMode = 'HighQualityBicubic'
     $g.PixelOffsetMode = 'HighQuality'
     $g.Clear([System.Drawing.Color]::Transparent)
-    # The art is already a rounded square with transparent corners: just scale it.
+    # Zoomed square of the art, then re-cut to a rounded tile (anti-aliased edge via FillPath).
+    $side = $src.Width * $Zoom
+    $sx = $src.Width * $CentreX - $side / 2; $sy = $src.Height * $CentreY - $side / 2
+    $tile = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $tg = [System.Drawing.Graphics]::FromImage($tile)
+    $tg.InterpolationMode = 'HighQualityBicubic'; $tg.PixelOffsetMode = 'HighQuality'
     $attr = New-Object System.Drawing.Imaging.ImageAttributes
     $attr.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY) # no dark fringe at the edges
-    $g.DrawImage($src, (New-Object System.Drawing.Rectangle 0, 0, $size, $size), 0, 0, $src.Width, $src.Height, [System.Drawing.GraphicsUnit]::Pixel, $attr)
+    if ($size -le 32) {
+        # Tray / dialog sizes: lift the blues so the phoenix still reads at a few pixels.
+        $k = [single]1.25
+        $cm = New-Object System.Drawing.Imaging.ColorMatrix
+        $cm.Matrix00 = $k; $cm.Matrix11 = $k; $cm.Matrix22 = $k
+        $attr.SetColorMatrix($cm)
+    }
+    $tg.DrawImage($src, (New-Object System.Drawing.Rectangle 0, 0, $size, $size), $sx, $sy, $side, $side, [System.Drawing.GraphicsUnit]::Pixel, $attr)
+    $tg.Dispose()
+    $r = [Math]::Max(2.0, $size * 0.22); $d = 2 * $r; $e = $size - 0.5
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $path.AddArc(0, 0, $d, $d, 180, 90); $path.AddArc($e - $d, 0, $d, $d, 270, 90)
+    $path.AddArc($e - $d, $e - $d, $d, $d, 0, 90); $path.AddArc(0, $e - $d, $d, $d, 90, 90); $path.CloseFigure()
+    $g.FillPath((New-Object System.Drawing.TextureBrush $tile), $path)
+    $path.Dispose(); $tile.Dispose()
     if ($live) {
         # Green "connected" dot, bottom right, with a dark ring so it reads on any taskbar.
         $dot = [Math]::Max(7.0, $size * 0.46)
