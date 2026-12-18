@@ -17,6 +17,7 @@ The first full release.
   certificate, creates the device and installs the driver. One switch, on by default.
 - **The ⋯ button** now rests above the taskbar clock, fades after 5 seconds, comes back with ⌥⌘O, and can
   be dragged anywhere (it remembers where).
+- **Reconnect countdown.** If a session drops, Aether shows a 15-second countdown to reconnect, with Cancel.
 - **Version details** on the installer and `aether-host.exe` (Properties ▸ Details).
 
 ### Changed
@@ -28,7 +29,9 @@ The first full release.
 
 ### Fixed
 - Menu bar menus opening empty, and the Edit menu flickering with a spinner, during a session.
-- Session ▸ Connect To greyed out while streaming.
+- Session ▸ Connect To greyed out while streaming, sometimes opening a window that didn't connect, and
+  leaving every connect button unresponsive when used before any session.
+- With two sessions open, ⌥⌘W closing only one of them.
 - Media Foundation activating another GPU's encoder on hybrid laptops (0x8007000E).
 - "Get driver" still showing in the installer after the virtual display was installed by hand.
 
