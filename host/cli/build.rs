@@ -29,7 +29,9 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "CompanyName", "Aether"
+      VALUE "LegalCopyright", "Copyright (C) 2026 Aether"
       VALUE "FileDescription", "Aether Host"
+      VALUE "Comments", "Aether remote desktop host: streams this PC to a paired iPad or iPhone."
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "aether-host"
       VALUE "OriginalFilename", "aether-host.exe"
