@@ -30,7 +30,7 @@ impl Encoder {
         if vendor == VENDOR_AMD {
             match amf::Encoder::new(device, cfg) {
                 Ok(e) => return Ok(Encoder::Amf(e)),
-                Err(e) => eprintln!("encoder: AMF unavailable ({e}); trying Media Foundation"),
+                Err(e) => println!("encoder: AMF unavailable ({e}); trying Media Foundation"),
             }
         }
         Ok(Encoder::Mf(mfenc::Encoder::new(device, cfg)?))

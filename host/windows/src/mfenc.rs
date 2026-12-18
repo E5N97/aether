@@ -1,4 +1,4 @@
-//! Hardware video encoding through Media Foundation: the GPU vendor's own encoder MFT (NVIDIA
+﻿//! Hardware video encoding through Media Foundation: the GPU vendor's own encoder MFT (NVIDIA
 //! NVENC, Intel Quick Sync, AMD VCN) on the D3D11 device that owns the captured display. Used for
 //! GPUs without AMF; AMF stays the encoder on AMD (see [`crate::encoder`]).
 //!
@@ -30,6 +30,12 @@ impl std::fmt::Display for MfError {
     }
 }
 impl std::error::Error for MfError {}
+
+impl From<windows::core::Error> for MfError {
+    fn from(e: windows::core::Error) -> Self {
+        MfError(e.to_string())
+    }
+}
 
 fn err(what: &str, e: windows::core::Error) -> MfError {
     MfError(format!("{what}: {e}"))
@@ -69,9 +75,30 @@ impl Encoder {
                 Codec::H264 => MFVideoFormat_H264,
                 Codec::Hevc => MFVideoFormat_HEVC,
             };
-            let luid = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?.AdapterLuid;
-            let (mft, name) = find_encoder(subtype, luid)?;
+            let adesc = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?;
+            let gpu = String::from_utf16_lossy(&adesc.Description).trim_end_matches('\0').to_string();
+            println!("encoder: capture GPU {gpu} (vendor 0x{:04x})", adesc.VendorId);
+            let candidates = find_encoders(subtype, adesc.AdapterLuid)?;
+            let mut failures = Vec::new();
+            for (activate, name, on_adapter) in candidates {
+                println!("encoder: trying {name}{}", if on_adapter { " (capture GPU)" } else { " (another GPU)" });
+                match Self::open(device, &cfg, subtype, &activate, name.clone()) {
+                    Ok(e) => return Ok(e),
+                    Err(e) => {
+                        println!("encoder: {name} failed: {e}");
+                        let _ = activate.ShutdownObject();
+                        failures.push(format!("{name}: {e}"));
+                    }
+                }
+            }
+            Err(Box::new(MfError(format!("no hardware encoder would start on {gpu} ({})", failures.join("; ")))))
+        }
+    }
 
+    unsafe fn open(device: &ID3D11Device, cfg: &EncoderConfig, subtype: GUID, activate: &IMFActivate, name: String) -> Result<Self, MfError> {
+        unsafe {
+            let cfg = *cfg;
+            let mft: IMFTransform = activate.ActivateObject().map_err(|e| err("start the hardware encoder", e))?;
             let attrs = mft.GetAttributes().map_err(|e| err("encoder attributes", e))?;
             attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(|e| err("unlock async encoder", e))?;
             let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
@@ -130,7 +157,7 @@ impl Encoder {
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| err("begin streaming", e))?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| err("start of stream", e))?;
 
-            eprintln!("encoder: {name} (Media Foundation, {:?})", cfg.codec);
+            println!("encoder: {name} (Media Foundation, {:?})", cfg.codec);
             Ok(Encoder {
                 codec: cfg.codec,
                 name,
@@ -282,49 +309,61 @@ impl Drop for Encoder {
 }
 
 /// Hardware encoder MFTs for `subtype` from NV12, the one on the adapter `luid` first.
-unsafe fn find_encoder(subtype: GUID, luid: LUID) -> Result<(IMFTransform, String), MfError> {
+unsafe fn find_encoders(subtype: GUID, luid: LUID) -> Result<Vec<(IMFActivate, String, bool)>, MfError> {
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
     let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype };
+    let take = |list: *mut Option<IMFActivate>, count: u32| -> Vec<IMFActivate> {
+        let v = (0..count as usize).filter_map(|i| (*list.add(i)).take()).collect();
+        if !list.is_null() {
+            CoTaskMemFree(Some(list as *const _));
+        }
+        v
+    };
+    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+    // The encoders on the capture GPU (MFTEnum2 filters by adapter LUID)...
+    let mut on_gpu = Vec::new();
+    if let Ok(attrs) = {
+        let mut a = None;
+        MFCreateAttributes(&mut a, 1).map(|_| a)
+    } {
+        if let Some(attrs) = attrs {
+            let lb: Vec<u8> = luid.LowPart.to_le_bytes().into_iter().chain(luid.HighPart.to_le_bytes()).collect();
+            let _ = attrs.SetBlob(&MFT_ENUM_ADAPTER_LUID, &lb);
+            let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut count = 0u32;
+            if MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, Some(&input), Some(&output), &attrs, &mut list, &mut count).is_ok() {
+                on_gpu = take(list, count);
+            }
+        }
+    }
+    // ...then every hardware encoder, as a last resort.
     let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
-    MFTEnumEx(
-        MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-        Some(&input),
-        Some(&output),
-        &mut list,
-        &mut count,
-    )
-    .map_err(|e| err("list hardware encoders", e))?;
-    let activates: Vec<IMFActivate> = (0..count as usize).filter_map(|i| (*list.add(i)).take()).collect();
-    if !list.is_null() {
-        CoTaskMemFree(Some(list as *const _));
+    MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, Some(&input), Some(&output), &mut list, &mut count)
+        .map_err(|e| err("list hardware encoders", e))?;
+    let others = take(list, count);
+    let mine = on_gpu.len();
+    let activates: Vec<IMFActivate> = on_gpu.into_iter().chain(others).collect();
+    let out: Vec<(IMFActivate, String, bool)> = activates
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let name = {
+                let mut p = windows::core::PWSTR::null();
+                let mut n = 0u32;
+                if a.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() && !p.is_null() {
+                    let s = p.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                } else {
+                    "hardware encoder".into()
+                }
+            };
+            (a, name, i < mine)
+        })
+        .collect();
+    if out.is_empty() {
+        return Err(MfError("no hardware video encoder for this codec on this PC (Media Foundation)".into()));
     }
-    let want = ((luid.HighPart as u64) << 32) | luid.LowPart as u64;
-    let on_adapter = |a: &IMFActivate| {
-        let mut blob = [0u8; 8];
-        let mut size = 0u32;
-        a.GetBlob(&MFT_ENUM_ADAPTER_LUID, &mut blob, Some(&mut size)).is_ok()
-            && size == 8
-            && {
-                let l = LUID { LowPart: u32::from_le_bytes(blob[0..4].try_into().unwrap()), HighPart: i32::from_le_bytes(blob[4..8].try_into().unwrap()) };
-                ((l.HighPart as u64) << 32) | l.LowPart as u64 == want
-            }
-    };
-    let pick = activates.iter().find(|a| on_adapter(a)).or(activates.first()).ok_or_else(|| {
-        MfError("no hardware video encoder for this codec on this PC (Media Foundation)".into())
-    })?;
-    let name = {
-        let mut p = windows::core::PWSTR::null();
-        let mut n = 0u32;
-        if pick.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() && !p.is_null() {
-            let s = p.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(p.0 as *const _));
-            s
-        } else {
-            "hardware encoder".into()
-        }
-    };
-    let mft: IMFTransform = pick.ActivateObject().map_err(|e| err("start the hardware encoder", e))?;
-    Ok((mft, name))
+    Ok(out)
 }
