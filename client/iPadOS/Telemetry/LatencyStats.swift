@@ -90,12 +90,14 @@ struct LatencyStats: Sendable, Equatable {
     /// refreshes on top) is excluded, as in those overlays, so the numbers line up with theirs.
     var stream: Figure { .init(avg: host.avg + network.avg + decode.avg, p95: host.p95 + network.p95 + decode.p95) }
 
-    /// The best rating whose every limit holds.
+    /// The best rating whose average and loss limits hold, one step lower if its p95 limit
+    /// doesn't: occasional spikes (a busy host GPU) cost one level, not a fall straight to Poor.
     var rating: Rating {
-        Rating.allCases.first { r in
-            let l = r.limits
-            return stream.avg <= l.avgMs && stream.p95 <= l.p95Ms && lossPercent <= l.lossPercent
+        let base = Rating.allCases.first { r in
+            stream.avg <= r.limits.avgMs && lossPercent <= r.limits.lossPercent
         } ?? .poor
+        guard stream.p95 > base.limits.p95Ms, let lower = Rating(rawValue: base.rawValue + 1) else { return base }
+        return lower
     }
 
     // MARK: samples

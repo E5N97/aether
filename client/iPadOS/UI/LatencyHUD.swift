@@ -224,6 +224,9 @@ struct LatencyHUD: View {
                 }
                 .font(.caption2)
             }
+            Text("A p95 over its limit lowers the rating by one level.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
             if !wide {
                 Text("Network figures from the QUIC round trip; one way is counted as half of it.")
                     .font(.caption2)
