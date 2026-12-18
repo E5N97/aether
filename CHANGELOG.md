@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.6 (unreleased)
+## 1.0.6 (2026-12-18)
 
 ### Fixed
 - **NVENC frame counter.** The encoder output thread read the submitted-frame counter without the
