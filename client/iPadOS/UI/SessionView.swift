@@ -509,6 +509,7 @@ private struct ShortcutHints: View {
         ("I", "Statistics", "gauge.with.dots.needle.67percent"),
         ("H", "Latency pill", "capsule"),
         ("P", "Capture / release pointer", "cursorarrow"),
+        ("F", "Full Screen / menu bar", "arrow.up.left.and.arrow.down.right"),
         ("W", "Disconnect", "power"),
         ("⌫", "Ctrl + Alt + Del", "lock.shield"),
     ]
