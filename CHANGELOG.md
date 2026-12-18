@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 (unreleased)
+## 1.0.1 (2026-12-18)
 
 ### Security
 - **Virtual display integrity.** The bundled Zako VDD zip is checked against its pinned SHA-256 (the digest
