@@ -9,6 +9,7 @@ pub mod capture;
 pub mod config;
 pub mod convert;
 pub mod desktop;
+pub mod pairing;
 pub mod paths;
 pub mod service;
 pub mod sys;

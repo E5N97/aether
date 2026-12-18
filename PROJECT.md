@@ -22,7 +22,7 @@ Two things matter equally:
 - Hardware encode and decode end to end. Zero CPU copies in the video hot path.
 - Default renderer: **Air Protocol** (`AVSampleBufferDisplayLayer`, hardware overlay path). Metal (from `CVMetalTextureCache`) is the fallback.
 - Magic Keyboard, trackpad and touch fidelity. (Apple Pencil is planned.)
-- Direct peer-to-peer: LAN when both devices share a network, Tailscale otherwise. (Tailnet identity checks and TLS key pinning are designed in §8.1 but not implemented yet; the client trusts the address it was given.)
+- Direct peer-to-peer: LAN when both devices share a network, Tailscale otherwise. Devices must be paired: the PC approves each new device once (§8.1), and each device pins the PC's key.
 - A small, clean codebase with none of the game-streaming extras.
 
 ## 2. Non-goals
@@ -101,7 +101,7 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
 - **Session.** Full-bleed video. The Orb sits in one corner.
   - **Control Bar** (morphs from the Orb): display, input, keyboard, clipboard, quality, HUD, disconnect.
   - **Latency HUD**: a glass pill with 5-second averages (an AIR badge when the Air Protocol renderer is active); the statistics panel adds per-stage detail and a rating.
-- **Pairing.** Not built. The original idea (auto-discovery over Tailscale plus a matching emoji fingerprint) remains a goal.
+- **Pairing.** The first connection from a device opens an Approve / Deny prompt on the PC. The iPad shows a six-digit code that the prompt also shows; matching codes mean nobody sits between them. The tray's Paired devices menu removes a device. If a paired PC later answers with another key, the session card says so and offers Pair Again; the library marks the host "Not trusted". (Tailnet auto-discovery is still a goal.)
 - **Settings.** A standard grouped `Form`: Display ▸ Renderer, Input ▸ Share Clipboard with PC, Pointer Speed, and so on.
 
 ### Shortcuts while streaming
@@ -160,7 +160,12 @@ Input via `CGEvent`, clipboard via `NSPasteboard`. `CGVirtualDisplay` for virtua
 
 ### 8.1 Transport
 - QUIC (Quinn on both ends), TLS 1.3, ALPN `aether/1`, BBR congestion control. Default port UDP 9777, dual-stack IPv6/IPv4.
-- Self-signed host certificate. **Not yet implemented**: SPKI pinning after pairing and the tailnet `WhoIs` check. The client currently skips certificate verification and relies on the LAN/Tailscale path.
+- **Identities.** The host keeps a P-256 key in `host-key.der` in its data directory and issues itself a self-signed certificate from it at every start. Each device makes its own key on first launch and keeps it in the Keychain (`AfterFirstUnlockThisDeviceOnly`), then presents it as a client certificate (mutual TLS). Both sides are identified by the **SHA-256 of their public key (SPKI)**, so a re-issued certificate keeps its fingerprint.
+- **Who may connect.** The host offers client authentication but does not require it at the TLS level, so an unpaired or old device still completes the handshake. It then checks the device's fingerprint against `paired-devices.json`. Unknown devices get only a probe answer with the PC's name (no addresses, MACs, displays or OS). A session request from one starts pairing: `PairResponse{pending}` goes to the device, and the PC shows the prompt (one at a time; 2-minute timeout; a denied device waits 30 s before it may ask again). On approval the device is added and gets `PairResponse{accepted}`, then `VideoConfig`. An unknown device never takes over a running session. A device without a key, such as the 0.1.0 app, is refused with "update the app".
+- **Pairing code.** Six digits from `SHA-256("aether-pair-v1" ‖ host SPKI hash ‖ device SPKI hash)`, which each side computes from the keys it saw in the handshake.
+- **Host pinning.** After the first session the device saves the host's fingerprint per saved host. Every later connection and probe insists on it. A mismatch fails the handshake before anything is sent: `AETHER_EVENT_HOST_CHANGED` for a session, -2 from `aether_probe`. The first connection to a host is trust-on-first-use, confirmed by the code when the PC asks for approval.
+- **Files.** For the service and elevated hosts, `%ProgramData%\Aether` gets a protected DACL: SYSTEM and Administrators have full control, Users can read. The key and device list are SYSTEM and Administrators only. The host reads them only from its own data directory, never from a fallback, so a standard user can't plant a device list. A host running as a standard user keeps its own key and list in `%LOCALAPPDATA%\Aether`, so devices see a different identity there. `AETHER_DATA_DIR` overrides the folder, for test hosts.
+- **Not yet**: the tailnet `WhoIs` check.
 - Streams: reliable streams for control (protobuf, length-prefixed), input and clipboard. Video and audio use QUIC **DATAGRAM** frames.
 - Bitrate: **auto-negotiated** at connect from resolution × refresh (≈ 0.12 bits per pixel), doubled on LAN (cap 250 Mbit/s), or fixed from the tray. FEC is fixed at 30% (minimum 4 parity shards). True runtime-adaptive bitrate and adaptive FEC are planned.
 
@@ -192,7 +197,7 @@ Input via `CGEvent`, clipboard via `NSPasteboard`. `CGVirtualDisplay` for virtua
 `Hello`, `PairRequest`, `PairResponse`, `SessionStart`, `VideoConfig`, `KeyframeRequest`,
 `InputEvent`, `ClipboardUpdate`, `AudioConfig`, `StatsReport`, `Disconnect`.
 Each message is wrapped in an `Envelope` that carries `protocol_version`.
-(Check `aether.proto` for the current set; pairing messages are defined but unused.)
+(Check `aether.proto` for the current set. `PairResponse` and `HostInfo.paired` carry pairing, see §8.1; `PairRequest` is reserved.)
 
 ### 8.4 Input events
 Key down/up (HID usage + modifiers + optional text) · pointer move (absolute/relative), buttons,
@@ -262,7 +267,7 @@ panel's own scan-out and pixel response.
 | **M1** | Windows host: DXGI capture → AMF HEVC → QUIC datagrams, CLI loopback receiver | ✅ |
 | **M2** | iPad: QUIC → VideoToolbox → Air Protocol / Metal, latency HUD | ✅ runs on device |
 | **M3** | Input (keyboard, pointer lock, touch), clipboard, audio, Ctrl+Alt+Del, Wake-on-LAN, Windows service, installer | ✅ |
-| **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | Glass UI ✅, pairing not built |
+| **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | ✅ (pairing with approval on the PC and key pinning; tailnet discovery later) |
 | **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | planned |
 | Later | Pencil, AV1, file drag-drop, HDR/EDR, controllers, macOS host (NSPasteboard clipboard etc.), multi-window, code signing | |
 

@@ -18,6 +18,7 @@ use aether_protocol::control::{pb, Msg};
 use aether_protocol::{audio, Reassembler};
 use anyhow::{bail, Context, Result};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -34,6 +35,11 @@ pub struct Config {
     pub loss: Option<LossSim>,
     /// Resolution the client wants; zero = the host display as it is.
     pub mode: Mode,
+    /// This device's key, presented to the host. Without one the host cannot pair the device.
+    pub identity: Option<Arc<transport::Identity>>,
+    /// The host's fingerprint saved at pairing: any other host key is refused
+    /// ([`Event::Closed`] with `host_key_changed`). None for a host not paired yet.
+    pub pin: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -52,6 +58,8 @@ pub struct Probe {
     pub rtt: Duration,
     /// Name, OS, every address the host can be reached on. `None` from hosts older than HostInfo.
     pub info: Option<pb::HostInfo>,
+    /// The host's key fingerprint (SHA-256 of its public key).
+    pub fingerprint: Option<[u8; 32]>,
 }
 
 /// One complete access unit (Annex-B), valid only for the duration of the callback.
@@ -87,11 +95,15 @@ pub struct Stats {
 
 pub enum Event<'a> {
     Connected { fingerprint: String, max_datagram: usize },
+    /// The host does not know this device yet and is asking someone at the PC to approve it.
+    /// `code` (six digits, "123 456") is on the PC's prompt too; show it.
+    Pairing { code: String },
     Video(&'a pb::VideoConfig),
     /// Once a second.
     Stats(Stats),
-    /// Final event. The session thread exits after it.
-    Closed { reason: String, error: bool },
+    /// Final event. The session thread exits after it. `host_key_changed`: the host presented a
+    /// key other than the pinned one (its fingerprint); nothing was sent to it.
+    Closed { reason: String, error: bool, host_key_changed: Option<[u8; 32]> },
 }
 
 pub trait Handler: Send + 'static {
@@ -140,11 +152,11 @@ impl Session {
                     Ok(rt) => rt.block_on(run(cfg, &mut h, rx, &mut stats)),
                     Err(e) => Err(e.into()),
                 };
-                let (reason, error) = match result {
-                    Ok(()) => ("disconnected".to_string(), false),
-                    Err(e) => (format!("{e:#}"), true),
+                let (reason, error, host_key_changed) = match result {
+                    Ok(()) => ("disconnected".to_string(), false, None),
+                    Err(e) => (format!("{e:#}"), true, e.downcast_ref::<transport::HostKeyChanged>().map(|k| k.seen)),
                 };
-                h.event(Event::Closed { reason, error });
+                h.event(Event::Closed { reason, error, host_key_changed });
                 stats
             })
             .expect("spawn aether-net thread");
@@ -197,14 +209,17 @@ impl Drop for Session {
 /// Is a host up? Completes a QUIC handshake, asks for [`pb::HostInfo`] (a `Hello` with
 /// `probe` set), then closes with [`aether_protocol::PROBE_CLOSE_CODE`]. Blocking; does not
 /// disturb a live session.
-pub fn probe(addr: &str, timeout: Duration) -> Result<Probe> {
+///
+/// `identity`: this device's key (a paired device gets the host's full details; others only its
+/// name). `pin`: the host's saved fingerprint; another key fails with
+/// [`transport::HostKeyChanged`] (downcast the error).
+pub fn probe(addr: &str, timeout: Duration, identity: Option<&transport::Identity>, pin: Option<[u8; 32]>) -> Result<Probe> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async {
         let addr = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
-        let client = transport::client()?;
-        let conn = tokio::time::timeout(timeout, client.endpoint.connect(addr, "aether")?)
-            .await
-            .context("no answer")??;
+        let client = transport::client(identity, pin)?;
+        let conn = connect(&client, addr, timeout).await?;
+        let fingerprint = *client.verifier.seen.lock().unwrap();
         let rtt = conn.rtt();
         let info = tokio::time::timeout(timeout.min(Duration::from_millis(800)), async {
             let (mut send, mut recv) = conn.open_bi().await?;
@@ -220,7 +235,7 @@ pub fn probe(addr: &str, timeout: Duration) -> Result<Probe> {
         .flatten();
         conn.close(aether_protocol::PROBE_CLOSE_CODE.into(), b"probe");
         let _ = tokio::time::timeout(Duration::from_millis(50), client.endpoint.wait_idle()).await;
-        Ok(Probe { rtt, info })
+        Ok(Probe { rtt, info, fingerprint })
     })
 }
 
@@ -229,6 +244,19 @@ fn raise_priority() {
     #[cfg(target_vendor = "apple")]
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
+
+/// QUIC + TLS handshake. A host whose key is not the pinned one fails with
+/// [`transport::HostKeyChanged`], not a generic TLS error.
+async fn connect(client: &transport::Client, addr: SocketAddr, timeout: Duration) -> Result<aether_host_core::quinn::Connection> {
+    match tokio::time::timeout(timeout, client.endpoint.connect(addr, "aether")?).await {
+        Ok(Ok(c)) => Ok(c),
+        Ok(Err(e)) => match client.verifier.mismatch() {
+            Some(seen) => Err(transport::HostKeyChanged { seen }.into()),
+            None => Err(anyhow::Error::from(e).context(format!("connect to {addr}"))),
+        },
+        Err(_) => bail!("no answer from {addr}"),
     }
 }
 
@@ -247,12 +275,10 @@ async fn resolve(addr: &str) -> Result<SocketAddr> {
 
 async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedReceiver<Cmd>, stats: &mut Stats) -> Result<()> {
     let addr = resolve(&cfg.addr).await?;
-    let client = transport::client()?;
-    let conn = tokio::time::timeout(Duration::from_secs(8), client.endpoint.connect(addr, "aether")?)
-        .await
-        .with_context(|| format!("no answer from {addr}"))?
-        .with_context(|| format!("connect to {addr}"))?;
-    let fingerprint = client.verifier.seen.lock().unwrap().map(|f| transport::fingerprint_hex(&f)).unwrap_or_default();
+    let client = transport::client(cfg.identity.as_deref(), cfg.pin)?;
+    let conn = connect(&client, addr, Duration::from_secs(8)).await?;
+    let host_fp = *client.verifier.seen.lock().unwrap();
+    let fingerprint = host_fp.map(|f| transport::fingerprint_hex(&f)).unwrap_or_default();
     h.event(Event::Connected { fingerprint, max_datagram: conn.max_datagram_size().unwrap_or(0) });
 
     let (mut send, mut recv) = conn.open_bi().await?;
@@ -272,10 +298,32 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
         only_display: cfg.mode.only_display,
         ..Default::default()
     })).await?;
-    let vc = match tokio::time::timeout(Duration::from_secs(10), ctl::read(&mut recv)).await.context("host did not start the stream")?? {
-        Msg::VideoConfig(vc) => vc,
-        Msg::Disconnect(d) => bail!("host refused: {}", d.reason),
-        _ => bail!("unexpected first message from host"),
+    // A paired device gets VideoConfig at once. An unknown one first hears that the PC is asking
+    // for approval (PairResponse pending), then accepted, then VideoConfig; or Disconnect.
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut pairing = false;
+    let vc = loop {
+        let msg = match tokio::time::timeout_at(deadline, ctl::read(&mut recv)).await {
+            Ok(m) => m?,
+            Err(_) if pairing => bail!("nobody approved this device on the PC in time"),
+            Err(_) => bail!("host did not start the stream"),
+        };
+        match msg {
+            Msg::VideoConfig(vc) => break vc,
+            Msg::PairResponse(p) if p.pending && !pairing => {
+                pairing = true;
+                // The PC's prompt times out after 2 minutes.
+                deadline = tokio::time::Instant::now() + Duration::from_secs(150);
+                let code = match (&host_fp, &cfg.identity) {
+                    (Some(host), Some(me)) => transport::pairing_code(host, &me.fingerprint),
+                    _ => String::new(),
+                };
+                h.event(Event::Pairing { code });
+            }
+            Msg::PairResponse(_) => {}
+            Msg::Disconnect(d) => bail!("host refused: {}", d.reason),
+            _ => bail!("unexpected first message from host"),
+        }
     };
     stats.width = vc.width;
     stats.height = vc.height;

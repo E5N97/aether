@@ -16,8 +16,14 @@ fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Aether"))
 }
 
-/// This process's data directory (created on first use).
+/// This process's data directory (created on first use). `AETHER_DATA_DIR` overrides it (tests:
+/// a second host on another port with its own key and paired devices).
 pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("AETHER_DATA_DIR") {
+        let d = PathBuf::from(d);
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
     let dir = if crate::sys::is_elevated() { program_data().or_else(local_app_data) } else { local_app_data().or_else(program_data) }
         .unwrap_or_else(|| std::env::temp_dir().join("Aether"));
     let _ = std::fs::create_dir_all(&dir);

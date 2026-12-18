@@ -78,13 +78,116 @@ fn endpoint(bind: SocketAddr, server: Option<ServerConfig>) -> Result<Endpoint> 
     Ok(Endpoint::new(EndpointConfig::default(), server, socket, Arc::new(quinn::TokioRuntime))?)
 }
 
-/// SHA-256 of a certificate (shown to the user for pairing; pinned after pairing).
-pub fn fingerprint(cert: &[u8]) -> [u8; 32] {
-    ring::digest::digest(&ring::digest::SHA256, cert).as_ref().try_into().unwrap()
+/// SHA-256 of some bytes.
+pub fn sha256(b: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, b).as_ref().try_into().unwrap()
 }
 
 pub fn fingerprint_hex(fp: &[u8]) -> String {
     fp.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Parse a 64-character hex fingerprint.
+pub fn parse_fingerprint(hex: &str) -> Option<[u8; 32]> {
+    let hex = hex.trim();
+    if hex.len() != 64 || !hex.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// One DER element: (tag, content, the whole element, what follows it).
+fn der_next(b: &[u8]) -> Option<(u8, &[u8], &[u8], &[u8])> {
+    let (&tag, rest) = b.split_first()?;
+    let (&l0, mut rest) = rest.split_first()?;
+    let len = if l0 < 0x80 {
+        l0 as usize
+    } else {
+        let n = (l0 & 0x7f) as usize;
+        if n == 0 || n > 4 || rest.len() < n {
+            return None;
+        }
+        let len = rest[..n].iter().fold(0usize, |a, &x| (a << 8) | x as usize);
+        rest = &rest[n..];
+        len
+    };
+    if rest.len() < len {
+        return None;
+    }
+    let header = b.len() - rest.len();
+    Some((tag, &rest[..len], &b[..header + len], &rest[len..]))
+}
+
+/// The SubjectPublicKeyInfo of an X.509 certificate (DER), found by walking the TBSCertificate:
+/// [0] version, serial, signature algorithm, issuer, validity, subject, then the key.
+pub fn cert_spki(cert: &[u8]) -> Option<&[u8]> {
+    let (0x30, cert, _, _) = der_next(cert)? else { return None };
+    let (0x30, tbs, _, _) = der_next(cert)? else { return None };
+    let mut rest = tbs;
+    let (tag, _, _, r) = der_next(rest)?;
+    if tag == 0xa0 {
+        rest = r; // explicit version
+    }
+    for want in [0x02, 0x30, 0x30, 0x30, 0x30] {
+        let (tag, _, _, r) = der_next(rest)?;
+        if tag != want {
+            return None;
+        }
+        rest = r;
+    }
+    let (0x30, _, spki, _) = der_next(rest)? else { return None };
+    Some(spki)
+}
+
+/// A device's or host's identity fingerprint: SHA-256 of its certificate's public key (SPKI).
+/// Unlike a hash of the whole certificate it stays the same when the certificate is re-issued
+/// from the same key, which happens on every start.
+pub fn cert_fingerprint(cert: &[u8]) -> Option<[u8; 32]> {
+    cert_spki(cert).map(sha256)
+}
+
+/// The short code both screens show while a device is being paired. Both sides compute it from
+/// the two public keys they saw in the handshake, so a matching code means nobody sits between
+/// them. Six digits, "123 456".
+pub fn pairing_code(host: &[u8; 32], client: &[u8; 32]) -> String {
+    let mut b = Vec::with_capacity(14 + 64);
+    b.extend_from_slice(b"aether-pair-v1");
+    b.extend_from_slice(host);
+    b.extend_from_slice(client);
+    let d = sha256(&b);
+    let n = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000;
+    format!("{:03} {:03}", n / 1000, n % 1000)
+}
+
+/// A long-lived key (PKCS#8 DER, ECDSA P-256) and a self-signed certificate made from it.
+/// The host keeps its key in its data directory; a device keeps its own in the Keychain.
+pub struct Identity {
+    key: Vec<u8>,
+    cert: CertificateDer<'static>,
+    pub fingerprint: [u8; 32],
+}
+
+impl Identity {
+    /// A new private key, PKCS#8 DER. Store it; [`Identity::from_pkcs8`] loads it.
+    pub fn generate_key() -> Result<Vec<u8>> {
+        Ok(rcgen::KeyPair::generate()?.serialize_der())
+    }
+
+    pub fn from_pkcs8(key: &[u8], name: &str) -> Result<Identity> {
+        let kp = rcgen::KeyPair::try_from(key).context("load key")?;
+        let cert = rcgen::CertificateParams::new(vec![name.to_string()])?.self_signed(&kp)?;
+        let cert = CertificateDer::from(cert.der().to_vec());
+        let fingerprint = cert_fingerprint(&cert).context("certificate without a public key")?;
+        Ok(Identity { key: key.to_vec(), cert, fingerprint })
+    }
+
+    fn key_der(&self) -> PrivateKeyDer<'static> {
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.clone()))
+    }
 }
 
 pub struct Server {
@@ -92,42 +195,59 @@ pub struct Server {
     pub cert_fingerprint: [u8; 32],
 }
 
-/// Host endpoint with a self-signed certificate. (Persistent identity + pinning arrive with
-/// pairing; for now a fresh key per run.)
-pub fn server(bind: SocketAddr) -> Result<Server> {
-    let ck = rcgen::generate_simple_self_signed(vec!["aether".into()])?;
-    let cert = CertificateDer::from(ck.cert.der().to_vec());
-    let fp = fingerprint(&cert);
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()));
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+/// Host endpoint. Devices present their own certificate (mutual TLS); it is optional at the TLS
+/// level so an unknown or old device can still ask to pair or check that the host is up, and the
+/// host decides per connection ([`peer_fingerprint`] against its list of paired devices).
+pub fn server(bind: SocketAddr, identity: &Identity) -> Result<Server> {
+    let provider = provider();
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key)?;
+        .with_client_cert_verifier(Arc::new(DeviceCertVerifier { provider }))
+        .with_single_cert(vec![identity.cert.clone()], identity.key_der())?;
     tls.alpn_protocols = vec![aether_protocol::ALPN.to_vec()];
     let mut cfg = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     cfg.transport_config(transport_config());
-    Ok(Server { endpoint: endpoint(bind, Some(cfg))?, cert_fingerprint: fp })
+    Ok(Server { endpoint: endpoint(bind, Some(cfg))?, cert_fingerprint: identity.fingerprint })
 }
 
-/// Accepts any certificate but records its fingerprint, so a caller can compare it against a
-/// pinned value. Used by the test receiver until pairing exists — never by a shipping client.
+/// The fingerprint of the certificate the device presented, if any. The TLS handshake has
+/// already proved the device holds its key.
+pub fn peer_fingerprint(conn: &quinn::Connection) -> Option<[u8; 32]> {
+    let any = conn.peer_identity()?;
+    let certs = any.downcast_ref::<Vec<CertificateDer<'static>>>()?;
+    cert_fingerprint(certs.first()?)
+}
+
+/// Accepts any self-signed device certificate whose key signs the handshake: who may connect is
+/// decided after the handshake, from the key's fingerprint. Devices have no CA.
 #[derive(Debug)]
-pub struct RecordingVerifier {
-    pub seen: Mutex<Option<[u8; 32]>>,
+pub struct DeviceCertVerifier {
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
-impl rustls::client::danger::ServerCertVerifier for RecordingVerifier {
-    fn verify_server_cert(
+impl rustls::server::danger::ClientCertVerifier for DeviceCertVerifier {
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        false
+    }
+
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
         &self,
         end_entity: &CertificateDer<'_>,
         _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
         _: UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        *self.seen.lock().unwrap() = Some(fingerprint(end_entity));
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+        match cert_fingerprint(end_entity) {
+            Some(_) => Ok(rustls::server::danger::ClientCertVerified::assertion()),
+            None => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)),
+        }
     }
 
     fn verify_tls12_signature(
@@ -153,18 +273,105 @@ impl rustls::client::danger::ServerCertVerifier for RecordingVerifier {
     }
 }
 
-pub struct Client {
-    pub endpoint: Endpoint,
-    pub verifier: Arc<RecordingVerifier>,
+/// The client's check of the host. With a pin (the host's fingerprint saved when it was paired)
+/// any other key is refused: [`HostVerifier::mismatch`] then says what was seen. Without one
+/// (first connection to a host) any key is accepted and recorded, and the pairing code shown on
+/// both screens is what confirms it.
+#[derive(Debug)]
+pub struct HostVerifier {
+    pin: Option<[u8; 32]>,
+    pub seen: Mutex<Option<[u8; 32]>>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
-pub fn client() -> Result<Client> {
-    let verifier = Arc::new(RecordingVerifier { seen: Mutex::new(None), provider: provider() });
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+impl HostVerifier {
+    pub fn new(pin: Option<[u8; 32]>) -> HostVerifier {
+        HostVerifier { pin, seen: Mutex::new(None), provider: provider() }
+    }
+
+    /// The host presented a key other than the pinned one: that key's fingerprint.
+    pub fn mismatch(&self) -> Option<[u8; 32]> {
+        let seen = (*self.seen.lock().unwrap())?;
+        self.pin.is_some_and(|p| p != seen).then_some(seen)
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for HostVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let fp = cert_fingerprint(end_entity).ok_or(rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+        *self.seen.lock().unwrap() = Some(fp);
+        match self.pin {
+            Some(pin) if pin != fp => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure)),
+            _ => Ok(rustls::client::danger::ServerCertVerified::assertion()),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::PeerIncompatible(rustls::PeerIncompatible::Tls12NotOffered))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The host's key is not the one pinned for it: someone else answered at that address, or the
+/// host was reinstalled. The device must not connect until the user re-pairs.
+#[derive(Debug, Clone)]
+pub struct HostKeyChanged {
+    pub seen: [u8; 32],
+}
+
+impl std::fmt::Display for HostKeyChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the host's identity has changed (it now presents key {}…); not connecting until it is paired again",
+            &fingerprint_hex(&self.seen)[..16]
+        )
+    }
+}
+
+impl std::error::Error for HostKeyChanged {}
+
+pub struct Client {
+    pub endpoint: Endpoint,
+    pub verifier: Arc<HostVerifier>,
+}
+
+/// Client endpoint. `identity`: this device's key, presented to the host (no identity: the host
+/// treats the device as unpaired). `pin`: the host's fingerprint saved at pairing.
+pub fn client(identity: Option<&Identity>, pin: Option<[u8; 32]>) -> Result<Client> {
+    let verifier = Arc::new(HostVerifier::new(pin));
+    let builder = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
-        .with_custom_certificate_verifier(verifier.clone())
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(verifier.clone());
+    let mut tls = match identity {
+        Some(id) => builder.with_client_auth_cert(vec![id.cert.clone()], id.key_der())?,
+        None => builder.with_no_client_auth(),
+    };
     tls.alpn_protocols = vec![aether_protocol::ALPN.to_vec()];
     let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     cfg.transport_config(transport_config());
@@ -173,4 +380,133 @@ pub fn client() -> Result<Client> {
     let mut ep = endpoint("[::]:0".parse().unwrap(), None).or_else(|_| endpoint("0.0.0.0:0".parse().unwrap(), None))?;
     ep.set_default_client_config(cfg);
     Ok(Client { endpoint: ep, verifier })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::client::danger::ServerCertVerifier;
+
+    fn identity() -> Identity {
+        Identity::from_pkcs8(&Identity::generate_key().unwrap(), "test").unwrap()
+    }
+
+    #[test]
+    fn spki_matches_the_key() {
+        let key = Identity::generate_key().unwrap();
+        let kp = rcgen::KeyPair::try_from(key.as_slice()).unwrap();
+        let id = Identity::from_pkcs8(&key, "aether").unwrap();
+        assert_eq!(cert_spki(&id.cert).unwrap(), kp.public_key_der().as_slice());
+        assert_eq!(id.fingerprint, sha256(&kp.public_key_der()));
+    }
+
+    #[test]
+    fn fingerprint_survives_a_new_certificate() {
+        let key = Identity::generate_key().unwrap();
+        let a = Identity::from_pkcs8(&key, "aether").unwrap();
+        let b = Identity::from_pkcs8(&key, "aether").unwrap();
+        assert_ne!(a.cert.as_ref(), b.cert.as_ref(), "certificates differ (serial)");
+        assert_eq!(a.fingerprint, b.fingerprint);
+        assert_ne!(a.fingerprint, identity().fingerprint);
+    }
+
+    #[test]
+    fn bad_der_is_rejected() {
+        assert!(cert_spki(&[]).is_none());
+        assert!(cert_spki(&[0x30, 0x82, 0xff]).is_none());
+        assert!(cert_spki(&[0x30, 0x03, 0x02, 0x01, 0x00]).is_none());
+        let id = identity();
+        assert!(cert_spki(&id.cert[..id.cert.len() - 10]).is_none());
+        assert!(Identity::from_pkcs8(b"not a key", "x").is_err());
+    }
+
+    #[test]
+    fn fingerprint_hex_round_trip() {
+        let id = identity();
+        assert_eq!(parse_fingerprint(&fingerprint_hex(&id.fingerprint)), Some(id.fingerprint));
+        assert_eq!(parse_fingerprint("zz"), None);
+        assert_eq!(parse_fingerprint(&"g".repeat(64)), None);
+    }
+
+    #[test]
+    fn pairing_code_is_six_digits_and_order_matters() {
+        let (h, c) = (identity().fingerprint, identity().fingerprint);
+        let code = pairing_code(&h, &c);
+        assert_eq!(code.len(), 7);
+        assert!(code.chars().enumerate().all(|(i, ch)| if i == 3 { ch == ' ' } else { ch.is_ascii_digit() }));
+        assert_eq!(code, pairing_code(&h, &c));
+        assert_ne!(pairing_code(&h, &c), pairing_code(&c, &h));
+    }
+
+    fn check(v: &HostVerifier, id: &Identity) -> bool {
+        v.verify_server_cert(&id.cert, &[], &ServerName::try_from("aether").unwrap(), &[], UnixTime::now()).is_ok()
+    }
+
+    #[test]
+    fn host_verifier_without_pin_records() {
+        let id = identity();
+        let v = HostVerifier::new(None);
+        assert!(check(&v, &id));
+        assert_eq!(*v.seen.lock().unwrap(), Some(id.fingerprint));
+        assert_eq!(v.mismatch(), None);
+    }
+
+    #[test]
+    fn host_verifier_pin_accepts_same_key_refuses_other() {
+        let key = Identity::generate_key().unwrap();
+        let host = Identity::from_pkcs8(&key, "aether").unwrap();
+        let v = HostVerifier::new(Some(host.fingerprint));
+        // Same key, newly issued certificate (as after a host restart): accepted.
+        assert!(check(&v, &Identity::from_pkcs8(&key, "aether").unwrap()));
+        assert_eq!(v.mismatch(), None);
+        let other = identity();
+        let v = HostVerifier::new(Some(host.fingerprint));
+        assert!(!check(&v, &other));
+        assert_eq!(v.mismatch(), Some(other.fingerprint));
+    }
+
+    #[test]
+    fn device_verifier_needs_a_parsable_cert() {
+        use rustls::server::danger::ClientCertVerifier;
+        let v = DeviceCertVerifier { provider: provider() };
+        assert!(!v.client_auth_mandatory(), "unpaired devices still reach the host");
+        assert!(v.verify_client_cert(&identity().cert, &[], UnixTime::now()).is_ok());
+        assert!(v.verify_client_cert(&CertificateDer::from(vec![0x30, 0x00]), &[], UnixTime::now()).is_err());
+    }
+
+    /// Full handshakes over loopback: the host sees the device's fingerprint; a pinned client
+    /// refuses a host with another key.
+    #[test]
+    fn mutual_tls_over_quic() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let host = identity();
+            let device = identity();
+            let srv = server("127.0.0.1:0".parse().unwrap(), &host).unwrap();
+            let addr = srv.endpoint.local_addr().unwrap();
+            let ep = srv.endpoint.clone();
+            let accept = tokio::spawn(async move {
+                let mut seen = vec![];
+                for _ in 0..3 {
+                    let Ok(c) = ep.accept().await.unwrap().await else { continue };
+                    seen.push(peer_fingerprint(&c));
+                }
+                seen
+            });
+            // Paired device with the right pin.
+            let c = client(Some(&device), Some(host.fingerprint)).unwrap();
+            let conn = c.endpoint.connect(addr, "aether").unwrap().await.unwrap();
+            assert_eq!(*c.verifier.seen.lock().unwrap(), Some(host.fingerprint));
+            // A device without an identity still connects (it can only ask to pair).
+            let c2 = client(None, None).unwrap();
+            let conn2 = c2.endpoint.connect(addr, "aether").unwrap().await.unwrap();
+            conn.close(0u32.into(), b"");
+            conn2.close(0u32.into(), b"");
+            // Pinned to another key: refused, and the mismatch is reported.
+            let c3 = client(Some(&device), Some(identity().fingerprint)).unwrap();
+            assert!(c3.endpoint.connect(addr, "aether").unwrap().await.is_err());
+            assert_eq!(c3.verifier.mismatch(), Some(host.fingerprint));
+            assert_eq!(accept.await.unwrap(), vec![Some(device.fingerprint), None]);
+        });
+    }
 }
