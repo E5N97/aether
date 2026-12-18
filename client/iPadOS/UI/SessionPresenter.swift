@@ -23,7 +23,16 @@ final class SessionHostingController: UIHostingController<AnyView> {
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // A rebuild asked for while the session opens is lost the first time in an app's life (the
+        // menu bar came up empty until Full Screen was toggled once): ask again once it settles.
+        Self.rebuildMenus()
+        for delay in [0.4, 1.2] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { Self.rebuildMenus() }
+        }
+    }
+    private static func rebuildMenus() {
         UIMenuSystem.main.setNeedsRebuild()
+        UIMenuSystem.main.setNeedsRevalidate()
     }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
