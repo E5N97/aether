@@ -433,8 +433,10 @@ async fn bench(enc: EncodeArgs, seconds: u64) -> Result<()> {
             _ = tokio::time::sleep_until(deadline) => break,
         }
     }
+    let (dwm, merged) = (p.dwm_frames.load(Ordering::Relaxed), p.dwm_merged.load(Ordering::Relaxed));
     drop(p);
-    println!("\n{frames} frames ({:.1} fps), {keys} keyframes, {:.1} Mbit/s", frames as f64 / seconds as f64, bytes as f64 * 8.0 / seconds as f64 / 1e6);
+    println!("\nDWM frames {dwm}, merged away before encode {merged} ({:.1}%)", merged as f64 * 100.0 / dwm.max(1) as f64);
+    println!("{frames} frames ({:.1} fps), {keys} keyframes, {:.1} Mbit/s", frames as f64 / seconds as f64, bytes as f64 * 8.0 / seconds as f64 / 1e6);
     println!("present→converted  {}", cap.summary());
     println!("converted→encoded  {}", encd.summary());
     println!("present→encoded    {}", total.summary());

@@ -3,7 +3,7 @@
 //! runtime; hands finished access units over a bounded channel (newest wins when full).
 
 use crate::{amf, capture, clock, convert, cursor, display};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -43,6 +43,10 @@ pub struct Pipeline {
     pub force_idr: Arc<AtomicBool>,
     /// Draw the PC cursor into the video (the client has locked its pointer and shows none).
     pub draw_cursor: Arc<AtomicBool>,
+    /// Desktop frames DWM presented (as Desktop Duplication counted them) and how many of them
+    /// were merged into a later one because the media thread was busy: frames lost before encode.
+    pub dwm_frames: Arc<AtomicU64>,
+    pub dwm_merged: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -70,6 +74,9 @@ impl Pipeline {
         let force_idr = Arc::new(AtomicBool::new(true));
         let draw_cursor = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
+        let dwm_frames = Arc::new(AtomicU64::new(0));
+        let dwm_merged = Arc::new(AtomicU64::new(0));
+        let (df, dm) = (dwm_frames.clone(), dwm_merged.clone());
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
 
         let (fi, st, w, h, fps) = (force_idr.clone(), stop.clone(), info.width, info.height, info.fps);
@@ -85,7 +92,7 @@ impl Pipeline {
                     let enc = amf::Encoder::new(&gpu.device, amf::EncoderConfig { codec: cfg.codec, width: w, height: h, fps, bitrate_bps: cfg.bitrate_bps })?;
                     Ok((gpu, cap, conv, enc))
                 };
-                let (gpu, mut cap, mut conv, mut enc) = match setup() {
+                let (gpu, mut cap, mut conv, enc) = match setup() {
                     Ok(v) => {
                         let _ = ready_tx.send(Ok(()));
                         v
@@ -112,7 +119,51 @@ impl Pipeline {
                 let mut drag_hidden = false; // last encoded frame left our cursor out for a drag
                 let mut pointer_visible = false;
                 let mut drawn = false; // was the cursor in the last encoded frame?
-                let mut bitstream = Vec::with_capacity(1 << 20);
+                // Encoding is pipelined: this thread captures, converts and submits; a collector
+                // thread waits for VCN's output and hands it on. At 2752×2064 VCN needs ~12 ms a
+                // frame; waiting for each AU here (capture → convert → encode → capture …) left
+                // ~1 ms of slack at 60 fps, so any frame that landed while the thread was busy
+                // was merged into the next one by Desktop Duplication and lost. Now the next
+                // frame is captured and converted while the previous one is still encoding.
+                // The channel holds one waiting submission: at most two frames in flight, which
+                // the converter's ring of three textures covers.
+                let enc = Arc::new(enc);
+                // AETHER_SERIAL_ENCODE=1: wait for each AU before capturing the next (the old behaviour; for A/B runs).
+                let serial = std::env::var_os("AETHER_SERIAL_ENCODE").is_some();
+                let done = Arc::new(AtomicU64::new(0));
+                let mut submitted = 0u64;
+                let (meta_tx, meta_rx) = std::sync::mpsc::sync_channel::<(u64, u64, bool)>(1);
+                let collector = {
+                    let (enc, fi, done) = (enc.clone(), fi.clone(), done.clone());
+                    let pin = cfg.pin_ccd0;
+                    let mut bits = Vec::with_capacity(1 << 20);
+                    std::thread::Builder::new().name("aether-collect".into()).spawn(move || {
+                        boost_current_thread(pin);
+                        for (capture_us, convert_done_us, idr) in meta_rx {
+                            match enc.collect(idr, &mut bits) {
+                                Ok(keyframe) => sink(EncodedFrame {
+                                    data: bits.clone(),
+                                    keyframe,
+                                    capture_us,
+                                    convert_done_us,
+                                    encode_done_us: clock::now_us(),
+                                }),
+                                Err(e) => {
+                                    eprintln!("encode: {e}");
+                                    fi.store(true, Ordering::Relaxed);
+                                }
+                            }
+                            done.fetch_add(1, Ordering::Release);
+                        }
+                    })
+                };
+                let collector = match collector {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("collector thread: {e}");
+                        return;
+                    }
+                };
                 let mut last_nv12 = None;
                 let mut last_sent = Instant::now();
                 let frame_ms = (1000 / fps).max(1);
@@ -151,7 +202,9 @@ impl Pipeline {
                         None => frame_ms,
                     };
                     let (nv12, capture_us) = match cap.next(wait_ms) {
-                        Ok(capture::Next::Frame { texture, present_qpc, pointer }) => {
+                        Ok(capture::Next::Frame { texture, present_qpc, pointer, accumulated }) => {
+                            df.fetch_add(accumulated.max(1) as u64, Ordering::Relaxed);
+                            dm.fetch_add(accumulated.saturating_sub(1) as u64, Ordering::Relaxed);
                             let t = match overlay.as_mut() {
                                 Some(ov) => {
                                     apply(&pointer, ov);
@@ -256,17 +309,17 @@ impl Pipeline {
                     }
                     let convert_done_us = clock::now_us();
                     let idr = fi.swap(false, Ordering::AcqRel);
-                    match enc.encode(&nv12, idr, &mut bitstream) {
-                        Ok(keyframe) => {
-                            let encode_done_us = clock::now_us();
+                    match enc.submit(&nv12, idr) {
+                        Ok(()) => {
                             last_sent = Instant::now();
-                            sink(EncodedFrame {
-                                data: bitstream.clone(),
-                                keyframe,
-                                capture_us,
-                                convert_done_us,
-                                encode_done_us,
-                            });
+                            // Blocks while two frames are already in flight.
+                            if meta_tx.send((capture_us, convert_done_us, idr)).is_err() {
+                                break; // collector gone
+                            }
+                            submitted += 1;
+                            while serial && done.load(Ordering::Acquire) < submitted {
+                                std::hint::spin_loop();
+                            }
                         }
                         Err(e) => {
                             eprintln!("encode: {e}");
@@ -275,10 +328,12 @@ impl Pipeline {
                     }
                     last_nv12 = Some(nv12);
                 }
+                drop(meta_tx);
+                let _ = collector.join();
             })?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, stop, thread: Some(thread) }),
+            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, dwm_frames, dwm_merged, stop, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e.into())

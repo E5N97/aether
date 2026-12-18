@@ -389,6 +389,14 @@ impl Encoder {
 
     /// Encode one NV12 texture. Blocks until VCN returns the access unit (Annex-B).
     pub fn encode(&mut self, nv12: &ID3D11Texture2D, force_idr: bool, out: &mut Vec<u8>) -> Result<bool, AmfError> {
+        self.submit(nv12, force_idr)?;
+        self.collect(force_idr, out)
+    }
+
+    /// Queue one NV12 texture on the encoder without waiting for its output. Pair every
+    /// successful `submit` with one `collect`, in order (no B-frames: output order = input order).
+    /// `submit` and `collect` may run on different threads.
+    pub fn submit(&self, nv12: &ID3D11Texture2D, force_idr: bool) -> Result<(), AmfError> {
         let p = match self.codec {
             Codec::H264 => &H264,
             Codec::Hevc => &HEVC,
@@ -417,9 +425,28 @@ impl Encoder {
 
             let comp = self.component.0;
             type FnSubmit = unsafe extern "system" fn(*mut c_void, *mut c_void) -> AmfResult;
-            check("SubmitInput", slot::<FnSubmit>(comp, COMPONENT_SUBMIT_INPUT)(comp, surf))?;
-            drop(surface);
+            // The encoder's input queue is shallow: when it is full the oldest frame is still on
+            // VCN. Wait for room (a collector thread is draining it) rather than fail.
+            let mut r = slot::<FnSubmit>(comp, COMPONENT_SUBMIT_INPUT)(comp, surf);
+            let mut tries = 0;
+            while r == AMF_INPUT_FULL && tries < 50 {
+                std::thread::sleep(std::time::Duration::from_micros(500));
+                r = slot::<FnSubmit>(comp, COMPONENT_SUBMIT_INPUT)(comp, surf);
+                tries += 1;
+            }
+            check("SubmitInput", r)
+        }
+    }
 
+    /// Wait for the oldest submitted frame's access unit. `force_idr`: what `submit` was told
+    /// (the answer if the driver does not report the picture type).
+    pub fn collect(&self, force_idr: bool, out: &mut Vec<u8>) -> Result<bool, AmfError> {
+        let p = match self.codec {
+            Codec::H264 => &H264,
+            Codec::Hevc => &HEVC,
+        };
+        unsafe {
+            let comp = self.component.0;
             type FnQuery = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> AmfResult;
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             while std::time::Instant::now() < deadline {
@@ -449,6 +476,10 @@ impl Encoder {
         }
     }
 }
+
+// AMF components are thread-safe: the SDK's own samples submit from one thread and query from another.
+unsafe impl Sync for Encoder {}
+unsafe impl Send for Encoder {}
 
 impl Drop for Encoder {
     fn drop(&mut self) {
