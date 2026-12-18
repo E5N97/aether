@@ -4,7 +4,7 @@ members = ["protocol", "host/core", "host/windows", "host/cli", "host/installer"
 # Planned: "host/macos"
 
 [workspace.package]
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.80"

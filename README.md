@@ -17,7 +17,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 [![GPUs: AMD · NVIDIA · Intel](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-**[⬇︎ Download Aether-Setup-1.0.4.exe](https://github.com/E5N97/aether/releases/latest)** ·
+**[⬇︎ Download Aether-Setup-1.0.5.exe](https://github.com/E5N97/aether/releases/latest)** ·
 [What's new](#new-in-10) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
@@ -74,7 +74,8 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
     <td width="33%" valign="top">
       <h4>🖥️ Virtual display in one click</h4>
       The installer sets up the Zako virtual display driver for you (certificate, device and driver), so the
-      PC can match the iPad's exact resolution and refresh rate.
+      PC can match the iPad's exact resolution and refresh rate. The driver and its certificate are checked
+      against pinned fingerprints first, and uninstalling can remove exactly what Setup added.
     </td>
   </tr>
   <tr>
@@ -141,13 +142,16 @@ discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 
 ## Install
 
-**Windows host.** Download **Aether-Setup-1.0.4.exe** from
+**Windows host.** Download **Aether-Setup-1.0.5.exe** from
 [Releases](https://github.com/E5N97/aether/releases/latest) and run it. The animated installer sets up:
 
 - the Aether service and tray app;
 - a firewall rule (private networks, UDP 9777);
-- the virtual display driver (optional, on by default);
-- a Start menu entry and an Apps & Features uninstaller.
+- the virtual display driver (optional, on by default; skipped if one is already installed);
+- a Start menu entry and an Apps & Features uninstaller, which can also remove the virtual display
+  driver Setup installed (off by default, and never what another app still uses).
+
+Run a newer installer over an older one to update; paired devices and settings stay.
 
 At the end it shows the PC's addresses to type into the app.
 
@@ -211,7 +215,7 @@ cargo build --release
 .\target\release\aether-host.exe recv 127.0.0.1:9777   # test receiver (--loss 2 --burst 3 simulates Wi-Fi)
 .\target\release\aether-host.exe bench -d 0            # local capture+encode latency
 .\target\release\aether-host.exe sessions --last 5     # recent session performance
-host\installer\build.ps1                               # Aether-Setup-1.0.4.exe
+host\installer\build.ps1                               # Aether-Setup-1.0.5.exe
 cargo test
 ```
 iPad client (Mac, from the repo root):
