@@ -273,6 +273,12 @@ final class StreamSession {
     @ObservationIgnored private var glanceSum = Glance()
     @ObservationIgnored private var glanceCount = 0
     @ObservationIgnored private var started = false
+    /// Counts connections: events still queued from an older one (it shares this pipeline) are
+    /// ignored instead of failing the new one.
+    @ObservationIgnored private var generation = 0
+    /// The previous connection's teardown; a reconnect waits for it, so two connections never
+    /// overlap.
+    @ObservationIgnored private var teardown: Task<Void, Never>?
     /// Debug: a stand-in session that never connects (UI work in the simulator).
     @ObservationIgnored let demo: Phase?
 
@@ -324,14 +330,22 @@ final class StreamSession {
         handshakeDone = false
         pipeline.telemetry.setPath(path)
         let screen = currentScreen
+        generation += 1
+        let gen = generation
         clipboard.attach(pipeline)
-        pipeline.onClipboard = { [clipboard] kind, seq, items in
-            Task { @MainActor in clipboard.handle(kind: kind, seq: seq, items: items) }
+        pipeline.onClipboard = { [weak self, clipboard] kind, seq, items in
+            Task { @MainActor in
+                guard self?.generation == gen else { return }
+                clipboard.handle(kind: kind, seq: seq, items: items)
+            }
         }
         pipeline.connect(address: address, options: Self.options(for: host, screen: screen), pin: HostPins.pin(for: host.id),
                          deviceName: DeviceModel.name,
                          clipboard: clipboard.isEnabled) { [weak self] kind, text, stats in
-            Task { @MainActor in self?.handle(kind, text, stats) }
+            Task { @MainActor in
+                guard let self, self.generation == gen else { return }
+                self.handle(kind, text, stats)
+            }
         }
         ticks = 0
         hudTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -368,7 +382,7 @@ final class StreamSession {
         clipboard.sessionEnded()
         guard demo == nil, let h = pipeline.detach() else { return }
         let p = pipeline   // must outlive the core thread, which calls back into it
-        Task.detached(priority: .userInitiated) {
+        teardown = Task.detached(priority: .userInitiated) {
             StreamPipeline.disconnect(h)
             _ = p
         }
@@ -384,9 +398,12 @@ final class StreamSession {
     func retry() {
         attempt += 1
         stop()
-        // The old core thread is shutting down on its own; a new connection gets a new core session.
+        // Wait until the old core session has fully shut down (its network thread has exited and
+        // can no longer call into the shared pipeline), then connect again.
+        let old = teardown
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(250))
+            await old?.value
+            try? await Task.sleep(for: .milliseconds(50))
             start()
         }
     }

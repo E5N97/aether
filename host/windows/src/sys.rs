@@ -93,6 +93,17 @@ pub fn spawn_as_console_user(command_line: &str) -> Result<(), String> {
     }
 }
 
+/// `name` in the System32 folder, located with GetSystemDirectoryW (not %SystemRoot%, which the
+/// user's environment can redefine). An elevated process must never run a tool by bare name:
+/// Windows would look in the process's own folder first (for the installer, often Downloads),
+/// where a planted `tar.exe` or `certutil.exe` would run as administrator.
+pub fn system32_exe(name: &str) -> std::path::PathBuf {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    let dir = if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { "C:\\Windows\\System32".into() };
+    std::path::Path::new(&dir).join(name)
+}
+
 fn system_dir_exe(name: &str) -> String {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     match name {

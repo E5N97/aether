@@ -6,7 +6,7 @@
 
 ### The fastest way to put your PC on an iPad Pro.
 
-**≈21 ms capture to glass · 120 Hz ProMotion · pixel-for-pixel on the M4's Tandem OLED · tuned to the metal on AMD Radeon**
+**≈21 ms capture to display · 120 Hz ProMotion · pixel-for-pixel on the M4's Tandem OLED · tuned to the metal on AMD Radeon**
 
 Built for iPadOS from the first line: SwiftUI and Liquid Glass, Stage Manager windows, the iPad menu bar,
 Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform shell.
@@ -100,7 +100,7 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/latency-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/latency-light.svg">
-  <img src="docs/assets/latency-dark.svg" width="900" alt="Latency breakdown: about 21 ms capture to glass on a LAN, 7 ms capture and encode, 2.5 ms network, 3 ms decode, 8.5 ms display">
+  <img src="docs/assets/latency-dark.svg" width="900" alt="Latency breakdown: about 21 ms from capture to display on a LAN, 7 ms capture and encode, 2.5 ms network, 3 ms decode, 8.5 ms display">
 </picture>
 </div>
 
@@ -192,7 +192,9 @@ Hold ⌘ alone for the list. (⌘⎋ belongs to iPadOS Game Mode.)
 | Display | Air Protocol (`AVSampleBufferDisplayLayer` overlay) or Metal | about 8.5 ms |
 | **Total** | | **about 21 ms p50** |
 
-Measured on an iPad Pro 13" M4 at 2752×2064 and 120 Hz over Wi-Fi 7, with a Radeon RX 6800 XT. In-game
+Measured on an iPad Pro 13" M4 at 2752×2064 and 120 Hz over Wi-Fi 7, with a Radeon RX 6800 XT.
+"Display" runs until the frame is presented to the panel; the panel's own pixel response comes on
+top and isn't measured. Network is half the round trip, which assumes a symmetric path. In-game
 (Marvel Rivals, 140+ fps) the stream holds 120 fps with encode around 6.7 ms. Design notes:
 [PROJECT.md](PROJECT.md).
 

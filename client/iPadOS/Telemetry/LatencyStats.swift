@@ -6,11 +6,12 @@ import os
 /// The PC and this device have different clocks, so end-to-end latency is assembled from pieces
 /// that are each measured on one clock:
 ///   host      capture → encoded, both host (QPC) timestamps carried in the frame header
-///   network   half the QUIC round trip (one way, estimated)
+///   network   half the QUIC round trip (≈ one way: assumes the path is symmetric)
 ///   decode    arrival → decoded, here
 ///   queue     decoded → handed to the display (waiting for the next refresh slot), here
-///   render    handed to the display → on glass (GPU + compositor + scan-out), here; exact on
-///             Metal, estimated to the refresh on the video layer (see VideoLayerRenderer)
+///   render    handed to the display → presented (GPU + compositor + scan-out), here; exact on
+///             Metal, estimated to the refresh on the video layer (see VideoLayerRenderer). The
+///             panel's own pixel response comes after this and is not measured.
 /// No cross-clock subtraction happens anywhere, so no clock offset is needed.
 struct LatencyStats: Sendable, Equatable {
     struct Figure: Sendable, Equatable {
@@ -25,6 +26,8 @@ struct LatencyStats: Sendable, Equatable {
     var queue = Figure.zero
     var render = Figure.zero
     var total = Figure.zero
+    /// Per-frame host + network + decode: its p95 is the real p95 of the stream latency.
+    var streamFrame = Figure.zero
     var rttMs = 0.0
     /// Standard deviation of the round trip over the last ten seconds.
     var rttVarMs = 0.0
@@ -88,7 +91,12 @@ struct LatencyStats: Sendable, Equatable {
     /// What Moonlight / Sunshine overlays add up: host processing + network (one way) + decode,
     /// i.e. until the frame is ready to show. The display's own refresh (render: one to two 120 Hz
     /// refreshes on top) is excluded, as in those overlays, so the numbers line up with theirs.
-    var stream: Figure { .init(avg: host.avg + network.avg + decode.avg, p95: host.p95 + network.p95 + decode.p95) }
+    /// The p95 is taken over per-frame sums: adding each stage's p95 overstates it, as the stages
+    /// rarely spike on the same frame (that sum is only the fallback before any frame is timed).
+    var stream: Figure {
+        .init(avg: host.avg + network.avg + decode.avg,
+              p95: streamFrame.p95 > 0 ? streamFrame.p95 : host.p95 + network.p95 + decode.p95)
+    }
 
     /// The best rating whose average and loss limits hold, one step lower if its p95 limit
     /// doesn't: occasional spikes (a busy host GPU) cost one level, not a fall straight to Poor.
@@ -176,7 +184,7 @@ final class Telemetry: Sendable {
 
     private struct State {
         var host = StageRecorder(), decode = StageRecorder(), queue = StageRecorder(), render = StageRecorder(),
-            total = StageRecorder()
+            total = StageRecorder(), stream = StageRecorder()
         var rtt = StageRecorder(capacity: 10)
         var halfRttMs = 0.0
         var presented = 0
@@ -232,6 +240,7 @@ final class Telemetry: Sendable {
             s.queue.record(max(0, (t.committed - t.decoded) * 1000))
             s.render.record(max(0, (presentedTime - t.committed) * 1000))
             s.total.record(t.encodeMs + s.halfRttMs + decodeMs + displayMs)
+            s.stream.record(t.encodeMs + s.halfRttMs + decodeMs)
             s.presented += 1
         }
     }
@@ -249,7 +258,7 @@ final class Telemetry: Sendable {
                 host: s.host.figure,
                 network: .init(avg: s.rtt.mean / 2, p95: s.rtt.percentile(0.95) / 2),
                 decode: s.decode.figure, queue: s.queue.figure, render: s.render.figure, total: s.total.figure,
-                rttMs: s.rtt.mean, rttVarMs: s.rtt.standardDeviation,
+                streamFrame: s.stream.figure, rttMs: s.rtt.mean, rttVarMs: s.rtt.standardDeviation,
                 fps: s.fps, networkFps: s.networkFps, mbps: s.mbps, lossPercent: s.lossPercent,
                 delivered: s.delivered, dropped: s.dropped, recovered: s.recovered,
                 width: s.width, height: s.height, refreshHz: s.refreshHz, codec: s.codec, path: s.path,

@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-fn program_data() -> Option<PathBuf> {
+pub fn program_data() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("Aether"))
 }
 

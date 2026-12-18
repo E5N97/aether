@@ -5,6 +5,7 @@
 //!   aether-setup.exe                      the installer window (as the user)
 //!   Aether.exe --about                    Start menu: "Aether is running, connect at …"
 //!   Aether.exe --uninstall [--silent]     Apps & Features → Uninstall
+//!     [--remove-data] [--remove-vdd]      also settings/logs; the virtual display Aether added
 //!
 //! The window runs as the user. Only the work itself runs elevated, in a second copy of this
 //! exe started through one UAC prompt (`--worker install|uninstall --progress <file>`); it
@@ -40,7 +41,7 @@ fn main() {
         let progress = value("--progress").map(std::path::PathBuf::from);
         let ok = match job.as_str() {
             "install" => worker::install(progress.as_deref(), worker::InstallOptions { shortcut: has("--shortcut"), vdd: has("--vdd") }),
-            "uninstall" => worker::uninstall(progress.as_deref(), worker::UninstallOptions { remove_data: has("--remove-data") }),
+            "uninstall" => worker::uninstall(progress.as_deref(), worker::UninstallOptions { remove_data: has("--remove-data"), remove_vdd: has("--remove-vdd") }),
             _ => false,
         };
         std::process::exit(if ok { 0 } else { 1 });
@@ -52,6 +53,9 @@ fn main() {
             let mut a = vec!["--worker", "uninstall"];
             if has("--remove-data") {
                 a.push("--remove-data");
+            }
+            if has("--remove-vdd") {
+                a.push("--remove-vdd");
             }
             sys::run_self_elevated_wait(&a)
         } else {

@@ -221,7 +221,7 @@ fn firewall(program: Option<&std::path::Path>) {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
     let netsh = |args: &[&str]| {
-        let _ = std::process::Command::new("netsh").args(args).creation_flags(NO_WINDOW).output();
+        let _ = std::process::Command::new(crate::sys::system32_exe("netsh.exe")).args(args).creation_flags(NO_WINDOW).output();
     };
     let name = format!("name={FIREWALL_RULE}");
     netsh(&["advfirewall", "firewall", "delete", "rule", &name]);
