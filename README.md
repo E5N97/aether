@@ -4,9 +4,12 @@
 
 # Aether
 
-**Your PC on your iPad, at about 21 ms from capture to glass.**
+### The fastest way to put your PC on an iPad Pro.
 
-Native remote desktop · HEVC at 120 Hz · Liquid Glass SwiftUI app · one PC per window · LAN or Tailscale
+**≈21 ms capture to glass · 120 Hz ProMotion · pixel-for-pixel on the M4's Tandem OLED · tuned to the metal on AMD Radeon**
+
+Built for iPadOS from the first line: SwiftUI and Liquid Glass, Stage Manager windows, the iPad menu bar,
+Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform shell.
 
 [![Version 1.0](https://img.shields.io/badge/version-1.0-ec4899)](https://github.com/E5N97/aether/releases/latest)
 [![Host: Windows 10/11](https://img.shields.io/badge/host-Windows%2010%20%7C%2011-3b82f6)](#install)
@@ -29,11 +32,25 @@ Native remote desktop · HEVC at 120 Hz · Liquid Glass SwiftUI app · one PC pe
 
 <br>
 
-Aether streams a Windows PC to an iPad Pro or iPhone with the lowest latency we could get out of the
-hardware. The host is a small Rust service that captures the screen on the GPU and encodes it with the
-GPU's own HEVC encoder; the client is a native SwiftUI app that decodes in hardware and puts frames
-straight onto the display's overlay plane. No cloud, no account, no relay: your devices talk directly,
-on your LAN or over your Tailscale network.
+Aether is a remote desktop with one obsession: **latency**. On an iPad Pro M4 over Wi-Fi 7 it gets a
+Windows PC's frame from the GPU onto the iPad's display in about **21 ms**, at the iPad's native
+**2752×2064 and 120 Hz**. That is quicker than many monitors add on their own.
+
+- **Native to iPad Pro and iPadOS.** A SwiftUI app in Liquid Glass. Frames decode in VideoToolbox and go
+  straight to the display's hardware overlay plane through Aether's **Air Protocol** renderer, with no
+  extra copy and no compositor detour. ProMotion runs at a locked 120 Hz. Every Aether window can stream a
+  different PC in Stage Manager, and the iPad menu bar, ⌥⌘ shortcuts, Magic Keyboard and raw trackpad
+  input all work as an iPad user expects.
+- **AMD optimised.** On Radeon, Aether drives **AMF** directly. It uses the ultra-low-latency usage and speed
+  preset, a one-frame VBV, no B-frames and an infinite GOP, with capture, NV12 conversion and encode kept
+  on the GPU and the host's GPU work in Windows' REALTIME class. Encode runs in about 7 ms with capture,
+  and about 6.7 ms mid-game at 140+ fps. NVIDIA gets the same treatment through direct NVENC.
+- **Built for speed end to end.** It runs on QUIC with unreliable datagrams, so a late packet never stalls a
+  frame. Reed-Solomon FEC repairs losses without waiting for a resend. A newest-frame-wins reassembler, BBR
+  pacing and real-time socket marking keep the stream ahead. A virtual display matches the iPad
+  exactly, so nothing is scaled.
+
+No cloud, no account, no relay: your devices talk directly, on your LAN or over Tailscale.
 
 > [!NOTE]
 > **Aether is made by one developer.** The Windows host is free to download here. The iPad and iPhone
