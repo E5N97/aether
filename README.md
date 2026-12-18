@@ -69,6 +69,7 @@ at 1440p144, is kept in PROJECT.md.)
 | ⌥⌘I | Statistics panel |
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |
+| ⌥⌘F | Full Screen / show the iPad menu bar (Settings > Aether > Show Menu Bar) |
 | ⌥⌘W | Disconnect |
 | ⌥⌘⌫ | Ctrl+Alt+Del |
 

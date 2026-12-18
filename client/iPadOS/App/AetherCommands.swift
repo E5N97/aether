@@ -15,12 +15,15 @@ final class SessionCenter {
     var capturePointer = true { didSet { lockChanged() } }
     /// The session's control bar is open.
     var controlsOpen = false { didSet { lockChanged() } }
-    /// Full Screen: the stream takes the whole screen. Off shows the session's own menu bar above
-    /// it (Settings ▸ Aether ▸ Menu Bar Above Stream; off by default, the iPad's menu bar is used).
-    var fullScreen = !UserDefaults.standard.bool(forKey: SessionCenter.menuBarKey) {
-        didSet { UserDefaults.standard.set(!fullScreen, forKey: SessionCenter.menuBarKey) }
+    /// Full Screen: the stream takes the whole screen. Off keeps the status bar, where iPadOS shows
+    /// its menu bar, with the stream below it (Settings ▸ Aether ▸ Show Menu Bar; ⌥⌘F).
+    var fullScreen = !SessionCenter.showMenuBarSetting {
+        didSet { UserDefaults.standard.set(!fullScreen, forKey: SessionCenter.menuBarKey); onFullScreenChange?(fullScreen) }
     }
+    @ObservationIgnored var onFullScreenChange: ((Bool) -> Void)?
     static let menuBarKey = "sessionMenuBar"
+    /// On unless switched off (a Settings bundle default is not registered with UserDefaults).
+    static var showMenuBarSetting: Bool { UserDefaults.standard.object(forKey: menuBarKey) as? Bool ?? true }
     /// The pointer was pushed past the top of the PC screen: the iPad has it, so its menu bar can be
     /// reached. A click on the stream hands it back to the PC.
     var edgeReleased = false { didSet { lockChanged() } }
@@ -156,39 +159,6 @@ struct InputMenuItems: View {
             set: { on in
                 if let s = center.session { s.clipboard.setEnabled(on) } else { UserDefaults.standard.set(on, forKey: ClipboardSync.enabledKey) }
             }))
-    }
-}
-
-/// The session's own menu bar, always on screen above the stream unless Full Screen is on (the
-/// iPad's menu bar can't be pinned, and with the pointer captured it never appears).
-struct SessionMenuBar: View {
-    @Environment(HostLibrary.self) private var library
-    private var center: SessionCenter { .shared }
-
-    var body: some View {
-        HStack(spacing: 20) {
-            Menu("Session") { SessionMenuItems(library: library) }
-            Menu("Display") { DisplayMenuItems(library: library) }
-            Menu("Input") { InputMenuItems(library: library) }
-            Spacer()
-            if let s = center.session {
-                Text(s.host.name).foregroundStyle(.secondary)
-            }
-            Button {
-                withAnimation(.smooth(duration: 0.3)) { center.fullScreen = true }
-            } label: {
-                Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
-            .help("Full Screen (⌥⌘F)")
-        }
-        .font(.subheadline.weight(.medium))
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 18)
-        .frame(height: 38)
-        .frame(maxWidth: .infinity)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
     }
 }
 
