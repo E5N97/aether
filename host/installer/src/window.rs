@@ -194,7 +194,7 @@ fn state(ui: &Ui) -> Value {
         "live": installed && sys::live_session(),
         "vdd": aether_host_windows::vdd::installed(),
         // The uninstaller offers to remove the virtual display only if Aether's installer added it.
-        "vddOwned": !aether_host_windows::vdd_setup::Ownership::load(&aether_host_windows::vdd_setup::ownership_file()).is_empty(),
+        "vddOwned": !aether_host_windows::vdd_setup::owned().is_empty(),
         "payload": crate::worker::has_payload(),
         "pc": sys::computer_name(),
         "addresses": sys::addresses_json(),

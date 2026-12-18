@@ -13,16 +13,20 @@
 
 ### New
 - **Uninstall can remove the virtual display Aether installed.** Setup now records exactly what it added
-  (each certificate store, the adapter, its driver package, the settings path). Uninstall offers to remove
-  those, off by default, and keeps anything another app may still use.
+  (each certificate store, the adapter with its first-install time, its driver package, the settings
+  path) in `HKLM\SOFTWARE\Aether\VirtualDisplay`, which only administrators can change and which is
+  replaced in one write. Uninstall offers to remove those, off by default. It validates the record, keeps
+  everything if another app has configured the driver, keeps the certificate while any Zako adapter
+  remains, never forces a driver package out, and can be run again after an interruption.
 
 ### Fixed
 - Reconnecting waits for the old connection to close completely, and ignores its late events, so a
   reconnect can't be marked failed by the previous session.
 - The latency rating's p95 is now the real per-frame p95 rather than the sum of each stage's p95
   (which overstated it).
-- Media threads are pinned to the first L3 cache only on CPUs that have several (multi-CCD Ryzen);
-  other CPUs are no longer restricted to their first 12 threads.
+- Media threads are pinned to one L3 cache only on CPUs that have several (multi-CCD Ryzen, Strix
+  Point), on a single processor group, choosing the largest L3 (the V-cache CCD on X3D). Other CPUs
+  (single-CCD Ryzen, Ryzen laptops, all Intel) are no longer restricted to their first 12 threads.
 - NVENC: the frame counters are read under their lock, and each thread keeps its own error text.
 - README: "capture to display", with a note that panel response isn't included.
 
