@@ -288,6 +288,9 @@ fn on_ipc(ui: &mut Ui, text: &str) {
             if flag("shortcut") {
                 a.push("--shortcut");
             }
+            if flag("vdd") {
+                a.push("--vdd");
+            }
             start_job(ui, &a);
         }
         "uninstall" if ui.job.is_none() => {

@@ -450,6 +450,7 @@ const STEPS = {
     ["prepare", "Unpacking", "Unpacking Aether…"],
     ["service", "Service", "Installing the Aether service…"],
     ["files", "Start menu & Apps", "Adding Aether to Windows…"],
+    ["display", "Virtual display", "Setting up the virtual display…"],
     ["verify", "First hello", "Making sure your PC answers…"],
   ],
   uninstall: [
@@ -457,6 +458,8 @@ const STEPS = {
     ["files", "Files", "Removing Aether's files…"],
   ],
 };
+const STEPS_INSTALL = STEPS.install.slice();
+let withVdd = false;
 let S = null;          // state from the window
 let job = null;        // "install" | "uninstall"
 let page = null;
@@ -534,9 +537,8 @@ function render(st) {
     $("vddtext").textContent = "Driver found: Aether can stream at your iPad's exact size.";
     $("vddstate").innerHTML = '<span class="status ok">Ready</span>';
   } else {
-    $("vddtext").textContent = "Optional. With the Zako driver, Aether streams at your iPad's exact size.";
-    $("vddstate").innerHTML = '<button class="btn quiet" id="vddget" style="height:30px;padding:0 14px;font-size:12.5px">Get driver</button>';
-    $("vddget").onclick = () => post({ cmd: "open", link: "vdd" });
+    $("vddtext").textContent = "Streams at your iPad's exact size and refresh rate. Installs the Zako display driver (MIT).";
+    if (!$("optVdd")) $("vddstate").innerHTML = '<span class="switch"><input type="checkbox" id="optVdd" checked><i></i></span>';
   }
   $("acard").innerHTML = addressCard(st);
   const running = st.service === "running";
@@ -578,6 +580,8 @@ function onStep(m) {
 
 function startJob(kind) {
   job = kind;
+  withVdd = kind === "install" && !!$("optVdd") && $("optVdd").checked;
+  if (kind === "install") STEPS.install = STEPS_INSTALL.filter(([id]) => id !== "display" || withVdd);
   buildSteps(kind);
   document.body.classList.remove("success", "finishing", "failed", "working");
   $("ptitle").textContent = kind === "install" ? (S && S.installed ? "Updating Aether" : "Installing Aether") : "Removing Aether";
@@ -586,7 +590,7 @@ function startJob(kind) {
   // Let the stage settle before Windows dims the screen for the UAC prompt.
   if (S && S.demo) return setTimeout(() => demo(kind), 900);
   setTimeout(() => {
-    if (kind === "install") post({ cmd: "install", shortcut: $("optShortcut").checked });
+    if (kind === "install") post({ cmd: "install", shortcut: $("optShortcut").checked, vdd: withVdd });
     else post({ cmd: "uninstall", removeData: $("optData").checked });
   }, 700);
 }

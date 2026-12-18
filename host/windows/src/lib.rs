@@ -20,6 +20,7 @@ pub mod pipeline;
 pub mod tray;
 pub mod input;
 pub mod vdd;
+pub mod vdd_setup;
 pub mod edid;
 pub mod cursor;
 

@@ -22,6 +22,41 @@ pub fn has_payload() -> bool {
 
 pub struct InstallOptions {
     pub shortcut: bool,
+    /// Install the Zako virtual display driver (embedded, pinned to a tested release).
+    pub vdd: bool,
+}
+
+/// Zako VDD v0.18.2 (MIT, github.com/qiin2333/zako-vdd), the release Aether is tested with.
+static VDD_ZIP: &[u8] = include_bytes!("../assets/zakovdd-0.18.2.zip");
+
+fn setup_vdd() -> Result<Option<String>, String> {
+    if aether_host_windows::vdd::installed() {
+        return Ok(Some("already installed".into()));
+    }
+    let dir = staging().join("vdd");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let zip = staging().join("zakovdd.zip");
+    std::fs::write(&zip, VDD_ZIP).map_err(|e| format!("write {}: {e}", zip.display()))?;
+    let out = std::process::Command::new("tar.exe")
+        .arg("-xf")
+        .arg(&zip)
+        .arg("-C")
+        .arg(&dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("unpack the display driver: {e}"))?;
+    if !out.status.success() {
+        return Err("unpack the display driver: tar failed".into());
+    }
+    let config = aether_host_windows::paths::data_dir().join("vdd");
+    aether_host_windows::vdd_setup::install(&dir, &config)?;
+    // The adapter takes a moment to start and publish its interface.
+    let until = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < until && !aether_host_windows::vdd::installed() {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    Ok(None)
 }
 
 pub struct UninstallOptions {
@@ -180,9 +215,11 @@ pub fn install(progress: Option<&Path>, opts: InstallOptions) -> bool {
             } else {
                 sys::remove_shortcut();
             }
-            let _ = std::fs::remove_dir_all(staging());
             Ok(None)
         })?;
+        if opts.vdd {
+            p.step("display", setup_vdd)?;
+        }
         p.step("verify", probe)
     })();
     let _ = std::fs::remove_dir_all(staging());
