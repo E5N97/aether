@@ -75,6 +75,7 @@ at 1440p144, is kept in PROJECT.md.)
 | Keys | Action |
 |---|---|
 | ⌥⌘C | Controls |
+| ⌥⌘O | Show the ⋯ button (it fades 5 s after use; drag it anywhere, it stays put) |
 | ⌥⌘I | Statistics panel |
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |
