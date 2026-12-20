@@ -40,6 +40,10 @@
   could bring the PC's other monitors back on. The host now turns them off again for the rest of the
   session.
 
+- **End a session from another device.** A paired device's library can now see that a session is
+  running (and on which device) and end it, so the PC's own displays come back: for when you sit
+  down at the PC and find its monitors still off. Needs the matching iPad/iPhone app update.
+
 ### Faster
 - One less full-frame copy per frame when the device draws its own cursor (about 45 MB per frame at
   iPad resolution), which matters most on laptop GPUs.

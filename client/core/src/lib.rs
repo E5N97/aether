@@ -246,6 +246,33 @@ pub fn probe(addr: &str, timeout: Duration, identity: Option<&transport::Identit
     })
 }
 
+/// End whatever session the host is running (the library's "End session": someone at the PC with
+/// its monitors still off, say). Paired devices only; returns the host's answer ("session ended",
+/// "no session was running"). Blocking.
+pub fn end_session(addr: &str, timeout: Duration, identity: Option<&transport::Identity>, pin: Option<[u8; 32]>, device_name: &str) -> Result<String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(async {
+        let addr = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
+        let client = transport::client(identity, pin)?;
+        let conn = connect(&client, addr, timeout).await?;
+        let answer = tokio::time::timeout(timeout, async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            ctl::write(&mut send, Msg::Hello(pb::Hello { device_name: device_name.to_string(), ..Default::default() })).await?;
+            ctl::write(&mut send, Msg::Disconnect(pb::Disconnect::default())).await?;
+            match ctl::read(&mut recv).await {
+                Ok(Msg::Disconnect(d)) => Ok::<_, anyhow::Error>(d.reason),
+                // Hosts before 1.0.8 close the connection instead (they don't know the request).
+                _ => bail!("this host can't end sessions remotely (update it to Aether 1.0.8 or later)"),
+            }
+        })
+        .await
+        .context("no answer from the host")??;
+        conn.close(0u32.into(), b"done");
+        let _ = tokio::time::timeout(Duration::from_millis(200), client.endpoint.wait_idle()).await;
+        Ok(answer)
+    })
+}
+
 /// The receive thread is the start of the display path: give it the scheduler's top QoS.
 fn raise_priority() {
     #[cfg(target_vendor = "apple")]

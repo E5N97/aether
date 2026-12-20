@@ -140,6 +140,12 @@ enum Cmd {
         #[command(flatten)]
         device: DeviceArgs,
     },
+    /// End whatever session a host is running (what the library's "End session" does).
+    EndSession {
+        addr: String,
+        #[command(flatten)]
+        device: DeviceArgs,
+    },
     /// Test receiver: connect, reassemble, report latency, optionally save the H.264 stream.
     Recv {
         addr: SocketAddr,
@@ -345,6 +351,12 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Bench { enc, seconds } => bench(enc, seconds).await,
+        Cmd::EndSession { addr, device } => {
+            let (id, pin) = (device.identity()?, device.pin()?);
+            let r = tokio::task::spawn_blocking(move || aether_client::end_session(&addr, Duration::from_secs(3), id.as_deref(), pin, "aether-recv (Windows test receiver)")).await?;
+            println!("{}", r?);
+            Ok(())
+        }
         Cmd::Probe { addr, device } => {
             let (id, pin) = (device.identity()?, device.pin()?);
             match tokio::task::spawn_blocking(move || aether_client::probe(&addr, Duration::from_secs(2), id.as_deref(), pin)).await? {
@@ -354,6 +366,9 @@ async fn run(cmd: Cmd) -> Result<()> {
                     if let Some(i) = p.info {
                         println!("{}", if i.paired { "paired: full details" } else { "not paired: the host sent only its name" });
                         println!("{} ({}), virtual display {}", i.name, i.os, if i.virtual_display { "available" } else { "unavailable" });
+                        if !i.session_device.is_empty() {
+                            println!("in use: a session is running on {}", i.session_device);
+                        }
                         for a in i.addresses {
                             println!("  {:<9} {:<40} {}", a.kind, a.ip, a.interface);
                         }
@@ -449,11 +464,13 @@ struct Cancel {
     reason: Mutex<String>,
     /// The device streaming (its key fingerprint), so unpairing it ends its session.
     device: Option<[u8; 32]>,
+    /// Its name, for other devices' libraries ("in use by …").
+    name: String,
 }
 
 impl Cancel {
-    fn new(device: Option<[u8; 32]>) -> Arc<Cancel> {
-        Arc::new(Cancel { notify: tokio::sync::Notify::new(), reason: Mutex::new(String::new()), device })
+    fn new(device: Option<[u8; 32]>, name: &str) -> Arc<Cancel> {
+        Arc::new(Cancel { notify: tokio::sync::Notify::new(), reason: Mutex::new(String::new()), device, name: name.to_string() })
     }
 
     fn cancel(&self, reason: &str) {
@@ -707,7 +724,8 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         // Online check from the device's library. A paired device learns who and where we are;
         // others only the PC's name (enough to show it online), nothing about its network.
         let info = if paired.is_some() {
-            pb::HostInfo { paired: true, ..host_info() }
+            let session_device = host.current.lock().unwrap().as_ref().map(|c| c.name.clone()).unwrap_or_default();
+            pb::HostInfo { paired: true, session_device, ..host_info() }
         } else {
             pb::HostInfo { name: host_name(), ..Default::default() }
         };
@@ -717,6 +735,24 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     }
     let start = match tokio::time::timeout(Duration::from_secs(5), ctl::read_max(&mut recv, 64 * 1024)).await {
         Ok(Ok(Msg::SessionStart(s))) => s,
+        // "End session" from a paired device's library, instead of starting one: stop whatever is
+        // streaming, so the PC's own displays come back.
+        Ok(Ok(Msg::Disconnect(_))) if paired.is_some() => {
+            let who: String = hello.device_name.chars().filter(|c| !c.is_control()).take(48).collect();
+            let current = host.current.lock().unwrap().clone();
+            let reason = match current {
+                Some(c) => {
+                    println!("{} {who} ended the session of {}", aether_host_windows::sys::local_time_string(), c.name);
+                    c.cancel(&format!("session ended from {who}"));
+                    "session ended"
+                }
+                None => "no session was running",
+            };
+            let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason: reason.into(), keep_session: false })).await;
+            let _ = send.finish();
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+            return;
+        }
         _ => return conn.close(0u32.into(), b"bad hello"),
     };
     if host.shutting_down.load(Ordering::SeqCst) {
@@ -746,7 +782,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     );
 
     // Take over from any session still running (e.g. the same device reconnecting after a blip).
-    let cancel = Cancel::new(device);
+    let cancel = Cancel::new(device, &name);
     if let Some(old) = host.current.lock().unwrap().replace(cancel.clone()) {
         old.cancel(&format!("replaced by a new connection from {name}"));
     }
@@ -1608,6 +1644,7 @@ fn host_info() -> pb::HostInfo {
             .collect(),
         virtual_display: vdd::available(),
         paired: false,
+        session_device: String::new(),
     }
 }
 

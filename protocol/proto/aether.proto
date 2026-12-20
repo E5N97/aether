@@ -50,6 +50,9 @@ message HostInfo {
   // This device is paired. Unpaired devices get only `name` and this flag: nothing about the
   // PC's network, displays or OS until someone at the PC has approved them.
   bool paired = 6;
+  // A session is running, on this device ("" = none). Paired devices only, so the library can
+  // offer to end it (someone at the PC with its monitors still off, say).
+  string session_device = 7;
 }
 
 message HostAddress {
