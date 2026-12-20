@@ -194,6 +194,29 @@ fn opt_out_of_power_throttling() {
     });
 }
 
+/// Whether Windows itself shows a cursor: None when it can't tell (another desktop, say). Desktop
+/// Duplication can go on reporting the last cursor as visible after a game hides it to draw its
+/// own (SetCursor(NULL)), which put a second, stale arrow into the video.
+fn os_cursor_shown() -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
+    let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut ci) }.ok()?;
+    Some(ci.flags.0 & CURSOR_SHOWING.0 != 0 && !ci.hCursor.is_invalid())
+}
+
+/// Draw our cursor only where Windows would show one. `os_shows`: the last answer, for logging.
+fn cursor_shown(draw: bool, pointer_visible: bool, os_shows: &mut bool) -> bool {
+    if !(draw && pointer_visible) {
+        return false;
+    }
+    let os = os_cursor_shown().unwrap_or(true);
+    if os != *os_shows {
+        *os_shows = os;
+        eprintln!("cursor: {}", if os { "Windows shows the cursor again" } else { "the app hid the cursor (it draws its own); leaving ours out" });
+    }
+    os
+}
+
 fn boost_current_thread(pin_ccd0: bool) {
     unsafe {
         let mut task = 0u32;
@@ -341,6 +364,7 @@ impl Pipeline {
                 let mut last_desktop = Instant::now() - Duration::from_secs(1);
                 let mut last_capture_error: Option<String> = None;
                 let mut applied_bps = cfg.bitrate_bps;
+                let mut os_shows = true;
                 while !st.load(Ordering::Relaxed) {
                     let draw = dc.load(Ordering::Relaxed);
                     let now_dragging = indirect && display::window_drag_active();
@@ -371,7 +395,7 @@ impl Pipeline {
                             let t = match overlay.as_mut() {
                                 Some(ov) => {
                                     apply(&pointer, ov);
-                                    ov.visible = draw && pointer_visible && !dragging;
+                                    ov.visible = cursor_shown(draw, pointer_visible, &mut os_shows) && !dragging;
                                     drag_hidden = draw && dragging;
                                     ov.set_desktop(&texture).and_then(|_| ov.compose()).and_then(|c| conv.convert(&c))
                                 }
@@ -403,7 +427,7 @@ impl Pipeline {
                                 continue;
                             }
                             cursor_pending = None;
-                            ov.visible = draw && pointer_visible && !dragging;
+                            ov.visible = cursor_shown(draw, pointer_visible, &mut os_shows) && !dragging;
                             drag_hidden = draw && dragging;
                             drawn = draw;
                             match ov.compose().and_then(|c| conv.convert(&c)) {
@@ -417,7 +441,7 @@ impl Pipeline {
                         // A cursor move held back above: its frame interval is up.
                         Ok(capture::Next::Idle) if cursor_pending.is_some() && last_sent.elapsed() >= interval && overlay.is_some() => {
                             let ov = overlay.as_mut().unwrap();
-                            ov.visible = draw && pointer_visible && !dragging;
+                            ov.visible = cursor_shown(draw, pointer_visible, &mut os_shows) && !dragging;
                             drag_hidden = draw && dragging;
                             drawn = draw;
                             let at = cursor_pending.take().unwrap();
@@ -429,7 +453,7 @@ impl Pipeline {
                         // A window drag just ended over a still desktop: put our cursor back.
                         Ok(capture::Next::Idle) if drag_hidden && !dragging && overlay.as_ref().is_some_and(|o| o.has_desktop()) => {
                             let ov = overlay.as_mut().unwrap();
-                            ov.visible = draw && pointer_visible;
+                            ov.visible = cursor_shown(draw, pointer_visible, &mut os_shows);
                             drag_hidden = false;
                             drawn = draw;
                             match ov.compose().and_then(|c| conv.convert(&c)) {
@@ -440,7 +464,7 @@ impl Pipeline {
                         // Cursor drawing switched on/off over a still desktop: redraw once.
                         Ok(capture::Next::Idle) if draw != drawn && overlay.as_ref().is_some_and(|o| o.has_desktop()) => {
                             let ov = overlay.as_mut().unwrap();
-                            ov.visible = draw && pointer_visible && !dragging;
+                            ov.visible = cursor_shown(draw, pointer_visible, &mut os_shows) && !dragging;
                             drag_hidden = draw && dragging;
                             drawn = draw;
                             match ov.compose().and_then(|c| conv.convert(&c)) {

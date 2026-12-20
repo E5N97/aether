@@ -880,6 +880,7 @@ async fn session(
 
     // A display of the device's own size and refresh rate, so Windows lays out for it 1:1.
     let mut virtual_display = None;
+    let mut only_display: Option<String> = None; // the virtual display's name, if it's to be the only one
     let device = name.to_string();
     let wants_vd = start.virtual_display && start.width > 0 && start.height > 0;
     if wants_vd && !settings.virtual_display {
@@ -890,6 +891,9 @@ async fn session(
             Ok((vd, info)) => {
                 println!("  virtual display {} {}x{} @ {} Hz{}", info.device_name, info.width, info.height, info.refresh_hz, if only { ", other monitors off" } else { "" });
                 cfg.display = info.index;
+                if only {
+                    only_display = Some(info.device_name.clone());
+                }
                 virtual_display = Some(vd);
             }
             Err(e) => println!("  virtual display unavailable, streaming display {}: {e:#}", cfg.display),
@@ -1121,8 +1125,11 @@ async fn session(
     let mut last_client: Option<(u64, u64, u64)> = None;
     let mut last_idr_at: Option<Instant> = None;
     let mut last_key_bytes = 0u64;
-    // Frames are being skipped until the next keyframe (one was dropped: the rest can't decode).
+    // Frames are being skipped until the next keyframe (one was dropped: the rest can't decode),
+    // and whether that keyframe has been asked for yet.
     let mut skipping = false;
+    let mut idr_asked = false;
+    let mut only_fixes = 0u32; // monitors turned back off this session
     if !adaptive {
         println!("  adaptive bitrate and FEC off (AETHER_ADAPTIVE=off)");
     }
@@ -1131,8 +1138,8 @@ async fn session(
             f = rx.recv() => {
                 let Some((f, convert_done)) = f else { break "the encoder stopped".to_string() };
                 if overflowed.swap(false, Ordering::Relaxed) {
-                    pipeline.request_keyframe();
                     skipping = true;
+                    idr_asked = false;
                 }
                 // A queue that isn't draining means the link can't carry this rate: skip frames
                 // (whole ones, until a keyframe) rather than let the delay build up. Adaptation
@@ -1140,16 +1147,29 @@ async fn session(
                 let queued = sender.queued_bytes();
                 queue_min = Some(queue_min.map_or(queued, |q| q.min(queued)));
                 let limit = (adapt.bps() / 80).max(last_key_bytes * 2).max(256 << 10); // ~100 ms
-                if !f.keyframe && (skipping || queued > limit) {
-                    if !skipping {
-                        eprintln!("send: {:.0} ms of video still queued; skipping frames until the next keyframe", queued as f64 * 8000.0 / adapt.bps() as f64);
-                        pipeline.request_keyframe();
-                        skipping = true;
-                    }
-                    window.skipped += 1;
-                    continue;
+                if !skipping && !f.keyframe && queued > limit {
+                    eprintln!("send: {:.0} ms of video still queued; skipping frames until the next keyframe", queued as f64 * 8000.0 / adapt.bps() as f64);
+                    skipping = true;
+                    idr_asked = false;
                 }
-                skipping = false;
+                if skipping {
+                    // Resume with a keyframe, but only once the queue has drained to half: sent
+                    // into a full queue it only deepens it (at session start that became a run of
+                    // keyframes, each skipped in turn).
+                    let drained = queued <= limit / 2;
+                    if f.keyframe && drained {
+                        skipping = false;
+                    } else {
+                        if f.keyframe {
+                            idr_asked = false; // couldn't send this one: ask again once drained
+                        } else if !idr_asked && drained {
+                            pipeline.request_keyframe();
+                            idr_asked = true;
+                        }
+                        window.skipped += 1;
+                        continue;
+                    }
+                }
                 if f.keyframe {
                     last_idr.store(sender.next_frame_id() as u64, Ordering::Release);
                     last_idr_at = Some(Instant::now());
@@ -1161,8 +1181,8 @@ async fn session(
                     Err(aether_host_core::quinn::SendDatagramError::TooLarge) => {
                         // The path's packet size shrank between sizing and sending: drop this frame.
                         eprintln!("send: datagram too large for the path now; resyncing with a keyframe");
-                        pipeline.request_keyframe();
                         skipping = true;
+                        idr_asked = false;
                     }
                     Err(e) => {
                         eprintln!("send: {e}");
@@ -1220,6 +1240,25 @@ async fn session(
                 ControlEvent::Lost(why) => lost = Some(why),
             },
             _ = tick.tick() => {
+                // "Only this display": a game or app that reset the display layout can bring the
+                // other monitors back. Turn them off again (a few times at most, then leave it).
+                if let Some(name) = only_display.as_deref() {
+                    match vdd::keep_only(name) {
+                        Ok(true) => {
+                            only_fixes += 1;
+                            println!("  display: another monitor came back on; turned it off again");
+                            if only_fixes >= 5 {
+                                println!("  display: it keeps coming back; leaving the layout as it is");
+                                only_display = None;
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            println!("  display: couldn't check the layout ({e:#}); not checking again");
+                            only_display = None;
+                        }
+                    }
+                }
                 // A client that sends no stats (older app): still log the host's side.
                 if last_line.elapsed() >= Duration::from_millis(2500) {
                     let h = window.take(kf_requests.load(Ordering::Relaxed), audio_frames.load(Ordering::Relaxed), &adapt);

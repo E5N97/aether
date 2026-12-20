@@ -219,6 +219,18 @@ impl Layout {
     }
 }
 
+/// With "only this display": turn off any other display that has come back on. Ending a
+/// fullscreen game (restoring its display mode) can make Windows re-apply its saved layout, with
+/// every monitor on. `Ok(true)` if it had to.
+pub fn keep_only(device_name: &str) -> Result<bool> {
+    let now = Layout::current()?;
+    if now.paths.len() <= 1 {
+        return Ok(false);
+    }
+    now.only(device_name).context("the virtual display is not in the active layout")?.apply(false)?;
+    Ok(true)
+}
+
 fn restore_file() -> Option<std::path::PathBuf> {
     Some(crate::paths::data_dir().join("display-restore.bin"))
 }

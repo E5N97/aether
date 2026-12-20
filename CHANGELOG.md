@@ -16,7 +16,8 @@
   packet. `AETHER_ADAPTIVE=off` keeps bitrate and FEC fixed.
 - **No more lag building up on a slow link.** If about 100 ms of video is still waiting to be sent,
   the host skips frames until the next keyframe instead of queueing them, so a weak connection shows
-  a brief pause rather than a growing delay.
+  a brief pause rather than a growing delay. The keyframe that resumes the stream waits until the
+  queue has drained, so it doesn't deepen it.
 
 ### Fixed
 - **A broken picture that didn't recover.** If the device lost a frame and never asked for a keyframe
@@ -32,6 +33,12 @@
 - A dropped frame no longer lets the following frames through to the device (they couldn't decode);
   frames are skipped until the keyframe arrives.
 - Relative mouse movement no longer stops for the rest of the session after one invalid value.
+- **Two cursors in games that draw their own** (Warframe). With the trackpad locked, the PC drew
+  Windows' last cursor into the video even after the game had hidden it. The host now draws a cursor
+  only when Windows itself shows one.
+- **Monitors turning back on after a game.** With "only this display", closing a fullscreen game
+  could bring the PC's other monitors back on. The host now turns them off again for the rest of the
+  session.
 
 ### Faster
 - One less full-frame copy per frame when the device draws its own cursor (about 45 MB per frame at
