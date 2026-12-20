@@ -62,6 +62,16 @@ impl Encoder {
         }
     }
 
+    /// Changes the target bitrate between frames, keeping resolution, profile and parameter sets.
+    /// Call from the thread that submits.
+    pub fn set_bitrate(&self, bps: u64) -> Result<(), Error> {
+        match self {
+            Encoder::Amf(e) => e.set_bitrate(bps).map_err(|e| e.to_string().into()),
+            Encoder::Mf(e) => e.set_bitrate(bps).map_err(Into::into),
+            Encoder::Nv(e) => e.set_bitrate(bps).map_err(Into::into),
+        }
+    }
+
     pub fn collect(&self, force_idr: bool, out: &mut Vec<u8>) -> Result<bool, Error> {
         match self {
             Encoder::Amf(e) => e.collect(force_idr, out).map_err(|e| e.to_string().into()),

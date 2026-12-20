@@ -32,6 +32,9 @@ typedef struct {
      * by the collector without the lock. collected: written by the collector under lock. */
     unsigned submitted, collected;
     uint32_t width, height;
+    /* Kept for nvEncReconfigureEncoder (live bitrate changes); ip.encodeConfig points at cfg. */
+    NV_ENC_CONFIG cfg;
+    NV_ENC_INITIALIZE_PARAMS ip;
     uint64_t frame;
     CRITICAL_SECTION lock;
 } Nv;
@@ -110,40 +113,40 @@ Nv *aether_nvenc_open(ID3D11Device *device, int codec, uint32_t width, uint32_t 
     st = nv->f.nvEncGetEncodePresetConfigEx(nv->enc, codec_guid, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &pc);
     if (st != NV_ENC_SUCCESS) { fail(nv, err, errlen, "read the low-latency preset", st); aether_nvenc_close(nv); return NULL; }
 
-    NV_ENC_CONFIG cfg = pc.presetCfg;
-    cfg.version = NV_ENC_CONFIG_VER;
-    cfg.gopLength = NVENC_INFINITE_GOPLENGTH;
-    cfg.frameIntervalP = 1;
-    cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-    cfg.rcParams.averageBitRate = bitrate;
-    cfg.rcParams.maxBitRate = bitrate;
-    cfg.rcParams.vbvBufferSize = bitrate / (fps ? fps : 60); /* one frame */
-    cfg.rcParams.vbvInitialDelay = cfg.rcParams.vbvBufferSize;
-    cfg.rcParams.zeroReorderDelay = 1;
-    cfg.rcParams.enableLookahead = 0;
-    cfg.rcParams.enableAQ = 0;
+    nv->cfg = pc.presetCfg;
+    nv->cfg.version = NV_ENC_CONFIG_VER;
+    nv->cfg.gopLength = NVENC_INFINITE_GOPLENGTH;
+    nv->cfg.frameIntervalP = 1;
+    nv->cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+    nv->cfg.rcParams.averageBitRate = bitrate;
+    nv->cfg.rcParams.maxBitRate = bitrate;
+    nv->cfg.rcParams.vbvBufferSize = bitrate / (fps ? fps : 60); /* one frame */
+    nv->cfg.rcParams.vbvInitialDelay = nv->cfg.rcParams.vbvBufferSize;
+    nv->cfg.rcParams.zeroReorderDelay = 1;
+    nv->cfg.rcParams.enableLookahead = 0;
+    nv->cfg.rcParams.enableAQ = 0;
     if (codec) {
-        cfg.encodeCodecConfig.hevcConfig.idrPeriod = NVENC_INFINITE_GOPLENGTH;
-        cfg.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
-        cfg.encodeCodecConfig.hevcConfig.chromaFormatIDC = 1;
+        nv->cfg.encodeCodecConfig.hevcConfig.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+        nv->cfg.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
+        nv->cfg.encodeCodecConfig.hevcConfig.chromaFormatIDC = 1;
     } else {
-        cfg.encodeCodecConfig.h264Config.idrPeriod = NVENC_INFINITE_GOPLENGTH;
-        cfg.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
-        cfg.encodeCodecConfig.h264Config.chromaFormatIDC = 1;
+        nv->cfg.encodeCodecConfig.h264Config.idrPeriod = NVENC_INFINITE_GOPLENGTH;
+        nv->cfg.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+        nv->cfg.encodeCodecConfig.h264Config.chromaFormatIDC = 1;
     }
 
-    NV_ENC_INITIALIZE_PARAMS ip = {0};
-    ip.version = NV_ENC_INITIALIZE_PARAMS_VER;
-    ip.encodeGUID = codec_guid;
-    ip.presetGUID = NV_ENC_PRESET_P1_GUID;
-    ip.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
-    ip.encodeWidth = ip.darWidth = ip.maxEncodeWidth = width;
-    ip.encodeHeight = ip.darHeight = ip.maxEncodeHeight = height;
-    ip.frameRateNum = fps ? fps : 60;
-    ip.frameRateDen = 1;
-    ip.enablePTD = 1;
-    ip.encodeConfig = &cfg;
-    st = nv->f.nvEncInitializeEncoder(nv->enc, &ip);
+    memset(&nv->ip, 0, sizeof nv->ip);
+    nv->ip.version = NV_ENC_INITIALIZE_PARAMS_VER;
+    nv->ip.encodeGUID = codec_guid;
+    nv->ip.presetGUID = NV_ENC_PRESET_P1_GUID;
+    nv->ip.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+    nv->ip.encodeWidth = nv->ip.darWidth = nv->ip.maxEncodeWidth = width;
+    nv->ip.encodeHeight = nv->ip.darHeight = nv->ip.maxEncodeHeight = height;
+    nv->ip.frameRateNum = fps ? fps : 60;
+    nv->ip.frameRateDen = 1;
+    nv->ip.enablePTD = 1;
+    nv->ip.encodeConfig = &nv->cfg;
+    st = nv->f.nvEncInitializeEncoder(nv->enc, &nv->ip);
     if (st != NV_ENC_SUCCESS) { fail(nv, err, errlen, "start the encoder", st); aether_nvenc_close(nv); return NULL; }
 
     for (int i = 0; i < RING; i++) {
@@ -159,7 +162,7 @@ Nv *aether_nvenc_open(ID3D11Device *device, int codec, uint32_t width, uint32_t 
 static NV_ENC_REGISTERED_PTR registered(Nv *nv, ID3D11Texture2D *tex) {
     for (int i = 0; i < nv->nregs; i++)
         if (nv->reg_tex[i] == tex) return nv->reg[i];
-    if (nv->nregs == MAX_REGS) return NULL;
+    if (nv->nregs == MAX_REGS) { snprintf(t_err, sizeof t_err, "too many input textures to register (%d)", MAX_REGS); return NULL; }
     NV_ENC_REGISTER_RESOURCE r = {0};
     r.version = NV_ENC_REGISTER_RESOURCE_VER;
     r.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
@@ -234,7 +237,18 @@ int aether_nvenc_lock(Nv *nv, const uint8_t **data, uint32_t *len, int *keyframe
     l.version = NV_ENC_LOCK_BITSTREAM_VER;
     l.outputBitstream = nv->bs[collected % RING];
     NVENCSTATUS st = nv->f.nvEncLockBitstream(nv->enc, &l);
-    if (st != NV_ENC_SUCCESS) return fail(nv, NULL, 0, "read the encoded frame", st);
+    if (st != NV_ENC_SUCCESS) {
+        /* Drop this frame but keep submit and collect in step: otherwise every later collect would
+         * return the frame before it, and the ring would fill up. The caller forces an IDR. */
+        int rc = fail(nv, NULL, 0, "read the encoded frame", st);
+        unsigned slot = collected % RING;
+        EnterCriticalSection(&nv->lock);
+        if (nv->mapped[slot]) nv->f.nvEncUnmapInputResource(nv->enc, nv->mapped[slot]);
+        nv->mapped[slot] = NULL;
+        nv->collected++;
+        LeaveCriticalSection(&nv->lock);
+        return rc;
+    }
     *data = (const uint8_t *)l.bitstreamBufferPtr;
     *len = l.bitstreamSizeInBytes;
     *keyframe = l.pictureType == NV_ENC_PIC_TYPE_IDR || l.pictureType == NV_ENC_PIC_TYPE_I;
@@ -249,4 +263,34 @@ void aether_nvenc_unlock(Nv *nv) {
     nv->mapped[slot] = NULL;
     nv->collected++;
     LeaveCriticalSection(&nv->lock);
+}
+
+/* Change the target bitrate mid-session, without a new IDR: CBR average = max = bitrate, VBV one
+ * frame. Called from the submit thread between frames. 0 on success. */
+int aether_nvenc_set_bitrate(Nv *nv, uint32_t bitrate) {
+    EnterCriticalSection(&nv->lock);
+    uint32_t fps = nv->ip.frameRateNum ? nv->ip.frameRateNum : 60;
+    NV_ENC_RC_PARAMS old = nv->cfg.rcParams;
+    nv->cfg.rcParams.averageBitRate = bitrate;
+    nv->cfg.rcParams.maxBitRate = bitrate;
+    nv->cfg.rcParams.vbvBufferSize = bitrate / fps;
+    nv->cfg.rcParams.vbvInitialDelay = nv->cfg.rcParams.vbvBufferSize;
+    NV_ENC_RECONFIGURE_PARAMS rp = {0};
+    rp.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+    rp.reInitEncodeParams = nv->ip;
+    rp.reInitEncodeParams.encodeConfig = &nv->cfg;
+    NVENCSTATUS st = nv->f.nvEncReconfigureEncoder(nv->enc, &rp);
+    if (st != NV_ENC_SUCCESS) {
+        /* Some drivers refuse a new VBV size without a reset: keep the old one, change the rate. */
+        nv->cfg.rcParams.vbvBufferSize = old.vbvBufferSize;
+        nv->cfg.rcParams.vbvInitialDelay = old.vbvInitialDelay;
+        st = nv->f.nvEncReconfigureEncoder(nv->enc, &rp);
+    }
+    int rc = 0;
+    if (st != NV_ENC_SUCCESS) {
+        nv->cfg.rcParams = old;
+        rc = fail(nv, NULL, 0, "change the bitrate", st);
+    }
+    LeaveCriticalSection(&nv->lock);
+    return rc;
 }

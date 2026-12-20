@@ -58,8 +58,18 @@ impl VideoSender {
         self.packetizer.set_fec_percent(p);
     }
 
-    /// Returns the number of datagrams sent. Never blocks: if the send buffer is full, quinn
-    /// drops the oldest queued datagrams (stale video), which is exactly what we want.
+    /// The id the next frame sent will carry.
+    pub fn next_frame_id(&self) -> u32 {
+        self.next_frame_id
+    }
+
+    /// Video handed to quinn and not yet sent (waiting for the congestion window or pacing).
+    pub fn queued_bytes(&self) -> u64 {
+        crate::transport::SOCKET_BUFFER.saturating_sub(self.conn.datagram_send_buffer_space()) as u64
+    }
+
+    /// Returns the number of datagrams sent. Never blocks: the session skips frames before the
+    /// send queue gets deep (if it ever filled, quinn would drop the oldest datagrams).
     pub fn send(&mut self, f: &EncodedFrame) -> Result<usize, SendDatagramError> {
         if let Some(mtu) = self.conn.max_datagram_size() {
             self.packetizer.set_max_datagram(mtu);

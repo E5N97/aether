@@ -146,6 +146,10 @@ impl Allowlist {
         let hex = fingerprint_hex(fingerprint);
         let mut devices = self.list();
         if let Some(d) = devices.iter_mut().find(|d| d.fingerprint == hex) {
+            // Reconnecting in a burst must not rewrite the file (and its security descriptor) each time.
+            if unix_now().saturating_sub(d.last_seen) < 60 {
+                return;
+            }
             d.last_seen = unix_now();
             let _ = self.save(devices);
         }

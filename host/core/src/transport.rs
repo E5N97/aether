@@ -12,7 +12,9 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const SOCKET_BUFFER: usize = 8 << 20;
+/// Also the most video quinn will queue for sending; the session keeps far less waiting (it skips
+/// frames once ~100 ms is queued), so a keyframe burst is never cut short.
+pub const SOCKET_BUFFER: usize = 8 << 20;
 
 // ring works everywhere without cmake/nasm. rustls deprecates it only for lacking post-quantum
 // key exchange; TODO: switch to aws-lc-rs (X25519MLKEM768) once the build tooling is in place.

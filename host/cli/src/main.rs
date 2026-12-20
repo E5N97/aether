@@ -11,7 +11,7 @@ mod sessions;
 
 use aether_host_core::control as ctl;
 use aether_host_core::stats::Stage;
-use aether_host_core::{sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
+use aether_host_core::{adapt, sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
 use aether_host_core::addrs;
 use aether_host_core::clipboard::{self as clip, ClipItem, EchoGuard, HostClipboard};
 use aether_host_windows::config::{auto_bitrate_mbps, Config};
@@ -483,6 +483,16 @@ struct Host {
     pairing: AtomicBool,
     /// Devices denied recently (no new prompt for them for a while).
     denied: Mutex<std::collections::HashMap<[u8; 32], Instant>>,
+    /// Same, by source address: a device rotating its key must not get a fresh prompt each time.
+    denied_ips: Mutex<std::collections::HashMap<std::net::IpAddr, Instant>>,
+    /// Denied or unanswered prompts lately, and the end of the silent refusal they can trigger.
+    strikes: Mutex<PairStrikes>,
+}
+
+#[derive(Default)]
+struct PairStrikes {
+    recent: Vec<Instant>,
+    locked_until: Option<Instant>,
 }
 
 impl Host {
@@ -569,6 +579,8 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
         fingerprint: server.cert_fingerprint,
         pairing: AtomicBool::new(false),
         denied: Default::default(),
+        denied_ips: Default::default(),
+        strikes: Default::default(),
     });
     if service_host {
         // The service is stopping (or moving to another session): end cleanly.
@@ -588,7 +600,11 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
                     handle(conn, host).await;
                 });
             }
-            Some(a) = actions.recv() => tray_action(&host, a).await,
+            Some(a) = actions.recv() => {
+                // Own task: an action waiting on a UAC prompt must not stop new connections.
+                let host = host.clone();
+                tokio::spawn(async move { tray_action(&host, a).await });
+            }
         }
     }
     Ok(())
@@ -679,7 +695,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         _ => return conn.close(0u32.into(), b"no session"),
     };
     let mut send = send;
-    let hello = match tokio::time::timeout(Duration::from_secs(5), ctl::read(&mut recv)).await {
+    let hello = match tokio::time::timeout(Duration::from_secs(5), ctl::read_max(&mut recv, 64 * 1024)).await {
         Ok(Ok(Msg::Hello(h))) => h,
         _ => return conn.close(0u32.into(), b"bad hello"),
     };
@@ -699,7 +715,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
         return;
     }
-    let start = match tokio::time::timeout(Duration::from_secs(5), ctl::read(&mut recv)).await {
+    let start = match tokio::time::timeout(Duration::from_secs(5), ctl::read_max(&mut recv, 64 * 1024)).await {
         Ok(Ok(Msg::SessionStart(s))) => s,
         _ => return conn.close(0u32.into(), b"bad hello"),
     };
@@ -738,6 +754,10 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     if host.current.lock().unwrap().as_ref().is_some_and(|c| !Arc::ptr_eq(c, &cancel)) {
         return conn.close(0u32.into(), b"superseded"); // an even newer client arrived meanwhile
     }
+    // A client that already gave up while waiting must not cause a display switch.
+    if conn.close_reason().is_some() {
+        return;
+    }
 
     match session(&conn, send, recv, start, &hello, &host, &name, cancel.clone()).await {
         Ok(reason) => println!("{name} disconnected: {reason}"),
@@ -771,6 +791,10 @@ struct HostWindow {
     send: Stage,
     kf_requests_seen: u64,
     audio_frames_seen: u64,
+    skipped: u64,
+    rtt_ms: f32,
+    sent_packets: u64,
+    lost_packets: u64,
 }
 
 impl HostWindow {
@@ -785,10 +809,14 @@ impl HostWindow {
             send: Stage::default(),
             kf_requests_seen: 0,
             audio_frames_seen: 0,
+            skipped: 0,
+            rtt_ms: 0.0,
+            sent_packets: 0,
+            lost_packets: 0,
         }
     }
 
-    fn take(&mut self, kf_requests: u64, audio_frames: u64) -> sessions::HostSecond {
+    fn take(&mut self, kf_requests: u64, audio_frames: u64, adapt: &adapt::Adapt) -> sessions::HostSecond {
         let secs = self.since.elapsed().as_secs_f32();
         let (e, c, s) = (self.encode.summary(), self.capture_to_encoded.summary(), self.send.summary());
         let out = sessions::HostSecond {
@@ -803,6 +831,12 @@ impl HostWindow {
             video_mbps: if secs > 0.0 { self.bytes as f32 * 8.0 / secs / 1e6 } else { 0.0 },
             keyframe_requests: kf_requests - self.kf_requests_seen,
             audio_frames: audio_frames - self.audio_frames_seen,
+            target_mbps: (adapt.bps() as f64 / 1e5).round() as f32 / 10.0,
+            fec_percent: adapt.fec() as u32,
+            frames_skipped: self.skipped,
+            rtt_ms: (self.rtt_ms * 10.0).round() / 10.0,
+            sent_packets: self.sent_packets,
+            lost_packets: self.lost_packets,
         };
         let (kr, af) = (kf_requests, audio_frames);
         *self = HostWindow::new();
@@ -810,6 +844,21 @@ impl HostWindow {
         self.audio_frames_seen = af;
         out
     }
+}
+
+/// Hand an adaptation decision to the encoder (bitrate, applied before its next frame) and the
+/// packetizer (FEC, from the next frame), and log it.
+fn apply_adapt(c: &adapt::Change, old_bps: u64, old_fec: u8, pipeline: &Pipeline, sender: &mut VideoSender) {
+    let mut what = Vec::new();
+    if let Some(b) = c.bps {
+        pipeline.bitrate_bps.store(b, Ordering::Relaxed);
+        what.push(format!("bitrate {:.1} → {:.1} Mbit/s", old_bps as f64 / 1e6, b as f64 / 1e6));
+    }
+    if let Some(f) = c.fec {
+        sender.set_fec_percent(f);
+        what.push(format!("FEC {old_fec}% → {f}%"));
+    }
+    println!("  adapt: {} ({})", what.join(", "), c.why);
 }
 
 /// Stream until the client leaves or something ends the session; returns why it ended.
@@ -836,7 +885,7 @@ async fn session(
     if wants_vd && !settings.virtual_display {
         println!("  virtual display switched off in the host's settings; streaming display {}", cfg.display);
     } else if wants_vd {
-        let (w, h, hz, only) = (start.width, start.height, start.refresh_hz.clamp(30, 240), start.only_display);
+        let (w, h, hz, only) = (start.width.clamp(64, 16384), start.height.clamp(64, 16384), start.refresh_hz.clamp(30, 240), start.only_display);
         match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only, &device).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
             Ok((vd, info)) => {
                 println!("  virtual display {} {}x{} @ {} Hz{}", info.device_name, info.width, info.height, info.refresh_hz, if only { ", other monitors off" } else { "" });
@@ -928,6 +977,8 @@ async fn session(
             service: host.service_host,
         },
     );
+    // Before any task is spawned below: if this fails, nothing is left running.
+    let mut sender = VideoSender::new(conn.clone(), 1, fec, fec_min)?;
     let audio_frames = Arc::new(AtomicU64::new(0));
     let audio = start_audio(&mut send, conn, audio_frames.clone()).await; // PC sound → audio datagrams; None if unavailable
 
@@ -979,18 +1030,40 @@ async fn session(
     });
     let kf_requests = Arc::new(AtomicU64::new(0));
     let kf = kf_requests.clone();
+    // Frame id of the last keyframe sent (u64::MAX: none yet), so a request for a loss that
+    // keyframe already repairs doesn't cost another one.
+    let last_idr = Arc::new(AtomicU64::new(u64::MAX));
+    let idr_seen = last_idr.clone();
     let (ev_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<ControlEvent>();
     let edge_out = out_tx.clone();
     let control = tokio::spawn(async move {
         // Injection runs on its own thread, which follows the input desktop (UAC prompts).
         let input = input::InputThread::spawn(rect);
+        let mut last_host_draws = None;
         loop {
             match ctl::read(&mut recv).await {
-                Ok(Msg::KeyframeRequest(_)) => {
-                    force.store(true, Ordering::Release);
+                Ok(Msg::KeyframeRequest(r)) => {
                     kf.fetch_add(1, Ordering::Relaxed);
+                    // last_good_frame_id: the first frame the device got after a gap (0: it just
+                    // wants one). A keyframe sent after that frame is already on its way.
+                    let sent = idr_seen.load(Ordering::Acquire);
+                    let covered = r.last_good_frame_id != 0 && sent != u64::MAX && (sent as u32).wrapping_sub(r.last_good_frame_id) as i32 > 0;
+                    if !covered {
+                        force.store(true, Ordering::Release);
+                    }
                 }
-                Ok(Msg::CursorMode(m)) => draw_cursor.store(m.host_draws, Ordering::Relaxed),
+                Ok(Msg::CursorMode(m)) => {
+                    draw_cursor.store(m.host_draws, Ordering::Relaxed);
+                    // Log changes only (the device may repeat the same mode).
+                    if last_host_draws != Some(m.host_draws) {
+                        last_host_draws = Some(m.host_draws);
+                        if m.host_draws {
+                            eprintln!("cursor: the device locked its pointer; the PC draws the cursor");
+                        } else {
+                            eprintln!("cursor: the device released its pointer lock; it draws its own pointer");
+                        }
+                    }
+                }
                 Ok(Msg::SecureAttention(_)) => match aether_host_windows::sas::send() {
                     Ok(()) => println!("Ctrl+Alt+Del from the device"),
                     Err(e) => println!("Ctrl+Alt+Del refused: {e}"),
@@ -1030,7 +1103,6 @@ async fn session(
         drop(input); // releases held keys/buttons
     });
 
-    let mut sender = VideoSender::new(conn.clone(), 1, fec, fec_min)?;
     let mut send_time = Stage::default();
     let mut last_report = Instant::now();
     let mut window = HostWindow::new();
@@ -1038,17 +1110,64 @@ async fn session(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut lost: Option<String> = None;
+    // Adaptive bitrate and FEC (AETHER_ADAPTIVE=off keeps both fixed); see aether_host_core::adapt.
+    let adaptive = std::env::var("AETHER_ADAPTIVE").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off"));
+    let mut adapt = adapt::Adapt::new(adapt::Limits::for_session(bitrate * 1_000_000, fec));
+    let adapt_start = Instant::now();
+    let mut adapt_tick = tokio::time::interval(Duration::from_millis(adapt::TICK_MS));
+    adapt_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_path = conn.stats().path;
+    let mut queue_min: Option<u64> = None;
+    let mut last_client: Option<(u64, u64, u64)> = None;
+    let mut last_idr_at: Option<Instant> = None;
+    let mut last_key_bytes = 0u64;
+    // Frames are being skipped until the next keyframe (one was dropped: the rest can't decode).
+    let mut skipping = false;
+    if !adaptive {
+        println!("  adaptive bitrate and FEC off (AETHER_ADAPTIVE=off)");
+    }
     let reason = loop {
         tokio::select! {
             f = rx.recv() => {
                 let Some((f, convert_done)) = f else { break "the encoder stopped".to_string() };
                 if overflowed.swap(false, Ordering::Relaxed) {
                     pipeline.request_keyframe();
+                    skipping = true;
+                }
+                // A queue that isn't draining means the link can't carry this rate: skip frames
+                // (whole ones, until a keyframe) rather than let the delay build up. Adaptation
+                // brings the rate down meanwhile.
+                let queued = sender.queued_bytes();
+                queue_min = Some(queue_min.map_or(queued, |q| q.min(queued)));
+                let limit = (adapt.bps() / 80).max(last_key_bytes * 2).max(256 << 10); // ~100 ms
+                if !f.keyframe && (skipping || queued > limit) {
+                    if !skipping {
+                        eprintln!("send: {:.0} ms of video still queued; skipping frames until the next keyframe", queued as f64 * 8000.0 / adapt.bps() as f64);
+                        pipeline.request_keyframe();
+                        skipping = true;
+                    }
+                    window.skipped += 1;
+                    continue;
+                }
+                skipping = false;
+                if f.keyframe {
+                    last_idr.store(sender.next_frame_id() as u64, Ordering::Release);
+                    last_idr_at = Some(Instant::now());
+                    last_key_bytes = f.data.len() as u64;
                 }
                 let t0 = clock::now_us();
-                if let Err(e) = sender.send(&f) {
-                    eprintln!("send: {e}");
-                    break format!("send failed: {e}");
+                match sender.send(&f) {
+                    Ok(_) => {}
+                    Err(aether_host_core::quinn::SendDatagramError::TooLarge) => {
+                        // The path's packet size shrank between sizing and sending: drop this frame.
+                        eprintln!("send: datagram too large for the path now; resyncing with a keyframe");
+                        pipeline.request_keyframe();
+                        skipping = true;
+                    }
+                    Err(e) => {
+                        eprintln!("send: {e}");
+                        break format!("send failed: {e}");
+                    }
                 }
                 let dt = (clock::now_us() - t0) as i64;
                 send_time.record_us(dt);
@@ -1071,7 +1190,29 @@ async fn session(
                         fps: r.fps,
                         latency_ms: r.end_to_end.as_ref().map(|t| t.p50_ms).unwrap_or(0.0),
                     });
-                    let h = window.take(kf_requests.load(Ordering::Relaxed), audio_frames.load(Ordering::Relaxed));
+                    let counts = (r.frames_delivered, r.frames_recovered, r.frames_dropped);
+                    if let Some((d, rc, dr)) = last_client {
+                        let c = adapt::ClientSample {
+                            delivered: counts.0.saturating_sub(d),
+                            recovered: counts.1.saturating_sub(rc),
+                            dropped: counts.2.saturating_sub(dr),
+                        };
+                        if adaptive {
+                            let (b, f) = (adapt.bps(), adapt.fec());
+                            if let Some(ch) = adapt.on_client(adapt_start.elapsed().as_millis() as u64, c) {
+                                apply_adapt(&ch, b, f, &pipeline, &mut sender);
+                            }
+                        }
+                        // Safety net: frames were lost and no keyframe went out for a second, so a
+                        // request may have gone missing (older apps drop one sent within 50 ms of
+                        // the last). Without one the picture stays broken.
+                        if c.dropped > 0 && last_idr_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                            println!("  {} frames lost on the device and no keyframe since: sending one", c.dropped);
+                            pipeline.request_keyframe();
+                        }
+                    }
+                    last_client = Some(counts);
+                    let h = window.take(kf_requests.load(Ordering::Relaxed), audio_frames.load(Ordering::Relaxed), &adapt);
                     log.stats(Some(sessions::Client::from(&r)), h);
                     last_line = Instant::now();
                 }
@@ -1081,9 +1222,29 @@ async fn session(
             _ = tick.tick() => {
                 // A client that sends no stats (older app): still log the host's side.
                 if last_line.elapsed() >= Duration::from_millis(2500) {
-                    let h = window.take(kf_requests.load(Ordering::Relaxed), audio_frames.load(Ordering::Relaxed));
+                    let h = window.take(kf_requests.load(Ordering::Relaxed), audio_frames.load(Ordering::Relaxed), &adapt);
                     log.stats(None, h);
                     last_line = Instant::now();
+                }
+            }
+            _ = adapt_tick.tick() => {
+                let p = conn.stats().path;
+                let s = adapt::PathSample {
+                    queued_bytes: queue_min.take().unwrap_or_else(|| sender.queued_bytes()),
+                    rtt_ms: p.rtt.as_secs_f64() * 1000.0,
+                    min_rtt_ms: p.min_rtt.as_secs_f64() * 1000.0,
+                    sent_packets: p.sent_packets.saturating_sub(last_path.sent_packets),
+                    lost_packets: p.lost_packets.saturating_sub(last_path.lost_packets),
+                };
+                last_path = p;
+                window.rtt_ms = s.rtt_ms as f32;
+                window.sent_packets += s.sent_packets;
+                window.lost_packets += s.lost_packets;
+                if adaptive {
+                    let (b, f) = (adapt.bps(), adapt.fec());
+                    if let Some(ch) = adapt.on_path(adapt_start.elapsed().as_millis() as u64, s) {
+                        apply_adapt(&ch, b, f, &pipeline, &mut sender);
+                    }
                 }
             }
             e = conn.closed() => break lost.take().unwrap_or_else(|| format!("connection closed: {e}")),
@@ -1292,6 +1453,24 @@ fn host_name() -> String {
 const DENIED_COOLDOWN: Duration = Duration::from_secs(30);
 /// How long the PC's prompt waits for an answer.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// This many denied or unanswered prompts within `STRIKE_WINDOW` stop new pairing requests for
+/// `STRIKE_WINDOW`, so a stranger cannot keep a prompt on the PC's screen.
+const STRIKE_LIMIT: usize = 3;
+const STRIKE_WINDOW: Duration = Duration::from_secs(600);
+
+impl Host {
+    /// Record a denied or unanswered prompt; the third within the window starts the lockout.
+    fn pair_strike(&self) {
+        let mut s = self.strikes.lock().unwrap();
+        s.recent.retain(|at| at.elapsed() < STRIKE_WINDOW);
+        s.recent.push(Instant::now());
+        if s.recent.len() >= STRIKE_LIMIT {
+            s.recent.clear();
+            s.locked_until = Some(Instant::now() + STRIKE_WINDOW);
+            println!("pairing: too many denied or unanswered requests; refusing new ones for 10 minutes");
+        }
+    }
+}
 
 /// Ask someone at the PC to approve a device that is not paired yet. `Ok` once approved (the
 /// device is on the list and has been told); `Err(reason for the device)` otherwise.
@@ -1306,10 +1485,20 @@ async fn pair(
     let Some(fp) = device else {
         return Err("This PC needs devices to pair first, and this version of the Aether app cannot. Update the app.".into());
     };
+    let ip = conn.remote_address().ip().to_canonical();
+    {
+        let mut s = host.strikes.lock().unwrap();
+        if s.locked_until.is_some_and(|t| Instant::now() < t) {
+            return Err("This PC is not accepting new pairing requests right now. Try again later.".into());
+        }
+        s.locked_until = None;
+    }
     {
         let mut denied = host.denied.lock().unwrap();
         denied.retain(|_, at| at.elapsed() < DENIED_COOLDOWN);
-        if denied.contains_key(&fp) {
+        let mut denied_ips = host.denied_ips.lock().unwrap();
+        denied_ips.retain(|_, at| at.elapsed() < DENIED_COOLDOWN);
+        if denied.contains_key(&fp) || denied_ips.contains_key(&ip) {
             return Err("The PC denied this device a moment ago. Try again in half a minute.".into());
         }
     }
@@ -1349,11 +1538,14 @@ async fn pair(
         }
         _ = tokio::time::sleep(APPROVAL_TIMEOUT) => {
             prompt.close();
+            host.pair_strike();
             return Err("Nobody approved this device on the PC in time.".into());
         }
     };
     if !approved {
         host.denied.lock().unwrap().insert(fp, Instant::now());
+        host.denied_ips.lock().unwrap().insert(ip, Instant::now());
+        host.pair_strike();
         return Err("The PC denied this device.".into());
     }
     pairing::Allowlist::host().add(&fp, name, os).map_err(|e| format!("The PC could not save the pairing: {e}"))?;

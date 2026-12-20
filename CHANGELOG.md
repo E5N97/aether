@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.0.8 (2026-12-20)
+
+### New
+- **Adaptive bitrate.** The host now watches the connection itself: video waiting to be sent, the
+  round trip rising above its usual value, and lost packets. When the link can't keep up it lowers
+  the bitrate within a fraction of a second (by 15–30%), then climbs back slowly to the negotiated
+  rate once the link has been clear for 2 seconds. It never goes above what the session started at
+  (automatic or the tray setting), nor below a fifth of it. The encoder changes rate between frames,
+  with no restart and no keyframe (AMF, NVENC and Media Foundation).
+- **Adaptive FEC.** Error correction now matches the loss actually seen instead of a fixed 30%: 10%
+  on a clean link, raised at once when packets are lost or the device reports frames FEC couldn't
+  repair, then lowered a step at a time once the loss has gone. On a clean link this saves a fifth
+  of the data sent. Works with the current iPad and iPhone apps, which read the FEC level from each
+  packet. `AETHER_ADAPTIVE=off` keeps bitrate and FEC fixed.
+- **No more lag building up on a slow link.** If about 100 ms of video is still waiting to be sent,
+  the host skips frames until the next keyframe instead of queueing them, so a weak connection shows
+  a brief pause rather than a growing delay.
+
+### Fixed
+- **A broken picture that didn't recover.** If the device lost a frame and never asked for a keyframe
+  (for instance the last frame before the screen went still), the picture stayed corrupt until
+  something else went wrong. The host now sends a keyframe when the device reports lost frames and
+  none has gone out since. Requests for a loss that a keyframe already on its way repairs no longer
+  cost another one.
+- **Encoders stuck a frame behind.** After a failed read (NVENC), a slow frame (AMF) or a format
+  change (Media Foundation), every later frame came out one frame late, and on NVENC the stream
+  could fall into a run of keyframes. The encoder now drops the one frame and stays in step.
+- **A network change could end the session.** If the largest packet the path allows shrank
+  mid-frame, the session closed; the frame is now dropped and a keyframe sent.
+- A dropped frame no longer lets the following frames through to the device (they couldn't decode);
+  frames are skipped until the keyframe arrives.
+- Relative mouse movement no longer stops for the rest of the session after one invalid value.
+
+### Faster
+- One less full-frame copy per frame when the device draws its own cursor (about 45 MB per frame at
+  iPad resolution), which matters most on laptop GPUs.
+- Windows' 1 ms timer while streaming (some waits rounded up to 15.6 ms before), and the host opts out
+  of Windows power throttling on laptops.
+- One less copy of every encoded frame, and session logs are written on their own thread instead of
+  the one that sends video.
+
+### Security
+- Before a device is paired, the host accepts only small messages from it (it could make the host
+  reserve about 32 MB per connection).
+- Pairing prompts are rate-limited by address as well as by device, and after three denied or
+  unanswered prompts in 10 minutes new requests are refused for 10 minutes.
+- System tools and `sas.dll` are loaded by their full System32 path.
+
+### Other
+- Tray actions that wait on a UAC prompt no longer stop new connections meanwhile.
+- A device that gives up while the host is still setting up no longer switches displays.
+- The host log notes when the device locks or releases its pointer, and session logs record the
+  adaptive bitrate and FEC, frames skipped, round trip and packet loss each second.
+
 ## 1.0.7 (2026-12-18)
 
 ### New

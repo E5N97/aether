@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn aether_nvenc_submit(nv: *mut Nv, tex: *mut c_void, force_idr: c_int) -> c_int;
     fn aether_nvenc_lock(nv: *mut Nv, data: *mut *const u8, len: *mut u32, keyframe: *mut c_int) -> c_int;
     fn aether_nvenc_unlock(nv: *mut Nv);
+    fn aether_nvenc_set_bitrate(nv: *mut Nv, bitrate: u32) -> c_int;
 }
 
 #[derive(Debug)]
@@ -68,6 +69,14 @@ impl Encoder {
 
     pub fn submit(&self, nv12: &ID3D11Texture2D, force_idr: bool) -> Result<(), NvError> {
         match unsafe { aether_nvenc_submit(self.nv, nv12.as_raw(), force_idr as c_int) } {
+            0 => Ok(()),
+            _ => Err(self.error()),
+        }
+    }
+
+    /// Changes the target bitrate between frames, without an IDR. Call from the submit thread.
+    pub fn set_bitrate(&self, bps: u64) -> Result<(), NvError> {
+        match unsafe { aether_nvenc_set_bitrate(self.nv, bps.min(u32::MAX as u64) as u32) } {
             0 => Ok(()),
             _ => Err(self.error()),
         }

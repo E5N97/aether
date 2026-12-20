@@ -153,6 +153,15 @@ pub struct HostSecond {
     pub video_mbps: f32,
     pub keyframe_requests: u64,
     pub audio_frames: u64,
+    /// Adaptive bitrate and FEC at the end of the window.
+    pub target_mbps: f32,
+    pub fec_percent: u32,
+    /// Frames not sent because the send queue was too deep (until the next keyframe).
+    pub frames_skipped: u64,
+    /// The QUIC path as the host sees it: smoothed round trip, packets sent and lost.
+    pub rtt_ms: f32,
+    pub sent_packets: u64,
+    pub lost_packets: u64,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -268,8 +277,13 @@ fn file_safe(s: &str) -> String {
 }
 
 /// Writes one session's log. Never fails the session: on I/O errors it reports once and stops.
+///
+/// The file is written by a dedicated thread, so disk I/O never stalls the task that sends video.
 pub struct SessionLog {
-    file: Option<std::io::BufWriter<std::fs::File>>,
+    /// Lines for the writer thread; None once the log is being closed.
+    tx: Option<std::sync::mpsc::Sender<Line>>,
+    /// The writer thread signals here when it has flushed and exited.
+    done: std::sync::mpsc::Receiver<()>,
     pub path: PathBuf,
     start: Instant,
     lines: Vec<StatsLine>,
@@ -280,38 +294,70 @@ impl SessionLog {
         let (y, mo, d, h, mi, s) = aether_host_windows::sys::local_time();
         let name = format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{}.jsonl", file_safe(&header.device));
         let path = dir.join(name);
-        let file = std::fs::create_dir_all(dir).and_then(|_| std::fs::File::create(&path)).map(std::io::BufWriter::new);
-        let mut log = SessionLog { file: None, path, start: Instant::now(), lines: Vec::new() };
-        match file {
-            Ok(f) => {
-                log.file = Some(f);
-                prune(dir);
-            }
-            Err(e) => println!("  session log {}: {e}", log.path.display()),
+        let (tx, rx) = std::sync::mpsc::channel::<Line>();
+        let (done_tx, done) = std::sync::mpsc::channel::<()>();
+        let (wdir, wpath) = (dir.to_path_buf(), path.clone());
+        let spawned = std::thread::Builder::new().name("session-log".into()).spawn(move || {
+            writer_thread(&wdir, &wpath, rx);
+            let _ = done_tx.send(());
+        });
+        if let Err(e) = spawned {
+            println!("  session log {}: {e}", path.display());
         }
-        log.write(&Line::Session(header.clone()));
+        let log = SessionLog { tx: Some(tx), done, path, start: Instant::now(), lines: Vec::new() };
+        log.write(Line::Session(header.clone()));
         log
     }
 
-    fn write(&mut self, line: &Line) {
-        let Some(f) = self.file.as_mut() else { return };
-        let r = serde_json::to_writer(&mut *f, line).map_err(std::io::Error::from).and_then(|_| f.write_all(b"\n")).and_then(|_| f.flush());
-        if let Err(e) = r {
-            println!("  session log {}: {e}", self.path.display());
-            self.file = None;
+    fn write(&self, line: Line) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(line); // the writer is gone after an I/O error: nothing to do
         }
     }
 
     pub fn stats(&mut self, client: Option<Client>, host: HostSecond) {
         let line = StatsLine { t: (self.start.elapsed().as_secs_f32() * 10.0).round() / 10.0, client, host };
-        self.write(&Line::Stats(line.clone()));
+        self.write(Line::Stats(line.clone()));
         self.lines.push(line);
     }
 
-    pub fn finish(mut self, reason: &str) -> Summary {
+    pub fn finish(self, reason: &str) -> Summary {
         let s = summarize(&self.lines, self.start.elapsed().as_secs_f32(), reason);
-        self.write(&Line::Summary(s.clone()));
-        s
+        self.write(Line::Summary(s.clone()));
+        s // dropping `self` waits for the writer to flush
+    }
+}
+
+impl Drop for SessionLog {
+    fn drop(&mut self) {
+        // Closing the channel ends the writer once it has written everything queued; wait briefly
+        // for that so the last lines are on disk, but never hold up the session for long.
+        self.tx = None;
+        let _ = self.done.recv_timeout(std::time::Duration::from_secs(2));
+    }
+}
+
+/// Create the file, prune old ones, then write lines as they arrive until the channel closes.
+/// On an I/O error it reports once and keeps draining, so senders never block or fail.
+fn writer_thread(dir: &Path, path: &Path, rx: std::sync::mpsc::Receiver<Line>) {
+    let file = std::fs::create_dir_all(dir).and_then(|_| std::fs::File::create(path)).map(std::io::BufWriter::new);
+    let mut file = match file {
+        Ok(f) => {
+            prune(dir);
+            Some(f)
+        }
+        Err(e) => {
+            println!("  session log {}: {e}", path.display());
+            None
+        }
+    };
+    for line in rx {
+        let Some(f) = file.as_mut() else { continue };
+        let r = serde_json::to_writer(&mut *f, &line).map_err(std::io::Error::from).and_then(|_| f.write_all(b"\n")).and_then(|_| f.flush());
+        if let Err(e) = r {
+            println!("  session log {}: {e}", path.display());
+            file = None;
+        }
     }
 }
 

@@ -17,7 +17,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 [![GPUs: AMD · NVIDIA · Intel](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-**[⬇︎ Download Aether-Setup-1.0.7.exe](https://github.com/E5N97/aether/releases/latest)** ·
+**[⬇︎ Download Aether-Setup-1.0.8.exe](https://github.com/E5N97/aether/releases/latest)** ·
 [What's new](#new-in-10) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
@@ -107,8 +107,8 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 
 ## Features
 
-- **Low latency first.** QUIC datagrams with 30% Reed-Solomon FEC and a newest-frame-wins reassembler,
-  BBR congestion control, real-time socket marking, and a host that runs its GPU work in the REALTIME
+- **Low latency first.** QUIC datagrams with Reed-Solomon FEC and a newest-frame-wins reassembler,
+  bitrate and FEC that adapt to the connection as it changes, BBR congestion control, real-time socket marking, and a host that runs its GPU work in the REALTIME
   scheduling class.
 - **Native picture.** HEVC at the iPad's own resolution and up to 120 Hz, decoded by VideoToolbox and shown
   through the Air Protocol renderer (the hardware overlay path; Metal as a fallback).
@@ -142,7 +142,7 @@ discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 
 ## Install
 
-**Windows host.** Download **Aether-Setup-1.0.7.exe** from
+**Windows host.** Download **Aether-Setup-1.0.8.exe** from
 [Releases](https://github.com/E5N97/aether/releases/latest) and run it. The animated installer sets up:
 
 - the Aether service and tray app;
@@ -215,7 +215,7 @@ cargo build --release
 .\target\release\aether-host.exe recv 127.0.0.1:9777   # test receiver (--loss 2 --burst 3 simulates Wi-Fi)
 .\target\release\aether-host.exe bench -d 0            # local capture+encode latency
 .\target\release\aether-host.exe sessions --last 5     # recent session performance
-host\installer\build.ps1                               # Aether-Setup-1.0.7.exe
+host\installer\build.ps1                               # Aether-Setup-1.0.8.exe
 cargo test
 ```
 iPad client (Mac, from the repo root):
@@ -236,4 +236,4 @@ The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/projec
 
 ## Roadmap
 
-Runtime-adaptive bitrate and FEC · auto-reconnect when the host restarts · macOS host · code signing.
+Auto-reconnect when the host restarts · macOS host · code signing.

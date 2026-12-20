@@ -221,6 +221,10 @@ impl Overlay {
         let (Some(base), Some((composed, rtv))) = (&self.base, &self.composed) else {
             return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
         };
+        // No cursor to draw: encode the desktop copy as it is, without another full-frame copy.
+        if !(self.visible && self.images.is_some()) {
+            return Ok(base.clone());
+        }
         unsafe {
             self.ctx.CopyResource(composed, base);
             if let (true, Some(img)) = (self.visible, &self.images) {

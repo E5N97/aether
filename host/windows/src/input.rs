@@ -224,6 +224,9 @@ impl Injector {
 
     /// `x`, `y` in 0..1 of the streamed display.
     pub fn move_abs(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
         let Some(r) = self.rect else { return };
         let (vx, vy, vw, vh) = unsafe {
             (
@@ -241,6 +244,10 @@ impl Injector {
     }
 
     pub fn move_rel(&mut self, dx: f32, dy: f32) {
+        // One NaN would poison the sub-pixel remainder for the rest of the session.
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
         // Relative moves go through Windows' own pointer speed and acceleration, like a real mouse.
         let (x, y) = (self.frac.0 + dx, self.frac.1 + dy);
         let (ix, iy) = (x.trunc(), y.trunc());
@@ -330,7 +337,13 @@ fn snap_to_resize_zone() {
     if unsafe { GetCursorPos(&mut p) }.is_err() {
         return;
     }
-    if let Some(t) = crate::resize_snap::target(p) {
+    let started = std::time::Instant::now();
+    let target = crate::resize_snap::target(p);
+    let took = started.elapsed();
+    if took > std::time::Duration::from_millis(2) {
+        eprintln!("input: resize snap check took {} ms", took.as_millis());
+    }
+    if let Some(t) = target {
         if unsafe { SetCursorPos(t.x, t.y) }.is_ok() {
             eprintln!("input: press at ({}, {}) moved onto a window's resize zone at ({}, {})", p.x, p.y, t.x, t.y);
         }

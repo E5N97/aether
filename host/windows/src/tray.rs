@@ -685,7 +685,7 @@ pub fn relaunch_elevated() -> bool {
     r.0 as isize > 32
 }
 
-fn hidden(program: &str) -> std::process::Command {
+fn hidden(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut c = std::process::Command::new(program);
@@ -695,7 +695,8 @@ fn hidden(program: &str) -> std::process::Command {
 
 /// Is the "start at sign-in, as administrator" task registered?
 pub fn startup_enabled() -> bool {
-    hidden("schtasks.exe").args(["/Query", "/TN", TASK_NAME]).output().map(|o| o.status.success()).unwrap_or(false)
+    // Full System32 paths: this host may run elevated (see sys::system32_exe).
+    hidden(crate::sys::system32_exe("schtasks.exe")).args(["/Query", "/TN", TASK_NAME]).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 /// Register (or remove) a scheduled task that starts the host at sign-in with highest
@@ -722,7 +723,7 @@ pub fn set_startup(on: bool) -> Result<(), String> {
     } else {
         format!("$ErrorActionPreference = 'Stop'; Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false")
     };
-    let o = hidden("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().map_err(|e| e.to_string())?;
+    let o = hidden(crate::sys::system32_exe("WindowsPowerShell\\v1.0\\powershell.exe")).args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().map_err(|e| e.to_string())?;
     if o.status.success() {
         Ok(())
     } else if !is_elevated() {

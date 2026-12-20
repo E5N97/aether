@@ -155,6 +155,8 @@ pub struct VideoInfo {
 pub struct Pipeline {
     pub info: VideoInfo,
     pub force_idr: Arc<AtomicBool>,
+    /// Target bitrate: the media thread applies a change to the encoder before its next frame.
+    pub bitrate_bps: Arc<AtomicU64>,
     /// Draw the PC cursor into the video (the client has locked its pointer and shows none).
     pub draw_cursor: Arc<AtomicBool>,
     /// Desktop frames DWM presented (as Desktop Duplication counted them) and how many of them
@@ -168,6 +170,29 @@ pub struct Pipeline {
 }
 
 pub type FrameSink = Box<dyn FnMut(EncodedFrame) + Send>;
+
+/// Keep Windows from slowing the host down to save power (EcoQoS on laptops, coarse timers for
+/// background processes): it decides how soon a frame goes out.
+fn opt_out_of_power_throttling() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    };
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask: 0, // control both, enable neither: never throttle
+        };
+        let _ = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const _,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    });
+}
 
 fn boost_current_thread(pin_ccd0: bool) {
     unsafe {
@@ -189,6 +214,8 @@ impl Pipeline {
         let d = displays.get(cfg.display).ok_or("no such display")?.clone();
         let info = VideoInfo { width: d.width & !1, height: d.height & !1, fps: d.refresh_hz.max(30) };
         let force_idr = Arc::new(AtomicBool::new(true));
+        let bitrate_bps = Arc::new(AtomicU64::new(cfg.bitrate_bps));
+        let target_bps = bitrate_bps.clone();
         let draw_cursor = Arc::new(AtomicBool::new(false));
         let windows_cursor = Arc::new(AtomicBool::new(false));
         let wc = windows_cursor.clone();
@@ -204,6 +231,17 @@ impl Pipeline {
             .name("aether-media".into())
             .spawn(move || {
                 boost_current_thread(cfg.pin_ccd0);
+                opt_out_of_power_throttling();
+                // 1 ms timer ticks while streaming: capture's frame waits and the held-back cursor
+                // timeout are kernel waits, which otherwise round up to 15.6 ms.
+                unsafe { windows::Win32::Media::timeBeginPeriod(1) };
+                struct EndPeriod;
+                impl Drop for EndPeriod {
+                    fn drop(&mut self) {
+                        unsafe { windows::Win32::Media::timeEndPeriod(1) };
+                    }
+                }
+                let _end_period = EndPeriod;
                 let setup = || -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
                     let gpu = display::open(&d)?;
                     let cap = capture::Capture::new(&gpu.device, &gpu.output)?;
@@ -261,7 +299,11 @@ impl Pipeline {
                         for (capture_us, convert_done_us, idr) in meta_rx {
                             match enc.collect(idr, &mut bits) {
                                 Ok(keyframe) => sink(EncodedFrame {
-                                    data: bits.clone(),
+                                    // Hand the buffer over rather than copy it; the next starts at twice this size.
+                                    data: {
+                                        let next = Vec::with_capacity(bits.len().max(64 << 10) * 2);
+                                        std::mem::replace(&mut bits, next)
+                                    },
                                     keyframe,
                                     capture_us,
                                     convert_done_us,
@@ -298,6 +340,7 @@ impl Pipeline {
                 // desktop a cursor move goes out at once.
                 let mut last_desktop = Instant::now() - Duration::from_secs(1);
                 let mut last_capture_error: Option<String> = None;
+                let mut applied_bps = cfg.bitrate_bps;
                 while !st.load(Ordering::Relaxed) {
                     let draw = dc.load(Ordering::Relaxed);
                     let now_dragging = indirect && display::window_drag_active();
@@ -428,6 +471,14 @@ impl Pipeline {
                         eprintln!("capture: recovered");
                     }
                     let convert_done_us = clock::now_us();
+                    let want_bps = target_bps.load(Ordering::Relaxed);
+                    if want_bps != applied_bps {
+                        match enc.set_bitrate(want_bps) {
+                            Ok(()) => eprintln!("encode: bitrate now {:.1} Mbit/s", want_bps as f64 / 1e6),
+                            Err(e) => eprintln!("encode: couldn't change the bitrate to {:.1} Mbit/s: {e}", want_bps as f64 / 1e6),
+                        }
+                        applied_bps = want_bps; // don't retry every frame if the encoder refused
+                    }
                     let idr = fi.swap(false, Ordering::AcqRel);
                     match enc.submit(&nv12, idr) {
                         Ok(()) => {
@@ -453,7 +504,7 @@ impl Pipeline {
             })?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Pipeline { info, force_idr, draw_cursor, dwm_frames, dwm_merged, windows_cursor, stop, thread: Some(thread) }),
+            Ok(Ok(())) => Ok(Pipeline { info, force_idr, bitrate_bps, draw_cursor, dwm_frames, dwm_merged, windows_cursor, stop, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e.into())

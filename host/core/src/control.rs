@@ -10,9 +10,18 @@ pub async fn write(send: &mut SendStream, msg: Msg) -> Result<()> {
 }
 
 pub async fn read(recv: &mut RecvStream) -> Result<Msg> {
+    read_max(recv, usize::MAX).await
+}
+
+/// Like `read`, but refuses a message over `max` bytes before allocating for it. For peers that
+/// are not authenticated yet: they must not make the host allocate tens of megabytes.
+pub async fn read_max(recv: &mut RecvStream, max: usize) -> Result<Msg> {
     let mut len = [0u8; 4];
     recv.read_exact(&mut len).await?;
     let len = control::check_len(u32::from_be_bytes(len)).map_err(|e| anyhow!("{e:?}"))?;
+    if len > max {
+        return Err(anyhow!("message too large ({len} bytes)"));
+    }
     let mut body = vec![0u8; len];
     recv.read_exact(&mut body).await?;
     control::decode(&body).map_err(|e| anyhow!("{e:?}"))

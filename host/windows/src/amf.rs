@@ -280,6 +280,10 @@ pub struct Encoder {
     codec: Codec,
     component: Obj,
     context: Obj,
+    fps: u32,
+    /// Access units still owed by the encoder after a collect timed out: the next collect drops
+    /// them, so the stream doesn't run a frame behind for the rest of the session.
+    owed: std::sync::atomic::AtomicU32,
     _lib: HMODULE,
 }
 
@@ -379,12 +383,26 @@ impl Encoder {
             type FnInit = unsafe extern "system" fn(*mut c_void, i32, i32, i32) -> AmfResult;
             check("Encoder Init", slot::<FnInit>(comp, COMPONENT_INIT)(comp, AMF_SURFACE_NV12, cfg.width as i32, cfg.height as i32))?;
 
-            Ok(Encoder { codec: cfg.codec, component: c, context, _lib: lib })
+            Ok(Encoder { codec: cfg.codec, component: c, context, fps: cfg.fps.max(1), owed: Default::default(), _lib: lib })
         }
     }
 
     pub fn codec(&self) -> Codec {
         self.codec
+    }
+
+    /// Changes the target bitrate between frames (dynamic properties: no reset, no IDR). The VBV
+    /// stays one frame at the new rate.
+    pub fn set_bitrate(&self, bps: u64) -> Result<(), AmfError> {
+        let p = match self.codec {
+            Codec::H264 => &H264,
+            Codec::Hevc => &HEVC,
+        };
+        let c = &self.component;
+        check("TargetBitrate", c.set(p.target_bitrate, Variant::i64(bps as i64)))?;
+        let _ = c.set(p.peak_bitrate, Variant::i64(bps as i64));
+        let _ = c.set(p.vbv_size, Variant::i64((bps / self.fps as u64) as i64));
+        Ok(())
     }
 
     /// Encode one NV12 texture. Blocks until VCN returns the access unit (Annex-B).
@@ -454,6 +472,11 @@ impl Encoder {
                 let r = slot::<FnQuery>(comp, COMPONENT_QUERY_OUTPUT)(comp, &mut data);
                 if !data.is_null() {
                     let buf = Obj(data); // output AMFData is an AMFBuffer
+                    let owed = &self.owed;
+                    if owed.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                        owed.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        continue; // a late frame from a collect that gave up (that one forced an IDR)
+                    }
                     let keyframe = buf
                         .get(p.output_data_type)
                         .map(|v| v.value.int64 == p.output_type_idr)
@@ -472,6 +495,7 @@ impl Encoder {
                 }
                 std::hint::spin_loop();
             }
+            self.owed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Err(AmfError("QueryOutput timeout", -1))
         }
     }

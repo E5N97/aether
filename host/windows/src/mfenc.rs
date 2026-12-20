@@ -201,8 +201,9 @@ impl Encoder {
         }
     }
 
-    /// Wait (up to 500 ms) for an event counted by `take`, then consume one.
-    fn wait_for(&self, take: impl Fn(&mut Events) -> bool, what: &str) -> Result<i64, MfError> {
+    /// Wait (up to 500 ms) for an event counted by `take`, then consume one. `advance`: hand out
+    /// the next sample time (submit only, so samples stay one frame apart).
+    fn wait_for(&self, take: impl Fn(&mut Events) -> bool, advance: bool, what: &str) -> Result<i64, MfError> {
         let deadline = Instant::now() + Duration::from_millis(500);
         loop {
             {
@@ -210,7 +211,9 @@ impl Encoder {
                 self.pump(&mut st.0)?;
                 if take(&mut st.0) {
                     let t = st.1;
-                    st.1 += self.frame_100ns;
+                    if advance {
+                        st.1 += self.frame_100ns;
+                    }
                     return Ok(t);
                 }
             }
@@ -231,6 +234,7 @@ impl Encoder {
                 }
                 ok
             },
+            true,
             "room for a frame",
         )?;
         unsafe {
@@ -258,15 +262,47 @@ impl Encoder {
                 }
                 ok
             },
+            false,
             "an encoded frame",
         )?;
+        // A format change answers once with no frame; the frame itself is ready straight after.
+        for attempt in 0..2 {
+            match self.output(force_idr, out) {
+                Err(e) if attempt == 0 && e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                    unsafe {
+                        if let Ok(t) = self.mft.GetOutputAvailableType(0, 0) {
+                            let _ = self.mft.SetOutputType(0, &t, 0);
+                        }
+                    }
+                }
+                Err(e) => return Err(err("ProcessOutput", e)),
+                Ok(k) => return Ok(k),
+            }
+        }
+        Err(MfError("the encoder changed its output format twice in a row".into()))
+    }
+
+    /// Changes the target bitrate between frames, if this encoder allows it mid-stream.
+    pub fn set_bitrate(&self, bps: u64) -> Result<(), MfError> {
+        let api = self.api.as_ref().ok_or_else(|| MfError("this encoder has no rate controls".into()))?;
+        unsafe {
+            if api.IsModifiable(&CODECAPI_AVEncCommonMeanBitRate).is_err() {
+                return Err(MfError("this encoder can't change its bitrate mid-stream".into()));
+            }
+            api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bps.min(u32::MAX as u64) as u32))
+                .map_err(|e| err("change the bitrate", e))
+        }
+    }
+
+    /// One ProcessOutput call: the frame into `out`, or the raw error.
+    fn output(&self, force_idr: bool, out: &mut Vec<u8>) -> windows::core::Result<bool> {
         unsafe {
             let own = if self.provides_samples {
                 None
             } else {
-                let s = MFCreateSample().map_err(|e| err("sample", e))?;
-                let b = MFCreateMemoryBuffer(self.output_size).map_err(|e| err("buffer", e))?;
-                s.AddBuffer(&b).map_err(|e| err("sample", e))?;
+                let s = MFCreateSample()?;
+                let b = MFCreateMemoryBuffer(self.output_size)?;
+                s.AddBuffer(&b)?;
                 Some(s)
             };
             let mut buf = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(own), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
@@ -274,21 +310,13 @@ impl Encoder {
             let r = self.mft.ProcessOutput(0, &mut buf, &mut status);
             let sample = ManuallyDrop::take(&mut buf[0].pSample);
             drop(ManuallyDrop::take(&mut buf[0].pEvents));
-            if let Err(e) = r {
-                if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
-                    // The encoder settled its output format: take the type it offers, no frame this time.
-                    if let Ok(t) = self.mft.GetOutputAvailableType(0, 0) {
-                        let _ = self.mft.SetOutputType(0, &t, 0);
-                    }
-                }
-                return Err(err("ProcessOutput", e));
-            }
-            let sample = sample.ok_or_else(|| MfError("encoder returned no sample".into()))?;
+            r?;
+            let sample = sample.ok_or_else(|| windows::core::Error::new(windows::Win32::Foundation::E_UNEXPECTED, "encoder returned no sample"))?;
             let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).map(|v| v != 0).unwrap_or(force_idr);
-            let mb = sample.ConvertToContiguousBuffer().map_err(|e| err("output buffer", e))?;
+            let mb = sample.ConvertToContiguousBuffer()?;
             let mut ptr = std::ptr::null_mut();
             let mut len = 0u32;
-            mb.Lock(&mut ptr, None, Some(&mut len)).map_err(|e| err("lock output", e))?;
+            mb.Lock(&mut ptr, None, Some(&mut len))?;
             out.clear();
             out.extend_from_slice(std::slice::from_raw_parts(ptr, len as usize));
             let _ = mb.Unlock();

@@ -413,7 +413,9 @@ unsafe fn supervise(stop: HANDLE, changed: HANDLE, child_stop: HANDLE) {
                     break;
                 }
             } else {
-                break; // WAIT_FAILED: should not happen; relaunch
+                // WAIT_FAILED: should not happen; relaunch, but not in a tight loop.
+                std::thread::sleep(Duration::from_secs(1));
+                break;
             }
         }
         let _ = CloseHandle(child.process);

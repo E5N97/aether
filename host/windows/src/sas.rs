@@ -4,6 +4,7 @@
 //! (`SoftwareSASGeneration` = 1 or 3). `service install` turns that on (the user agreed) and
 //! `service uninstall` puts back what was there before.
 
+use std::os::windows::ffi::OsStrExt;
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
@@ -26,7 +27,9 @@ pub fn send() -> Result<(), String> {
         return Err("the Software Secure Attention Sequence policy does not allow services: reinstall the Aether service".into());
     }
     unsafe {
-        let lib = LoadLibraryW(w!("sas.dll")).map_err(|e| format!("sas.dll: {e}"))?;
+        // Full System32 path, so a planted sas.dll elsewhere is never loaded into this SYSTEM process.
+        let path: Vec<u16> = crate::sys::system32_exe("sas.dll").as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let lib = LoadLibraryW(PCWSTR(path.as_ptr())).map_err(|e| format!("sas.dll: {e}"))?;
         let f = GetProcAddress(lib, s!("SendSAS")).ok_or("SendSAS missing")?;
         let send_sas: unsafe extern "system" fn(i32) = std::mem::transmute(f);
         send_sas(0); // FALSE: called from a service, not as the user
