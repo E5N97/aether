@@ -29,6 +29,22 @@ pub struct Injector {
     /// went far enough to hand the pointer back to the device.
     edge_push: f32,
     top_edge: bool,
+    /// Where the last absolute move put the cursor (pixels), to turn absolute moves into relative
+    /// ones while a game has hidden the cursor.
+    last_abs: Option<(f32, f32)>,
+    /// Last answer of [`game_has_mouse`], for logging changes.
+    game_logged: bool,
+}
+
+/// An app (a game, in mouse-look) has hidden the Windows cursor and reads the mouse itself.
+/// False when Windows can't tell.
+fn game_has_mouse() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
+    let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    if unsafe { GetCursorInfo(&mut ci) }.is_err() {
+        return false;
+    }
+    ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.is_invalid()
 }
 
 /// HID usage → (set-1 scancode, extended). `None` for usages handled as virtual keys or unknown.
@@ -144,7 +160,7 @@ impl InputThread {
             .name("aether-input".into())
             .spawn(move || {
                 let _ = crate::desktop::follow_input_desktop();
-                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false };
+                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false, last_abs: None, game_logged: false };
                 let mut checked = std::time::Instant::now();
                 loop {
                     match rx.recv_timeout(std::time::Duration::from_millis(250)) {
@@ -194,7 +210,7 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
 
 impl Injector {
     pub fn new(rect: Rect) -> Self {
-        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false }
+        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false, last_abs: None, game_logged: false }
     }
 
     pub fn set_rect(&mut self, rect: Rect) {
@@ -238,6 +254,15 @@ impl Injector {
         };
         let px = r.x as f32 + x.clamp(0.0, 1.0) * (r.width - 1) as f32;
         let py = r.y as f32 + y.clamp(0.0, 1.0) * (r.height - 1) as f32;
+        // A game in mouse-look reads raw mouse input, where an absolute position reads as a huge
+        // jump: the camera spins. Send the movement instead (the device lost its pointer lock).
+        let last = self.last_abs.replace((px, py));
+        if self.game_mouse() {
+            if let Some((lx, ly)) = last {
+                self.send_rel(px - lx, py - ly);
+            }
+            return;
+        }
         let nx = ((px - vx as f32) * 65535.0 / (vw - 1) as f32).round() as i32;
         let ny = ((py - vy as f32) * 65535.0 / (vh - 1) as f32).round() as i32;
         send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny, 0)]);
@@ -248,14 +273,28 @@ impl Injector {
         if !dx.is_finite() || !dy.is_finite() {
             return;
         }
-        // Relative moves go through Windows' own pointer speed and acceleration, like a real mouse.
+        self.send_rel(dx, dy);
+        self.track_top_edge(dy);
+    }
+
+    /// Relative moves go through Windows' own pointer speed and acceleration, like a real mouse.
+    fn send_rel(&mut self, dx: f32, dy: f32) {
         let (x, y) = (self.frac.0 + dx, self.frac.1 + dy);
         let (ix, iy) = (x.trunc(), y.trunc());
         self.frac = (x - ix, y - iy);
         if ix != 0.0 || iy != 0.0 {
             send(&[mouse(MOUSEEVENTF_MOVE, ix as i32, iy as i32, 0)]);
         }
-        self.track_top_edge(dy);
+    }
+
+    /// [`game_has_mouse`], logging changes.
+    fn game_mouse(&mut self) -> bool {
+        let now = game_has_mouse();
+        if now != self.game_logged {
+            self.game_logged = now;
+            eprintln!("{}", if now { "input: a game hid the cursor (mouse-look); the top edge won't release the pointer" } else { "input: the cursor is back" });
+        }
+        now
     }
 
     /// Pushing on up while the cursor sits on the top row (no button held) lets the device take its
@@ -270,6 +309,9 @@ impl Injector {
         let mut p = windows::Win32::Foundation::POINT::default();
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_err() { return; }
         if p.y > top { self.edge_push = 0.0; return; }
+        // Looking up in a game pushes its hidden cursor against the top: that must not hand the
+        // pointer back (the device would then send positions, and the camera would spin).
+        if self.game_mouse() { self.edge_push = 0.0; return; }
         self.edge_push += -dy;
         if self.edge_push >= PUSH { self.edge_push = 0.0; self.top_edge = true; }
     }
