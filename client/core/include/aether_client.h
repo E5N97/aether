@@ -76,6 +76,10 @@ AetherSession *aether_connect(const char *addr, const AetherOptions *options, co
                               AetherFrameCallback on_frame, AetherEventCallback on_event);
 void aether_request_keyframe(AetherSession *session);
 
+// false while the app is in the background (no GPU work allowed there): video is dropped, audio
+// keeps playing. true on return asks for a keyframe and shows video from it.
+void aether_set_video_active(AetherSession *session, bool active);
+
 // Audio: 48 kHz stereo signed 16-bit, interleaved; `frames` sample frames (normally 240 = 5 ms),
 // so `pcm` holds frames * 2 samples, valid only during the callback. `seq` increments by one per
 // frame (a gap = lost frames); `capture_us` is the host clock. Runs on the network thread with the
@@ -114,6 +118,7 @@ typedef struct AetherClientStats {
     uint32_t width, height, refresh_hz, audio_underruns;
     uint64_t frames_delivered, frames_dropped, frames_recovered;
     const char *path;                 // "LAN", "Tailscale", ... (may be NULL)
+    float network_p95_ms;
 } AetherClientStats;
 void aether_send_stats(AetherSession *session, const AetherClientStats *stats);
 
@@ -135,9 +140,14 @@ void aether_disconnect(AetherSession *session);
 // Is the host online? Blocks up to timeout_ms. Returns RTT in microseconds, -1 (no answer) or -2 (the
 // host presented a key other than host_pin, its fingerprint saved at pairing; NULL if not paired yet).
 // Safe mid-session. If info is not NULL, receives the host's details as JSON:
-// {"name","os","virtual_display","paired","fingerprint","addresses":[{"ip","kind":"tailscale"|"lan","interface","mac"}]}
+// {"name","os","virtual_display","paired","session_device" (device streaming now, "" = none),"fingerprint","addresses":[{"ip","kind":"tailscale"|"lan","interface","mac"}]}
 // A host that has not paired this device sends only "name" (and "paired": false). On -2: {"fingerprint"}.
 int64_t aether_probe(const char *addr, const char *host_pin, uint32_t timeout_ms, char *info, size_t info_len);
+
+// End whatever session the host is running ("End session" on the PC's card), so its own monitors
+// come back. This device must be paired. Blocking. 0: `out` holds the host's answer ("session
+// ended", "no session was running"); -1: `out` holds the error.
+int32_t aether_end_session(const char *addr, const char *host_pin, const char *device_name, uint32_t timeout_ms, char *out, size_t out_len);
 #ifdef __cplusplus
 }
 #endif

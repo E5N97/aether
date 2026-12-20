@@ -303,6 +303,18 @@ pub unsafe extern "C" fn aether_request_keyframe(s: *mut AetherSession) {
     }
 }
 
+/// `false` while the app is in the background (iPadOS allows no GPU work there): video is dropped
+/// and audio keeps playing. `true` on return asks for a keyframe and shows video from it.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_set_video_active(s: *mut AetherSession, active: bool) {
+    if let Some(s) = s.as_ref() {
+        s.0.set_video_active(active);
+    }
+}
+
 unsafe fn input(s: *mut AetherSession, event: pb::input_event::Event) {
     if let Some(s) = s.as_ref() {
         s.0.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(event) }));
@@ -339,6 +351,7 @@ pub struct AetherClientStats {
     pub frames_recovered: u64,
     /// "LAN", "Tailscale", … (NUL-terminated, may be NULL).
     pub path: *const c_char,
+    pub network_p95_ms: f32,
 }
 
 /// # Safety
@@ -350,7 +363,7 @@ pub unsafe extern "C" fn aether_send_stats(s: *mut AetherSession, st: *const Aet
     let path = if st.path.is_null() { String::new() } else { std::ffi::CStr::from_ptr(st.path).to_string_lossy().into_owned() };
     s.0.send(Msg::Stats(pb::StatsReport {
         host: t(st.host_ms, st.host_p95_ms),
-        network: t(st.network_ms, st.network_ms),
+        network: t(st.network_ms, st.network_p95_ms),
         decode: t(st.decode_ms, st.decode_p95_ms),
         queue: t(st.queue_ms, st.queue_p95_ms),
         render: t(st.render_ms, st.render_p95_ms),
@@ -573,17 +586,48 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
             i.paired,
+            json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),
             addrs.join(",")
         );
         write_c(&j, info, info_len);
     }
     p.rtt.as_micros().min(i64::MAX as u128) as i64
+}
+
+/// End whatever session the host is running ("End session" on a PC's card: someone at the PC
+/// whose monitors are still off). This device must be paired. Returns 0 and the host's answer in
+/// `out` ("session ended", "no session was running"), or -1 and the error.
+///
+/// # Safety
+/// `addr` and `device_name` must be NUL-terminated, `host_pin` too or NULL; `out` must point to
+/// `out_len` writable bytes or be NULL.
+#[no_mangle]
+pub unsafe extern "C" fn aether_end_session(addr: *const c_char, host_pin: *const c_char, device_name: *const c_char, timeout_ms: u32, out: *mut c_char, out_len: usize) -> i32 {
+    if !out.is_null() && out_len > 0 {
+        *out = 0;
+    }
+    if addr.is_null() {
+        return -1;
+    }
+    let addr = CStr::from_ptr(addr).to_string_lossy();
+    let name = if device_name.is_null() { String::new() } else { CStr::from_ptr(device_name).to_string_lossy().into_owned() };
+    let id = identity();
+    match crate::end_session(&addr, std::time::Duration::from_millis(timeout_ms as u64), id.as_deref(), pin_arg(host_pin), &name) {
+        Ok(answer) => {
+            write_c(&answer, out, out_len);
+            0
+        }
+        Err(e) => {
+            write_c(&format!("{e:#}"), out, out_len);
+            -1
+        }
+    }
 }
 
 #[cfg(test)]

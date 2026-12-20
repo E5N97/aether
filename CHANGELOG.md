@@ -44,6 +44,21 @@
   running (and on which device) and end it, so the PC's own displays come back: for when you sit
   down at the PC and find its monitors still off. Needs the matching iPad/iPhone app update.
 
+### iPad and iPhone app
+- **One cursor, always.** The PC now always draws the cursor into the video (as Moonlight does),
+  locked pointer or not. The two cursors and the cursor changing size came from switching between
+  the iPad's own arrow and the PC's whenever iPadOS granted or withdrew the pointer lock.
+- **Stays connected in the background.** A minimised app (or one with another app in front) keeps
+  its session and the PC's sound; video pauses and comes back with a fresh keyframe. Pulling down
+  Control Center no longer restarts the video.
+- **End Session on a PC's card.** When another device is streaming from a PC, its card says
+  "In use by …" and offers End Session, which brings the PC's monitors back.
+- Input is sent before video: mouse and keys never wait behind a burst of video packets.
+- Decoding runs off the network thread, with one copy of each frame instead of five.
+- After a lost frame the picture holds until the next keyframe (asked for again if it doesn't
+  come) instead of smearing.
+- The device's network p95 sent to the PC was its mean.
+
 ### Faster
 - One less full-frame copy per frame when the device draws its own cursor (about 45 MB per frame at
   iPad resolution), which matters most on laptop GPUs.

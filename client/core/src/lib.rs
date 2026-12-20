@@ -127,6 +127,8 @@ pub trait Handler: Send + 'static {
 
 enum Cmd {
     Keyframe,
+    /// Show video (`true`) or not (the app is in the background): frames are dropped, not decoded.
+    Video(bool),
     Control(Msg),
     Clipboard(pb::Clipboard),
     Stop,
@@ -172,6 +174,12 @@ impl Session {
 
     pub fn request_keyframe(&self) {
         let _ = self.cmd.send(Cmd::Keyframe);
+    }
+
+    /// `false` while the app is in the background: video is dropped (audio keeps playing).
+    /// `true` again asks for a keyframe and shows video from it.
+    pub fn set_video_active(&self, active: bool) {
+        let _ = self.cmd.send(Cmd::Video(active));
     }
 
     /// Send a control-stream message (input events, clipboard, …).
@@ -405,6 +413,10 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
     let mut reasm = Reassembler::new(vc.stream_id as u16, 4);
     let mut pcm: Vec<i16> = Vec::with_capacity(audio::AUDIO_FRAME_SAMPLES * audio::AUDIO_CHANNELS as usize);
     let mut got_key = false;
+    // After a lost frame (or a decode error) nothing decodes until the next keyframe: drop frames
+    // until it comes (a frozen picture, not a smeared one) and keep asking.
+    let mut need_key = false;
+    let mut video_on = true;
     let mut last_req = Instant::now() - Duration::from_secs(1);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.tick().await;
@@ -412,6 +424,36 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
     let result: Result<()> = loop {
         tokio::select! {
             biased;
+            // Input first: it must never wait behind a burst of video datagrams.
+            c = cmds.recv() => match c {
+                Some(Cmd::Keyframe) => {
+                    // The decoder failed: references are gone until the next keyframe.
+                    let repeat = need_key && last_req.elapsed() < Duration::from_millis(100);
+                    need_key = got_key;
+                    if !repeat {
+                        ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: 0 })).await?;
+                        stats.keyframe_requests += 1;
+                        last_req = Instant::now();
+                    }
+                }
+                Some(Cmd::Video(on)) if on != video_on => {
+                    video_on = on;
+                    if on && got_key {
+                        // Back from the background: start again from a fresh keyframe.
+                        need_key = true;
+                        ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: 0 })).await?;
+                        stats.keyframe_requests += 1;
+                        last_req = Instant::now();
+                    }
+                }
+                Some(Cmd::Video(_)) => {}
+                Some(Cmd::Control(m)) => ctl::write(&mut send, m).await?,
+                Some(Cmd::Clipboard(c)) => {
+                    let conn = conn.clone();
+                    tokio::spawn(async move { let _ = ctl::write_uni(&conn, Msg::Clipboard(c)).await; });
+                }
+                Some(Cmd::Stop) | None => break Ok(()),
+            },
             d = conn.read_datagram() => {
                 let d = match d { Ok(d) => d, Err(e) => break Err(e).context("connection lost") };
                 // Audio and video share the datagram channel; the first byte tells them apart.
@@ -434,14 +476,25 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                     }
                     continue;
                 };
-                // A skipped frame breaks the reference chain: everything until the next IDR is garbage.
-                if f.frames_skipped > 0 && !f.flags.keyframe && last_req.elapsed() > Duration::from_millis(50) {
+                if f.flags.keyframe {
+                    got_key = true;
+                    need_key = false;
+                } else if f.frames_skipped > 0 && got_key {
+                    // A skipped frame breaks the reference chain: everything until the next IDR is garbage.
+                    need_key = true;
+                    if video_on && last_req.elapsed() > Duration::from_millis(50) {
+                        ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: f.frame_id })).await?;
+                        stats.keyframe_requests += 1;
+                        last_req = Instant::now();
+                    }
+                } else if need_key && video_on && last_req.elapsed() > Duration::from_millis(300) {
+                    // Still no keyframe. Naming the newest frame lets the host ignore this if one is
+                    // already on its way, and send one if it was lost.
                     ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: f.frame_id })).await?;
                     stats.keyframe_requests += 1;
                     last_req = Instant::now();
                 }
-                got_key |= f.flags.keyframe;
-                if !got_key { continue; }
+                if !got_key || need_key || !video_on { continue; }
                 stats.frames += 1;
                 stats.bytes += f.data.len() as u64;
                 h.frame(Frame {
@@ -453,18 +506,6 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                     encode_us: f.encode_ts_us,
                 });
             }
-            c = cmds.recv() => match c {
-                Some(Cmd::Keyframe) => {
-                    ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: 0 })).await?;
-                    stats.keyframe_requests += 1;
-                }
-                Some(Cmd::Control(m)) => ctl::write(&mut send, m).await?,
-                Some(Cmd::Clipboard(c)) => {
-                    let conn = conn.clone();
-                    tokio::spawn(async move { let _ = ctl::write_uni(&conn, Msg::Clipboard(c)).await; });
-                }
-                Some(Cmd::Stop) | None => break Ok(()),
-            },
             Some(i) = incoming.recv() => match i {
                 Incoming::Ack(seq, ok) => h.clipboard_ack(seq, ok),
                 Incoming::WindowsCursor(on) => h.event(Event::WindowsCursor(on)),
