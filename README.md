@@ -232,7 +232,7 @@ At the end it shows the PC's addresses to type into the app.
 
 For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow.
 
-**Mac host (preview).** Download **Aether Host 1.0.11.dmg** from
+**Mac host (preview).** Download **Aether-Host-1.0.11.dmg** from
 [Releases](https://github.com/E5N97/aether/releases/latest), drag **Aether Host** into Applications,
 open it, and allow Screen Recording and Accessibility. It isn't notarized yet: if macOS says it can't
 check the app, open System Settings ▸ Privacy & Security and choose **Open Anyway**. Pair as above,
