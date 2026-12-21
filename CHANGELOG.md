@@ -6,6 +6,13 @@
 - **Ctrl+Alt+Del (⌥⌘⌫) did nothing.** Windows only accepts it from a service, and the request came
   from the host the service runs in your session, so Windows quietly dropped it. The host now hands it
   to the Aether service (through a signal only SYSTEM can use), which sends it.
+- **A failed update could leave the PC offline.** An upgrade stops the service first; if a later step
+  failed, nothing started it again, so a remote update ended with no host. Setup now starts the service
+  again after any failure.
+
+### New
+- Setup keeps a log (`C:\ProgramData\Aether\setup.log`) of every install and uninstall step and error,
+  so a failure is explained even when nobody saw the window.
 
 ## 1.0.9 (2026-12-21)
 

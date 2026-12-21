@@ -12,6 +12,31 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// `%ProgramData%\Aether\setup.log`: every step and error of every install and uninstall, so a
+/// failure is still explained when nobody saw the window (silent or remote installs). Written by
+/// the elevated half only; kept under 256 KB by starting afresh.
+static LOG_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn setup_log(line: &str) {
+    use std::sync::Mutex;
+    if LOG_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    let mut g = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        let dir = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into())).join("Aether");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("setup.log");
+        let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024);
+        *g = std::fs::OpenOptions::new().create(true).write(true).append(!big).truncate(big).open(path).ok();
+    }
+    if let Some(f) = g.as_mut() {
+        let _ = writeln!(f, "{} {line}", aether_host_windows::sys::local_time_string());
+        let _ = f.flush();
+    }
+}
+
 /// The release `aether-host.exe` this setup installs (see build.rs).
 static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.exe"));
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -95,6 +120,7 @@ impl Progress {
         Progress(path.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()))
     }
     fn send(&mut self, v: serde_json::Value) {
+        setup_log(&v.to_string());
         match &mut self.0 {
             Some(f) => {
                 let _ = writeln!(f, "{v}");
@@ -158,6 +184,7 @@ fn host(exe: &Path, args: &[&str]) -> Result<String, String> {
     } else {
         let err = text(&out.stderr);
         let err = if err.is_empty() { text(&out.stdout) } else { err };
+        setup_log(&format!("aether-host {} failed ({}):\n{err}", args.join(" "), out.status));
         let line = err.lines().last().unwrap_or("").trim_start_matches("Error: ").to_string();
         Err(if line.is_empty() { format!("aether-host {} failed ({})", args.join(" "), out.status) } else { line })
     }
@@ -222,6 +249,7 @@ fn probe() -> Result<Option<String>, String> {
 
 pub fn install(progress: Option<&Path>, opts: InstallOptions) -> bool {
     com();
+    setup_log(&format!("install {} (vdd {}, shortcut {})", env!("CARGO_PKG_VERSION"), opts.vdd, opts.shortcut));
     let mut p = Progress::open(progress);
     let r = (|| {
         let mut exe = PathBuf::new();
@@ -258,11 +286,30 @@ pub fn install(progress: Option<&Path>, opts: InstallOptions) -> bool {
         p.step("verify", probe)
     })();
     let _ = std::fs::remove_dir_all(staging());
+    if r.is_err() {
+        restart_service();
+    }
     p.finish(&r);
     r.is_ok()
 }
 
+/// After a failed install: an upgrade stops the service first, so without this a failure part
+/// way leaves the PC offline until someone at it starts it again (a remote update can't).
+/// Starts whatever is installed, old or new.
+fn restart_service() {
+    if !aether_host_windows::service::installed() {
+        return;
+    }
+    match aether_host_windows::service::start() {
+        Ok(()) => setup_log("install failed: the Aether service is running (started again if it had stopped)"),
+        Err(e) => setup_log(&format!("install failed and the Aether service could not be started: {e}")),
+    }
+}
+
 pub fn uninstall(progress: Option<&Path>, opts: UninstallOptions) -> bool {
+    // Removing settings and files deletes %ProgramData%\Aether: an open log there would stop it.
+    LOG_OFF.store(opts.remove_data, std::sync::atomic::Ordering::Relaxed);
+    setup_log(&format!("uninstall {} (remove vdd {})", env!("CARGO_PKG_VERSION"), opts.remove_vdd));
     let mut p = Progress::open(progress);
     let r = (|| {
         p.step("service", || {
