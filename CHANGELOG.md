@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.9 (2026-12-21)
 
 ### Changed
 - The tray's **Bitrate** menu is now **Maximum bitrate** (Automatic or a fixed rate), with a note that
