@@ -17,11 +17,14 @@ pub struct Config {
     /// Where `aether-host service install` was run from (the user's copy), so turning the
     /// service off from the tray can start that copy again.
     pub installed_from: Option<String>,
+    /// The picture sent, as a percentage of the display's pixels (100 Sharp, 75 Balanced): the Mac
+    /// keeps its layout, the frames are scaled down before encoding (less to encode, less latency).
+    pub stream_scale: u32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bitrate_mbps: None, virtual_display: true, installed_from: None }
+        Config { bitrate_mbps: None, virtual_display: true, installed_from: None, stream_scale: 100 }
     }
 }
 

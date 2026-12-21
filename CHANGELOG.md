@@ -12,6 +12,9 @@
 - System audio now reaches the device (stereo arrived as two buffers and every packet was refused).
 - `make-dmg.sh` builds a signed DMG: the app beside Applications on an Aether background, with the Aether volume icon.
 - Sharper text: the encoder favours quality over speed (encode time unchanged, ~10-13 ms at 2752×2064).
+- Full Retina capture (ScreenCaptureKit could capture at the size in points and scale up).
+- Menu bar ▸ Picture: Sharp (full Retina) or Balanced (75% of the pixels, lower latency); the Mac's layout stays the same, frames are scaled before encoding.
+- Opening the app while it runs says so; the app installs to /Applications.
 
 ### iPad / iPhone app
 - Mac hosts: ⌘ stays ⌘ (new Mac hosts default to it), and ⌘ chords iPadOS would take (⌘H, ⌘Space, ⌘⇧3…) go to the Mac.

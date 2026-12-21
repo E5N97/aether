@@ -18,9 +18,11 @@ public func aether_mac_app_run() {
     let status = NSMenuItem(title: "Waiting for a device", action: nil, keyEquivalent: "")
     let live = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     let disconnect = NSMenuItem(title: "Disconnect", action: #selector(onDisconnect), keyEquivalent: "")
+    let sharp = NSMenuItem(title: "Sharp (full Retina)", action: #selector(onSharp), keyEquivalent: "")
+    let balanced = NSMenuItem(title: "Balanced (75%, lower latency)", action: #selector(onBalanced), keyEquivalent: "")
     let onAction: ActionCallback
 
-    init(addresses: [String], onAction: @escaping ActionCallback) {
+    init(addresses: [String], scale: UInt32, onAction: @escaping ActionCallback) {
         self.onAction = onAction
         super.init()
         menu.autoenablesItems = false
@@ -39,6 +41,15 @@ public func aether_mac_app_run() {
             menu.addItem(i)
         }
         if !addresses.isEmpty { menu.addItem(.separator()) }
+        // Picture: how many of the display's pixels are sent (the Mac's layout is the same either way).
+        let picture = NSMenuItem(title: "Picture", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        for i in [sharp, balanced] { i.target = self; sub.addItem(i) }
+        picture.submenu = sub
+        menu.addItem(picture)
+        setScale(scale)
+        menu.addItem(.separator())
         disconnect.target = self
         disconnect.isEnabled = false
         menu.addItem(disconnect)
@@ -59,17 +70,24 @@ public func aether_mac_app_run() {
         live.isHidden = !on
     }
 
+    func setScale(_ s: UInt32) {
+        sharp.state = s >= 100 ? .on : .off
+        balanced.state = s < 100 ? .on : .off
+    }
+
     @objc func onDisconnect() { onAction(1) }
+    @objc func onSharp() { setScale(100); onAction(3) }
+    @objc func onBalanced() { setScale(75); onAction(4) }
     @objc func onQuit() { onAction(2) }
 }
 
 private func str(_ p: UnsafePointer<CChar>?) -> String { p.map { String(cString: $0) } ?? "" }
 
 @_cdecl("aether_mac_tray_create")
-public func aether_mac_tray_create(_ addresses: UnsafePointer<CChar>?, _ onAction: ActionCallback) {
+public func aether_mac_tray_create(_ addresses: UnsafePointer<CChar>?, _ scale: UInt32, _ onAction: ActionCallback) {
     let list = str(addresses).split(separator: "\n").map(String.init)
     DispatchQueue.main.async {
-        MainActor.assumeIsolated { StatusMenu.shared = StatusMenu(addresses: list, onAction: onAction) }
+        MainActor.assumeIsolated { StatusMenu.shared = StatusMenu(addresses: list, scale: scale, onAction: onAction) }
     }
 }
 

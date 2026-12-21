@@ -38,7 +38,7 @@ mod ffi {
         pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
         pub fn aether_mac_vd_destroy();
         pub fn aether_mac_app_run();
-        pub fn aether_mac_tray_create(addresses: *const c_char, on_action: extern "C" fn(i32));
+        pub fn aether_mac_tray_create(addresses: *const c_char, scale: u32, on_action: extern "C" fn(i32));
         pub fn aether_mac_tray_status(text: *const c_char, streaming: bool);
         pub fn aether_mac_tray_live(text: *const c_char);
         pub fn aether_mac_alert(title: *const c_char, text: *const c_char);
@@ -200,7 +200,12 @@ pub mod pipeline {
         pub fn start(cfg: PipelineConfig, sink: FrameSink) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
             let displays = display::list()?;
             let d = displays.get(cfg.display).ok_or("no such display")?.clone();
-            let info = VideoInfo { width: d.width & !1, height: d.height & !1, fps: d.refresh_hz.clamp(30, 120) };
+            let scale = crate::config::Config::load().stream_scale.clamp(50, 100);
+            let info = VideoInfo {
+                width: (d.width * scale / 100) & !1,
+                height: (d.height * scale / 100) & !1,
+                fps: d.refresh_hz.clamp(30, 120),
+            };
             unsafe { ffi::aether_mac_input_display(d.id) };
             let sink = Box::into_raw(Box::new(Mutex::new(sink)));
             let mut err = [0 as std::ffi::c_char; 512];
@@ -563,8 +568,19 @@ pub mod tray {
     static ON_ACTION: OnceLock<OnAction> = OnceLock::new();
 
     extern "C" fn on_action(code: i32) {
-        if let Some(f) = ON_ACTION.get() {
-            f(if code == 1 { Action::Disconnect } else { Action::Quit });
+        let Some(f) = ON_ACTION.get() else { return };
+        match code {
+            1 => f(Action::Disconnect),
+            // Picture: Sharp / Balanced. Saved, then the session restarts so it applies now.
+            3 | 4 => {
+                let scale = if code == 3 { 100 } else { 75 };
+                if let Err(e) = crate::config::Config::update(|c| c.stream_scale = scale) {
+                    eprintln!("could not save the picture setting: {e}");
+                }
+                println!("picture: {scale}% of the display's pixels");
+                f(Action::Disconnect);
+            }
+            _ => f(Action::Quit),
         }
     }
 
@@ -586,7 +602,8 @@ pub mod tray {
         pub fn spawn(addresses: Vec<String>, _service_host: bool, on: impl Fn(Action) + Send + Sync + 'static) -> Tray {
             let _ = ON_ACTION.set(Box::new(on));
             let list = c(&addresses.join("\n"));
-            unsafe { super::ffi::aether_mac_tray_create(list.as_ptr(), on_action) };
+            let scale = crate::config::Config::load().stream_scale;
+            unsafe { super::ffi::aether_mac_tray_create(list.as_ptr(), scale, on_action) };
             Tray
         }
         pub fn set_status(&self, status: Status) {
