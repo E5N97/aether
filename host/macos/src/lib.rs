@@ -24,6 +24,7 @@ mod ffi {
                                         err: *mut c_char, err_len: isize) -> i32;
         pub fn aether_mac_capture_stop();
         pub fn aether_mac_request_keyframe();
+        pub fn aether_mac_show_cursor(on: bool);
         pub fn aether_mac_set_bitrate(bps: u64);
         pub fn aether_mac_now_us() -> u64;
         pub fn aether_mac_input_display(id: u32);
@@ -207,7 +208,7 @@ pub mod pipeline {
             let idle = std::env::var("AETHER_IDLE_MS").ok().and_then(|v| v.parse().ok())
                 .unwrap_or(if cfg.idle_refresh_ms == 0 { 50 } else { cfg.idle_refresh_ms });
             let r = unsafe {
-                ffi::aether_mac_capture_start(cfg.display as u32, info.width, info.height, info.fps, cfg.bitrate_bps, idle, true,
+                ffi::aether_mac_capture_start(cfg.display as u32, info.width, info.height, info.fps, cfg.bitrate_bps, idle, false,
                                               sink as *mut c_void, on_frame, std::ptr::null_mut(), Some(super::audio::on_audio),
                                               err.as_mut_ptr(), err.len() as isize)
             };
@@ -219,14 +220,23 @@ pub mod pipeline {
             let force_idr = Arc::new(AtomicBool::new(true));
             let bitrate_bps = Arc::new(AtomicU64::new(cfg.bitrate_bps));
             let stop = Arc::new(AtomicBool::new(false));
-            // Keyframe requests and bitrate changes go to the encoder as soon as they're made.
+            // The device's pointer is shown on the device; the video carries it only when the
+            // device locks its pointer (games) and asks for it.
+            let draw_cursor = Arc::new(AtomicBool::new(false));
+            // Keyframe requests, bitrate and cursor changes go to the capture as soon as they're made.
             let watcher = {
-                let (force, rate, stop) = (force_idr.clone(), bitrate_bps.clone(), stop.clone());
+                let (force, rate, stop, cursor) = (force_idr.clone(), bitrate_bps.clone(), stop.clone(), draw_cursor.clone());
                 let mut applied = cfg.bitrate_bps;
+                let mut shown = false;
                 std::thread::Builder::new().name("aether-encoder-control".into()).spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         if force.swap(false, Ordering::AcqRel) {
                             unsafe { ffi::aether_mac_request_keyframe() };
+                        }
+                        let c = cursor.load(Ordering::Relaxed);
+                        if c != shown {
+                            shown = c;
+                            unsafe { ffi::aether_mac_show_cursor(c) };
                         }
                         let b = rate.load(Ordering::Relaxed);
                         if b != applied && b > 0 {
@@ -241,7 +251,7 @@ pub mod pipeline {
                 info,
                 force_idr,
                 bitrate_bps,
-                draw_cursor: Arc::new(AtomicBool::new(true)),
+                draw_cursor,
                 dwm_frames: Arc::new(AtomicU64::new(0)),
                 dwm_merged: Arc::new(AtomicU64::new(0)),
                 windows_cursor: Arc::new(AtomicBool::new(false)),

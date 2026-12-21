@@ -242,6 +242,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     let videoQueue = DispatchQueue(label: "aether.capture", qos: .userInteractive)
     let audioQueue = DispatchQueue(label: "aether.audio", qos: .userInteractive)
     var stream: SCStream?
+    var config: SCStreamConfiguration?
     let fps: Int
     let idleRefreshMs: UInt64
     // Touched only on videoQueue.
@@ -432,6 +433,7 @@ public func aether_mac_capture_start(_ index: UInt32, _ width: UInt32, _ height:
         if onAudio != nil { try stream.addStreamOutput(cap, type: .audio, sampleHandlerQueue: cap.audioQueue) }
         try blocking { try await stream.startCapture() }
         cap.stream = stream
+        cap.config = cfg
         cap.startIdleRefresh()
         current = cap
         FileHandle.standardError.write("capture: \(w)×\(h) @ \(fps) Hz, HEVC \(encoder.lowLatency ? "low-latency" : "standard") rate control\n".data(using: .utf8)!)
@@ -455,6 +457,15 @@ public func aether_mac_capture_stop() {
     control.lock(); defer { control.unlock() }
     if let c = current { stopLocked(c) }
     holdDisplayAwake(false)
+}
+
+/// Draw the cursor into the video only when the device asks (its pointer is locked); otherwise
+/// the device shows its own pointer and a second, delayed one in the picture would trail it.
+@_cdecl("aether_mac_show_cursor")
+public func aether_mac_show_cursor(_ on: Bool) {
+    guard let c = current, let stream = c.stream, let cfg = c.config, cfg.showsCursor != on else { return }
+    cfg.showsCursor = on
+    stream.updateConfiguration(cfg) { _ in }
 }
 
 @_cdecl("aether_mac_request_keyframe")

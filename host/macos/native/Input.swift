@@ -21,6 +21,10 @@ final class Injector: @unchecked Sendable {
 
     var bounds: CGRect { CGDisplayBounds(display) }
 
+    /// Where macOS has the cursor now (global points). Movement is measured from here, never from
+    /// a position kept on the side, so the two can't drift apart.
+    private var cursor: CGPoint { CGEvent(source: nil)?.location ?? pos }
+
     private func post(_ e: CGEvent?) {
         guard let e else { return }
         e.flags = flags
@@ -42,7 +46,8 @@ final class Injector: @unchecked Sendable {
         let r = bounds
         let p = CGPoint(x: r.minX + CGFloat(min(max(x, 0), 1)) * (r.width - 1),
                         y: r.minY + CGFloat(min(max(y, 0), 1)) * (r.height - 1))
-        let d = CGPoint(x: p.x - pos.x, y: p.y - pos.y)
+        let c = cursor
+        let d = CGPoint(x: p.x - c.x, y: p.y - c.y)
         pos = p
         let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: p, mouseButton: .left)
         e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(d.x.rounded()))
@@ -57,7 +62,8 @@ final class Injector: @unchecked Sendable {
         let ix = mx.rounded(.towardZero), iy = my.rounded(.towardZero)
         frac = CGPoint(x: mx - ix, y: my - iy)
         let r = bounds
-        pos = CGPoint(x: min(max(pos.x + mx, r.minX), r.maxX - 1), y: min(max(pos.y + my, r.minY), r.maxY - 1))
+        let c = cursor
+        pos = CGPoint(x: min(max(c.x + ix, r.minX), r.maxX - 1), y: min(max(c.y + iy, r.minY), r.maxY - 1))
         let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: pos, mouseButton: .left)
         // Games read the deltas, not the position.
         e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(ix))
@@ -95,9 +101,34 @@ final class Injector: @unchecked Sendable {
     }
 
     /// Wheel units (120 per notch, +y = away from the user) → pixel scrolling.
+    /// Scrolls come as a stream of deltas (the device adds its own momentum). Present them as one
+    /// trackpad gesture: continuous, phase began → changed, and ended once they stop, so apps
+    /// (YouTube Shorts, page swipes) see one swipe instead of a burst of wheel ticks.
+    private var scrolling = false
+    private var scrollEnd: DispatchWorkItem?
+
     func scroll(_ dx: Int32, _ dy: Int32) {
-        let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                        wheel1: dy / 3, wheel2: dx / 3, wheel3: 0)
+        let phase: Int64 = scrolling ? 2 : 1   // kCGScrollPhaseChanged : kCGScrollPhaseBegan
+        scrolling = true
+        postScroll(dy / 3, dx / 3, phase: phase)
+        scrollEnd?.cancel()
+        let end = DispatchWorkItem { injectLock.withLock { injector.endScroll() } }
+        scrollEnd = end
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(60), execute: end)
+    }
+
+    func endScroll() {
+        guard scrolling else { return }
+        scrolling = false
+        postScroll(0, 0, phase: 4)   // kCGScrollPhaseEnded
+    }
+
+    private func postScroll(_ dy: Int32, _ dx: Int32, phase: Int64) {
+        guard let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                              wheel1: dy, wheel2: dx, wheel3: 0) else { return }
+        e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 0)
         post(e)
     }
 
