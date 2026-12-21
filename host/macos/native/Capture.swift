@@ -151,7 +151,9 @@ final class Encoder: @unchecked Sendable {
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue!)
         set(kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse!)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse!)
-        set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue!)
+        // Fine Retina text needs the encoder's full quality; AETHER_SPEED=1 trades it for speed.
+        let speed = ProcessInfo.processInfo.environment["AETHER_SPEED"] != nil
+        set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, speed ? kCFBooleanTrue! : kCFBooleanFalse!)
         set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel)
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
         set(kVTCompressionPropertyKey_MaxFrameDelayCount, 0 as CFNumber)

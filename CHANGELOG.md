@@ -10,7 +10,8 @@
 - Faster encoding: the media engine is kept clocked up while streaming (host ~38 → ~12-15 ms at 2752×2064).
 - Menu-bar icon (the Aether tile, green dot while connected): status, live figures, addresses, Disconnect and Quit. The app has the Aether icon.
 - System audio now reaches the device (stereo arrived as two buffers and every packet was refused).
-- `make-dmg.sh` builds a signed drag-to-Applications DMG.
+- `make-dmg.sh` builds a signed DMG: the app beside Applications on an Aether background, with the Aether volume icon.
+- Sharper text: the encoder favours quality over speed (encode time unchanged, ~10-13 ms at 2752×2064).
 
 ### iPad / iPhone app
 - Mac hosts: ⌘ stays ⌘ (new Mac hosts default to it), and ⌘ chords iPadOS would take (⌘H, ⌘Space, ⌘⇧3…) go to the Mac.
