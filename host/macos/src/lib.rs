@@ -429,36 +429,99 @@ pub mod input {
 }
 
 pub mod clipboard {
-    //! Not on the Mac yet: sharing stays off.
-    use aether_host_core::clipboard::{ChangeListener, ClipItem, HostClipboard};
-    use std::sync::Arc;
+    //! The shared clipboard on the Mac: NSPasteboard (`native/Pasteboard.swift`), watched by
+    //! polling its change count (macOS has no change notification), ignoring our own writes.
+    use aether_host_core::clipboard::{ChangeListener, ClipItem, HostClipboard, MIME_PNG, MIME_TEXT};
+    use std::ffi::{c_char, c_void, CStr};
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
-    pub struct WinClipboard;
+    type ItemCb = extern "C" fn(*mut c_void, *const c_char, *const u8, usize);
+    extern "C" {
+        fn aether_mac_clip_change_count() -> isize;
+        fn aether_mac_clip_read(ctx: *mut c_void, cb: ItemCb);
+        fn aether_mac_clip_write(text: *const u8, text_len: usize, png: *const u8, png_len: usize) -> isize;
+    }
+
+    extern "C" fn collect(ctx: *mut c_void, mime: *const c_char, data: *const u8, len: usize) {
+        let items = unsafe { &mut *(ctx as *mut Vec<ClipItem>) };
+        if mime.is_null() || data.is_null() {
+            return;
+        }
+        let mime = unsafe { CStr::from_ptr(mime) }.to_string_lossy().into_owned();
+        items.push(ClipItem { mime, data: unsafe { std::slice::from_raw_parts(data, len) }.to_vec() });
+    }
+
+    fn read_now() -> Vec<ClipItem> {
+        let mut items: Vec<ClipItem> = Vec::new();
+        unsafe { aether_mac_clip_read(&mut items as *mut _ as *mut c_void, collect) };
+        items
+    }
+
+    pub struct WinClipboard {
+        listener: Arc<Mutex<Option<ChangeListener>>>,
+        /// The change count our last write produced: that change is not reported.
+        own: Arc<AtomicIsize>,
+    }
 
     impl WinClipboard {
         pub fn start() -> anyhow::Result<Arc<WinClipboard>> {
-            anyhow::bail!("not available on the Mac yet")
+            let listener: Arc<Mutex<Option<ChangeListener>>> = Arc::new(Mutex::new(None));
+            let own = Arc::new(AtomicIsize::new(-1));
+            let (l, o) = (listener.clone(), own.clone());
+            std::thread::Builder::new().name("aether-clipboard".into()).spawn(move || {
+                let mut seen = unsafe { aether_mac_clip_change_count() };
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let now = unsafe { aether_mac_clip_change_count() };
+                    if now == seen {
+                        continue;
+                    }
+                    seen = now;
+                    if now == o.load(Ordering::Acquire) {
+                        continue; // our own write
+                    }
+                    let guard = l.lock().unwrap();
+                    if let Some(f) = guard.as_ref() {
+                        f(read_now());
+                    }
+                }
+            })?;
+            Ok(Arc::new(WinClipboard { listener, own }))
         }
     }
 
     impl HostClipboard for WinClipboard {
         fn read(&self) -> anyhow::Result<Vec<ClipItem>> {
-            anyhow::bail!("not available on the Mac yet")
+            Ok(read_now())
         }
-        fn write(&self, _items: &[ClipItem]) -> anyhow::Result<()> {
-            anyhow::bail!("not available on the Mac yet")
+        fn write(&self, items: &[ClipItem]) -> anyhow::Result<()> {
+            let text = items.iter().find(|i| i.mime == MIME_TEXT);
+            let png = items.iter().find(|i| i.mime == MIME_PNG);
+            if text.is_none() && png.is_none() {
+                anyhow::bail!("nothing the Mac's clipboard can hold");
+            }
+            let (t, tl) = text.map_or((std::ptr::null(), 0), |i| (i.data.as_ptr(), i.data.len()));
+            let (p, pl) = png.map_or((std::ptr::null(), 0), |i| (i.data.as_ptr(), i.data.len()));
+            let count = unsafe { aether_mac_clip_write(t, tl, p, pl) };
+            self.own.store(count, Ordering::Release);
+            Ok(())
         }
-        fn set_listener(&self, _listener: Option<ChangeListener>) {}
+        fn set_listener(&self, listener: Option<ChangeListener>) {
+            *self.listener.lock().unwrap() = listener;
+        }
     }
 
+    // The Windows clipboard self-test's helpers: not needed on the Mac.
     pub fn has_bitmap() -> bool {
         false
     }
     pub fn encode_png(_w: u32, _h: u32, _rgba: &[u8], _opaque: bool) -> anyhow::Result<Vec<u8>> {
-        anyhow::bail!("not available on the Mac yet")
+        anyhow::bail!("not on the Mac")
     }
     pub fn decode_png(_data: &[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> {
-        anyhow::bail!("not available on the Mac yet")
+        anyhow::bail!("not on the Mac")
     }
 }
 

@@ -15,6 +15,9 @@
 - Full Retina capture (ScreenCaptureKit could capture at the size in points and scale up).
 - Menu bar ▸ Picture: Sharp (full Retina) or Balanced (75% of the pixels, lower latency); the Mac's layout stays the same, frames are scaled before encoding.
 - Opening the app while it runs says so; the app installs to /Applications.
+- Shared clipboard on the Mac: text and images both ways (NSPasteboard, watched by its change count; own writes not echoed).
+- Menu bar ▸ Start at Login (macOS login items).
+- Captured trackpad: right Retina scale, and pointer acceleration for the cursor (raw deltas for games unchanged).
 
 ### iPad / iPhone app
 - Mac hosts: ⌘ stays ⌘ (new Mac hosts default to it), and ⌘ chords iPadOS would take (⌘H, ⌘Space, ⌘⇧3…) go to the Mac.

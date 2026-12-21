@@ -32,7 +32,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", tc.display());
     println!("cargo:rustc-link-search=native=/usr/lib/swift");
     for f in ["ScreenCaptureKit", "VideoToolbox", "CoreMedia", "CoreVideo", "CoreGraphics", "AppKit",
-              "ApplicationServices", "Foundation", "AudioToolbox", "IOSurface"] {
+              "ApplicationServices", "Foundation", "AudioToolbox", "IOSurface", "ServiceManagement"] {
         println!("cargo:rustc-link-lib=framework={f}");
     }
 }

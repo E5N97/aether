@@ -1,5 +1,6 @@
 // The menu-bar icon (the Windows host's tray icon): status, addresses, live figures, Disconnect, Quit.
 import AppKit
+import ServiceManagement
 
 public typealias ActionCallback = @convention(c) (Int32) -> Void
 
@@ -49,6 +50,10 @@ public func aether_mac_app_run() {
         picture.submenu = sub
         menu.addItem(picture)
         setScale(scale)
+        let login = NSMenuItem(title: "Start at Login", action: #selector(onLogin(_:)), keyEquivalent: "")
+        login.target = self
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(login)
         menu.addItem(.separator())
         disconnect.target = self
         disconnect.isEnabled = false
@@ -73,6 +78,21 @@ public func aether_mac_app_run() {
     func setScale(_ s: UInt32) {
         sharp.state = s >= 100 ? .on : .off
         balanced.state = s < 100 ? .on : .off
+    }
+
+    /// Login item through macOS's own service (System Settings ▸ General ▸ Login Items).
+    @objc func onLogin(_ item: NSMenuItem) {
+        let s = SMAppService.mainApp
+        do {
+            if s.status == .enabled { try s.unregister() } else { try s.register() }
+        } catch {
+            let a = NSAlert()
+            a.messageText = "Aether Host"
+            a.informativeText = "Could not change Start at Login: \(error.localizedDescription)"
+            a.runModal()
+        }
+        if s.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        item.state = s.status == .enabled ? .on : .off
     }
 
     @objc func onDisconnect() { onAction(1) }
