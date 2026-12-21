@@ -57,7 +57,10 @@ final class Injector: @unchecked Sendable {
 
     /// Raw counts from a locked pointer, as pixels; the cursor moves in points.
     func moveRel(_ dx: Float, _ dy: Float) {
-        let scale = CGFloat(CGDisplayPixelsWide(display)) / max(bounds.width, 1)
+        // Pixels per point (2 on Retina). CGDisplayPixelsWide gives points on Apple silicon, so
+        // read the mode's pixel width: dividing by 1 moved the cursor twice as far.
+        let px = CGDisplayCopyDisplayMode(display).map { CGFloat($0.pixelWidth) } ?? CGFloat(CGDisplayPixelsWide(display))
+        let scale = px / max(bounds.width, 1)
         let mx = CGFloat(dx) / max(scale, 1) + frac.x, my = CGFloat(dy) / max(scale, 1) + frac.y
         let ix = mx.rounded(.towardZero), iy = my.rounded(.towardZero)
         frac = CGPoint(x: mx - ix, y: my - iy)
