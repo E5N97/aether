@@ -123,7 +123,7 @@ input dispatch · clipboard · session logs · telemetry. Rules: no blocking I/O
 in the video path, all protocol types versioned.
 
 ### 7.2 Windows host — `host/windows`, `host/cli`
-- Capture: DXGI Desktop Duplication; the cursor is host-drawn.
+- Capture: DXGI Desktop Duplication; the cursor is host-drawn, always (the client never draws its own), and only while Windows shows one. While a game has hidden the cursor, absolute moves are sent as relative and the top edge doesn't release the pointer.
 - Encode: **AMD AMF direct** (dev PC: Red Devil RX 6800 XT, VCN 3.0) via a hand-written binding to
   `amfrt64.dll`. The BGRA desktop goes to NV12 (BT.709 limited) through the D3D11 video processor, and the NV12 texture is wrapped as an
   AMFSurface (zero-copy). ULTRA_LOW_LATENCY usage, SPEED preset, CBR, VBV of one frame, no B-frames, infinite GOP, IDR only on
@@ -173,7 +173,7 @@ Input via `CGEvent`, clipboard via `NSPasteboard`. `CGVirtualDisplay` for virtua
 - **Files.** For the service and elevated hosts, `%ProgramData%\Aether` gets a protected DACL: SYSTEM and Administrators have full control, Users can read. The key and device list are SYSTEM and Administrators only. The host reads them only from its own data directory, never from a fallback, so a standard user can't plant a device list. A host running as a standard user keeps its own key and list in `%LOCALAPPDATA%\Aether`, so devices see a different identity there. `AETHER_DATA_DIR` overrides the folder, for test hosts.
 - **Not yet**: the tailnet `WhoIs` check.
 - Streams: reliable streams for control (protobuf, length-prefixed), input and clipboard. Video and audio use QUIC **DATAGRAM** frames.
-- Bitrate: **auto-negotiated** at connect from resolution × refresh (≈ 0.12 bits per pixel), doubled on LAN (cap 250 Mbit/s), or fixed from the tray. FEC is fixed at 30% (minimum 4 parity shards). True runtime-adaptive bitrate and adaptive FEC are planned.
+- Bitrate: **auto-negotiated** at connect from resolution × refresh (≈ 0.12 bits per pixel), doubled on LAN (cap 250 Mbit/s), or set from the tray. That is the session's **maximum**: the host's adaptive controller (`host/core/src/adapt.rs`) lowers it by 15–30% within a fraction of a second when the send queue, RTT or loss says the link can't keep up, and climbs back once it has been clear for 2 s (never below a fifth of the maximum). FEC adapts too: 10% on a clean link, raised at once on loss or unrecovered frames, lowered step by step afterwards. The encoder changes rate between frames with no restart or keyframe. `AETHER_ADAPTIVE=off` keeps both fixed.
 
 ### 8.2 Video datagram header (v1, 32 bytes, big-endian)
 
@@ -254,9 +254,8 @@ is 1 IDR followed by P-frames only (infinite GOP verified with ffprobe).
 | **30% + min 4 parity (default)** | 0 | **5** | 44 |
 
 FEC costs about 0.1–0.2 ms p50. Proportional FEC alone fails on bursts because small P-frames get one parity shard, so the
-minimum-parity floor matters. On bad links, the remaining drops come from the IDR-request cycle, not from missing parity. Next:
-(1) adaptive FEC driven by client `StatsReport` loss and burst figures, (2) recovering with LTR/reference invalidation instead of a full IDR,
-(3) true runtime-adaptive bitrate (today's bitrate is only auto-negotiated at connect).
+minimum-parity floor matters. On bad links, the remaining drops come from the IDR-request cycle, not from missing parity. Adaptive FEC and runtime-adaptive bitrate have since shipped (1.0.8). Next:
+recovering with LTR/reference invalidation instead of a full IDR.
 
 Encode time scales with pixel count. Polling `QueryOutput` measured the same as the blocking mode, so blocking is the default.
 
@@ -274,7 +273,7 @@ panel's own scan-out and pixel response.
 | **M2** | iPad: QUIC → VideoToolbox → Air Protocol / Metal, latency HUD | ✅ runs on device |
 | **M3** | Input (keyboard, pointer lock, touch), clipboard, audio, Ctrl+Alt+Del, Wake-on-LAN, Windows service, installer | ✅ |
 | **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | ✅ (pairing with approval on the PC and key pinning; tailnet discovery later) |
-| **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | planned |
+| **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | ✅ NVENC, Media Foundation fallback, adaptive bitrate and FEC; auto-reconnect and multi-monitor planned |
 | Later | Pencil, AV1, file drag-drop, HDR/EDR, controllers, macOS host (NSPasteboard clipboard etc.), multi-window, code signing | |
 
 **Work split**: everything in Rust (protocol, host core, Windows host, installer, test tools) is built and tested on the Windows PC.

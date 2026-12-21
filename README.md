@@ -46,7 +46,8 @@ Windows PC's frame from the GPU onto the iPad's display in about **21 ms**, at t
   on the GPU and the host's GPU work in Windows' REALTIME class. Encode runs in about 7 ms with capture,
   and about 6.7 ms mid-game at 140+ fps. NVIDIA gets the same treatment through direct NVENC.
 - **Built for speed end to end.** It runs on QUIC with unreliable datagrams, so a late packet never stalls a
-  frame. Reed-Solomon FEC repairs losses without waiting for a resend. A newest-frame-wins reassembler, BBR
+  frame. Reed-Solomon FEC repairs losses without waiting for a resend, and both FEC and bitrate adapt to
+  the connection within a fraction of a second. A newest-frame-wins reassembler, BBR
   pacing and real-time socket marking keep the stream ahead. A virtual display matches the iPad
   exactly, so nothing is scaled.
 
@@ -59,6 +60,23 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 ## New in 1.0
 
 <table>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>📶 Adapts to your connection</h4>
+      New in 1.0.8: bitrate and error correction follow the link as it changes, so a weak Wi-Fi or 5G
+      connection shows a brief dip instead of growing lag or a broken picture.
+    </td>
+    <td width="33%" valign="top">
+      <h4>🎯 One cursor, games included</h4>
+      The PC draws a single cursor into the picture. Games that use mouse-look keep a steady camera, and
+      the cursor never doubles or changes size.
+    </td>
+    <td width="33%" valign="top">
+      <h4>⏹️ End Session from anywhere</h4>
+      A PC's card shows which device is streaming and can end that session, bringing the PC's monitors
+      back. Sessions also survive switching apps on iPad.
+    </td>
+  </tr>
   <tr>
     <td width="33%" valign="top">
       <h4>🪟 Several PCs at once</h4>
@@ -117,7 +135,8 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 - **Works at the lock screen.** The host is a Windows service, so UAC prompts, the sign-in screen and
   Ctrl+Alt+Del (⌥⌘⌫) all work remotely.
 - **Real input.** Pointer lock with raw relative trackpad and mouse, touch, ⌘ mapped to Ctrl, controller
-  bubbles, and a Pointer Speed setting.
+  bubbles, and a Pointer Speed setting. The PC draws the one cursor into the picture, and games that hide
+  it for mouse-look (Warframe, Marvel Rivals) get relative movement only.
 - **Sound.** WASAPI loopback in 5 ms frames with a jitter buffer (about 41 ms total).
 - **Clipboard both ways.** Text and PNG, 32 MB cap. PC copies land on the iPad at once and travel on via
   Universal Clipboard; iPad copies go over when you paste.
@@ -126,7 +145,11 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 - **Wake-on-LAN.** Tap an asleep PC to wake it (same network).
 - **Know your numbers.** A latency pill, a statistics panel with a rating, and per-session JSONL logs on
   the PC (`aether-host sessions --last 5`).
-- **Tray menu.** Status, addresses, bitrate, virtual display, paired devices, logs, restart and About.
+- **Stays connected.** Switch apps or minimise and the session and its sound keep going; the picture
+  comes back on return. Another device can see a PC is in use and **End Session** to bring its
+  monitors back.
+- **Tray menu.** Status, addresses, maximum bitrate (with the rate being sent live), virtual display,
+  paired devices, logs, restart and About.
 
 ## GPU support
 
