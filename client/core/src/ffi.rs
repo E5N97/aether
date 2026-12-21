@@ -455,6 +455,16 @@ pub unsafe extern "C" fn aether_send_scroll(s: *mut AetherSession, dx: f32, dy: 
     input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: false, precise }));
 }
 
+/// A trackpad scroll that is the device's own momentum after the fingers lifted (a Mac host
+/// turns these into momentum-phase events, as its trackpad would).
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_scroll_momentum(s: *mut AetherSession, dx: f32, dy: f32) {
+    input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: true, precise: true }));
+}
+
 /// Disconnect and free the session. Blocks until the network thread has exited; after it returns
 /// no callback will run. Do not call it from inside a callback.
 ///

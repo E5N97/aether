@@ -134,6 +134,7 @@ void aether_send_pointer(AetherSession *session, float x, float y);          // 
 void aether_send_pointer_delta(AetherSession *session, float dx, float dy);  // relative, pixels
 void aether_send_button(AetherSession *session, uint32_t button, bool down);  // 0 L 1 R 2 M 3 back 4 fwd
 void aether_send_scroll(AetherSession *session, float dx, float dy, bool precise);  // points
+void aether_send_scroll_momentum(AetherSession *session, float dx, float dy);       // points, after lift-off
 
 // Blocks until the network thread exits; no callbacks after it returns. Not from a callback.
 void aether_disconnect(AetherSession *session);

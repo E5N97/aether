@@ -119,16 +119,30 @@ final class Injector: @unchecked Sendable {
     }
 
     /// Wheel units (120 per notch, +y = away from the user) → pixel scrolling.
-    /// Scrolls come as a stream of deltas (the device adds its own momentum). Present them as one
-    /// trackpad gesture: continuous, phase began → changed, and ended once they stop, so apps
-    /// (YouTube Shorts, page swipes) see one swipe instead of a burst of wheel ticks.
-    private var scrolling = false
+    /// Trackpad scrolling as a Mac trackpad sends it: while the fingers move, scroll phase
+    /// began → changed → ended; then the device's coasting as momentum phase begin → continue →
+    /// end. Safari, Chromium apps and paging views (Shorts) all depend on that split. Each part
+    /// ends after 60 ms without events. Deltas are exact points (fixed point), the whole-pixel
+    /// fields carry the rounded running total.
+    private enum ScrollState { case idle, fingers, coasting }
+    private var scrollState = ScrollState.idle
     private var scrollEnd: DispatchWorkItem?
+    private var scrollFrac = CGPoint.zero
 
-    func scroll(_ dx: Int32, _ dy: Int32) {
-        let phase: Int64 = scrolling ? 2 : 1   // kCGScrollPhaseChanged : kCGScrollPhaseBegan
-        scrolling = true
-        postScroll(dy / 3, dx / 3, phase: phase)
+    func scroll(_ dx: Int32, _ dy: Int32) {   // wheel units (unused on the Mac: see scrollPoints)
+        scrollPoints(Float(dx) / 3, Float(dy) / 3, momentum: false)
+    }
+
+    func scrollPoints(_ dx: Float, _ dy: Float, momentum: Bool) {
+        if momentum {
+            if scrollState == .fingers { postScroll(0, 0, phase: 4, momentum: 0) }    // fingers lifted
+            postScroll(dy, dx, phase: 0, momentum: scrollState == .coasting ? 2 : 1)
+            scrollState = .coasting
+        } else {
+            if scrollState == .coasting { postScroll(0, 0, phase: 0, momentum: 3) }   // touched again
+            postScroll(dy, dx, phase: scrollState == .fingers ? 2 : 1, momentum: 0)
+            scrollState = .fingers
+        }
         scrollEnd?.cancel()
         let end = DispatchWorkItem { injectLock.withLock { injector.endScroll() } }
         scrollEnd = end
@@ -136,17 +150,28 @@ final class Injector: @unchecked Sendable {
     }
 
     func endScroll() {
-        guard scrolling else { return }
-        scrolling = false
-        postScroll(0, 0, phase: 4)   // kCGScrollPhaseEnded
+        switch scrollState {
+        case .fingers: postScroll(0, 0, phase: 4, momentum: 0)
+        case .coasting: postScroll(0, 0, phase: 0, momentum: 3)
+        case .idle: return
+        }
+        scrollState = .idle
+        scrollFrac = .zero
     }
 
-    private func postScroll(_ dy: Int32, _ dx: Int32, phase: Int64) {
+    private func postScroll(_ dy: Float, _ dx: Float, phase: Int64, momentum: Int64) {
+        let fy = CGFloat(dy) + scrollFrac.y, fx = CGFloat(dx) + scrollFrac.x
+        let iy = fy.rounded(.towardZero), ix = fx.rounded(.towardZero)
+        scrollFrac = CGPoint(x: fx - ix, y: fy - iy)
         guard let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                              wheel1: dy, wheel2: dx, wheel3: 0) else { return }
+                              wheel1: Int32(iy), wheel2: Int32(ix), wheel3: 0) else { return }
         e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(dy))
+        e.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: Double(dx))
+        e.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(iy))
+        e.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(ix))
         e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
-        e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 0)
+        e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
         post(e)
     }
 
@@ -271,6 +296,11 @@ public func aether_mac_button(_ b: UInt32, _ down: Bool) { injectLock.withLock {
 
 @_cdecl("aether_mac_scroll")
 public func aether_mac_scroll(_ dx: Int32, _ dy: Int32) { injectLock.withLock { injector.scroll(dx, dy) } }
+
+@_cdecl("aether_mac_scroll_points")
+public func aether_mac_scroll_points(_ dx: Float, _ dy: Float, _ momentum: Bool) {
+    injectLock.withLock { injector.scrollPoints(dx, dy, momentum: momentum) }
+}
 
 @_cdecl("aether_mac_key")
 public func aether_mac_key(_ usage: UInt32, _ down: Bool) { injectLock.withLock { injector.key(usage, down) } }

@@ -32,6 +32,7 @@ mod ffi {
         pub fn aether_mac_move_rel(dx: f32, dy: f32);
         pub fn aether_mac_button(b: u32, down: bool);
         pub fn aether_mac_scroll(dx: i32, dy: i32);
+        pub fn aether_mac_scroll_points(dx: f32, dy: f32, momentum: bool);
         pub fn aether_mac_key(usage: u32, down: bool);
         pub fn aether_mac_release_all();
         pub fn aether_mac_input_allowed() -> bool;
@@ -374,6 +375,10 @@ pub mod input {
         }
         pub fn scroll(&mut self, dx: i32, dy: i32) {
             unsafe { ffi::aether_mac_scroll(dx, dy) }
+        }
+        /// Trackpad scroll in points; `momentum` = the device's coasting after lift-off.
+        pub fn scroll_points(&mut self, dx: f32, dy: f32, momentum: bool) {
+            unsafe { ffi::aether_mac_scroll_points(dx, dy, momentum) }
         }
         pub fn release_all(&mut self) {
             unsafe { ffi::aether_mac_release_all() }
