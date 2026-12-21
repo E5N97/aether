@@ -123,6 +123,22 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 </picture>
 </div>
 
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/adaptive-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/adaptive-light.svg">
+  <img src="docs/assets/adaptive-dark.svg" width="900" alt="Animated chart: video bitrate dips about 25% under congestion and climbs back in steps while FEC parity rises from 10% to 30% and steps back down">
+</picture>
+</div>
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fec-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/fec-light.svg">
+  <img src="docs/assets/fec-dark.svg" width="900" alt="Animated diagram: a video frame sent as 8 data shards plus 2 parity shards; one shard is lost in transit and rebuilt from parity with no resend">
+</picture>
+</div>
+
 ## Features
 
 - **Low latency first.** QUIC datagrams with Reed-Solomon FEC and a newest-frame-wins reassembler,

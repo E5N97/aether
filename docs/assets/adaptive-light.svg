@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 258" width="900" height="258" role="img" aria-label="Adaptive bitrate and FEC">
+<title>Adaptive bitrate and FEC</title><desc>A chart over time. The video bitrate sits at the session maximum of 20 Mbit/s, dips about 25 percent when RTT rises or packets are lost, then climbs back in steps after the link has been clear for 2 seconds. Below it, FEC parity rises from 10 to 30 percent during the congestion and steps back down to 10 percent. A 5G session over Tailscale sent 13 Mbit/s of 16.4 allowed with 20 percent FEC, 51 ms RTT and no loss after recovery.</desc>
+<defs><style>
+ .s{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Inter,sans-serif}
+ .m{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+ .dr{stroke-dasharray:100;animation:dr 6s linear infinite}
+ .dt{offset-path:path("M70 88H300L308 104H520V98H570V93H620V88H860");offset-rotate:0deg;opacity:0;animation:dt 6s linear infinite}
+ .bd{animation:bd 6s linear infinite}
+ .cl{animation:cl 6s linear infinite}
+ .b1{animation:b1 6s linear infinite}
+ .b2{animation:b2 6s linear infinite}
+ .b3{animation:b3 6s linear infinite}
+ .b4{animation:b4 6s linear infinite}
+ @keyframes dr{0%{stroke-dashoffset:100;opacity:1}75%{stroke-dashoffset:0}92%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:0}}
+ @keyframes dt{0%{offset-distance:0%;opacity:1}75%{offset-distance:100%;opacity:1}79%,100%{offset-distance:100%;opacity:0}}
+ @keyframes bd{0%,21.1%{opacity:0}24.1%,92%{opacity:1}100%{opacity:0}}
+ @keyframes cl{0%,34.9%{opacity:0}37.9%,92%{opacity:1}100%{opacity:0}}
+ @keyframes b1{0%{opacity:0}2%,92%{opacity:1}100%{opacity:0}}
+ @keyframes b2{0%,21.1%{opacity:0}23.1%,92%{opacity:1}100%{opacity:0}}
+ @keyframes b3{0%,42.3%{opacity:0}44.3%,92%{opacity:1}100%{opacity:0}}
+ @keyframes b4{0%,52.5%{opacity:0}54.5%,92%{opacity:1}100%{opacity:0}}
+ @media (prefers-reduced-motion:reduce){.dr,.dt,.bd,.cl,.b1,.b2,.b3,.b4{animation:none}}
+</style>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f8fafc"/><stop offset="1" stop-color="#eef2f8"/></linearGradient>
+<linearGradient id="vid" gradientUnits="userSpaceOnUse" x1="70" y1="0" x2="860" y2="0"><stop offset="0" stop-color="#f97316"/><stop offset=".5" stop-color="#ec4899"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<linearGradient id="inp" gradientUnits="userSpaceOnUse" x1="300" y1="0" x2="600" y2="0"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+</defs>
+<rect width="900" height="258" rx="16" fill="url(#bg)"/>
+<rect x=".5" y=".5" width="899" height="257" rx="15.5" fill="none" stroke="#0f172a" stroke-opacity="0.10"/>
+<text x="28" y="38" class="s" font-size="15" fill="#0f172a" font-weight="650">Adaptive bitrate and FEC</text>
+<text x="28" y="56" class="s" font-size="11.5" fill="#475569" >Bitrate backs off on congestion; FEC parity rises at once on loss</text>
+<g class="bd"><rect x="300" y="76" width="140" height="76" rx="6" fill="#ef4444" fill-opacity=".13" stroke="#ef4444" stroke-opacity=".5" stroke-dasharray="4 4"/><text x="370" y="142" class="s" font-size="10.5" fill="#ef4444" text-anchor="middle" font-weight="600">RTT rising / loss</text>
+</g>
+<g class="cl"><text x="480" y="142" class="m" font-size="10.5" fill="#475569" text-anchor="middle">clear for 2 s</text>
+<line x1="440" y1="148" x2="520" y2="148" stroke="#475569" stroke-opacity=".6"/></g>
+<line x1="70" y1="152" x2="860" y2="152" stroke="#0f172a" stroke-opacity=".18"/>
+<line x1="70" y1="88" x2="860" y2="88" stroke="#0f172a" stroke-opacity=".35" stroke-dasharray="5 5"/>
+<text x="62" y="91" class="m" font-size="10" fill="#94a3b8" text-anchor="end">20</text>
+<text x="62" y="155" class="m" font-size="10" fill="#94a3b8" text-anchor="end">0</text>
+<text x="860" y="80" class="m" font-size="10.5" fill="#475569" text-anchor="end">max 20 Mbit/s</text>
+<text x="860" y="166" class="m" font-size="10.5" fill="#94a3b8" text-anchor="end">time →</text>
+<path d="M70 88H300L308 104H520V98H570V93H620V88H860" pathLength="100" fill="none" stroke="url(#vid)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" class="dr"/>
+<circle r="5" fill="#0f172a" stroke="#ec4899" stroke-width="2" class="dt"/>
+<text x="62" y="206" class="m" font-size="10" fill="#94a3b8" text-anchor="end">FEC</text>
+<line x1="70" y1="208" x2="860" y2="208" stroke="#0f172a" stroke-opacity=".18"/>
+<g class="b1"><rect x="71" y="200.0" width="228" height="8.0" rx="3" fill="#8b5cf6" fill-opacity=".35" stroke="#8b5cf6" stroke-opacity=".85"/><text x="185.0" y="195.0" class="m" font-size="10.5" fill="#0f172a" text-anchor="middle" font-weight="600">10%</text>
+</g>
+<g class="b2"><rect x="301" y="184.0" width="218" height="24.0" rx="3" fill="#8b5cf6" fill-opacity=".35" stroke="#8b5cf6" stroke-opacity=".85"/><text x="410.0" y="179.0" class="m" font-size="10.5" fill="#0f172a" text-anchor="middle" font-weight="600">30%</text>
+</g>
+<g class="b3"><rect x="521" y="192.0" width="98" height="16.0" rx="3" fill="#8b5cf6" fill-opacity=".35" stroke="#8b5cf6" stroke-opacity=".85"/><text x="570.0" y="187.0" class="m" font-size="10.5" fill="#0f172a" text-anchor="middle" font-weight="600">20%</text>
+</g>
+<g class="b4"><rect x="621" y="200.0" width="238" height="8.0" rx="3" fill="#8b5cf6" fill-opacity=".35" stroke="#8b5cf6" stroke-opacity=".85"/><text x="740.0" y="195.0" class="m" font-size="10.5" fill="#0f172a" text-anchor="middle" font-weight="600">10%</text>
+</g>
+<text x="28" y="230" class="s" font-size="11.5" fill="#0f172a" font-weight="600">5G over Tailscale: 13 Mbit/s sent of 16.4 allowed · FEC 20% · RTT 51 ms · 0% loss after recovery</text>
+<text x="28" y="247" class="s" font-size="11" fill="#94a3b8" >Never above the session's maximum, never below a fifth of it. Rate changes between frames, no keyframe.</text>
+</svg>

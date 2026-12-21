@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 232" width="900" height="232" role="img" aria-label="Forward error correction">
+<title>Forward error correction</title><desc>One video frame is split into 8 data shards plus 2 parity shards and sent as datagrams from the Windows PC to the iPad. When one data shard is lost in transit, the iPad rebuilds it from parity without asking for a resend, because a resend would cost a full round trip. Parity is 10 percent on a clean link and rises at once when packets are lost.</desc>
+<defs><style>
+ .s{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Inter,sans-serif}
+ .m{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+ .tv{animation:tv 4s linear infinite}
+ .lt rect{animation:lc 4s linear infinite}
+ .lt{animation:ld 4s linear infinite}
+ .rs{animation:rs 4s linear infinite}
+ .fx{animation:fx 4s linear infinite}
+ .gl{animation:gl 4s ease-out infinite;transform-box:fill-box;transform-origin:center}
+ .cp{animation:cp 4s linear infinite}
+ .ln{stroke-dasharray:6 6;animation:f 1.2s linear infinite}
+ @keyframes f{from{stroke-dashoffset:24}to{stroke-dashoffset:0}}
+ @keyframes tv{0%{transform:translateX(0);opacity:0}4%{opacity:1}66%{transform:translateX(494px);opacity:1}74%,100%{transform:translateX(494px);opacity:0}}
+ @keyframes lc{0%,30%{fill:#f97316;stroke:#f97316}42%,100%{fill:#ef4444;stroke:#ef4444}}
+ @keyframes ld{0%,38%{transform:translateY(0);opacity:1}58%,100%{transform:translateY(30px);opacity:0}}
+ @keyframes rs{0%,64%{opacity:0}72%,92%{opacity:1}98%,100%{opacity:0}}
+ @keyframes fx{0%,78%{opacity:0}84%,100%{opacity:1}}
+ @keyframes gl{0%,78%{opacity:0;transform:scale(1)}83%{opacity:1}94%,100%{opacity:0;transform:scale(1.7)}}
+ @keyframes cp{0%,40%{opacity:.25}55%,92%{opacity:1}100%{opacity:.25}}
+ @media (prefers-reduced-motion:reduce){.tv,.lt,.lt rect,.rs,.fx,.gl,.cp,.ln{animation:none}}
+</style>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f8fafc"/><stop offset="1" stop-color="#eef2f8"/></linearGradient>
+<linearGradient id="vid" gradientUnits="userSpaceOnUse" x1="36" y1="0" x2="864" y2="0"><stop offset="0" stop-color="#f97316"/><stop offset=".5" stop-color="#ec4899"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<linearGradient id="inp" gradientUnits="userSpaceOnUse" x1="300" y1="0" x2="600" y2="0"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+</defs>
+<rect width="900" height="232" rx="16" fill="url(#bg)"/>
+<rect x=".5" y=".5" width="899" height="231" rx="15.5" fill="none" stroke="#0f172a" stroke-opacity="0.10"/>
+<text x="28" y="38" class="s" font-size="15" fill="#0f172a" font-weight="650">Forward error correction</text>
+<text x="28" y="56" class="s" font-size="11.5" fill="#475569" >One frame = 8 data shards + 2 parity shards, sent as QUIC datagrams</text>
+<rect x="596" y="30" width="12" height="12" rx="3" fill="#f97316" fill-opacity=".3" stroke="#f97316" stroke-opacity=".85"/><text x="614" y="40" class="s" font-size="11" fill="#475569" >data</text>
+<rect x="660" y="30" width="12" height="12" rx="3" fill="#8b5cf6" fill-opacity=".3" stroke="#8b5cf6" stroke-opacity=".85"/><text x="678" y="40" class="s" font-size="11" fill="#475569" >parity</text>
+<rect x="740" y="30" width="12" height="12" rx="3" fill="#ef4444" fill-opacity=".3" stroke="#ef4444" stroke-opacity=".85"/><text x="758" y="40" class="s" font-size="11" fill="#475569" >lost</text>
+<text x="28" y="88" class="s" font-size="11.5" fill="#fb923c" font-weight="500">Windows PC · aether-host</text>
+<text x="872" y="88" class="s" font-size="11.5" fill="#a78bfa" text-anchor="end" font-weight="500">iPad · iPhone</text>
+<rect x="20" y="96" width="860" height="40" rx="13" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.10"/>
+<line x1="36" y1="116" x2="864" y2="116" stroke="url(#vid)" stroke-width="2" stroke-linecap="round" stroke-opacity=".45" class="ln"/>
+<g class="tv"><rect x="36" y="104" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="50" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D1</text><rect x="70" y="104" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="84" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D2</text><rect x="104" y="104" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="118" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D3</text><rect x="138" y="104" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="152" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D4</text><g class="lt"><rect x="172" y="104" width="28" height="24" rx="6" fill="#ef4444" fill-opacity=".30" stroke="#ef4444" stroke-opacity=".85"/><text x="186" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D5</text></g><rect x="206" y="104" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="220" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D6</text><rect x="240" y="104" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="254" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D7</text><rect x="274" y="104" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="288" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D8</text><rect x="308" y="104" width="28" height="24" rx="6" fill="#8b5cf6" fill-opacity=".30" stroke="#8b5cf6" stroke-opacity=".85"/><text x="322" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">P1</text><rect x="342" y="104" width="28" height="24" rx="6" fill="#8b5cf6" fill-opacity=".30" stroke="#8b5cf6" stroke-opacity=".85"/><text x="356" y="120" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">P2</text></g>
+<g class="rs"><rect x="574" y="154" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="588" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D1</text><rect x="608" y="154" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="622" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D2</text><rect x="642" y="154" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="656" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D3</text><rect x="676" y="154" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="690" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D4</text><rect x="710" y="154" width="28" height="24" rx="6" fill="none" stroke="#ef4444" stroke-opacity=".8" stroke-dasharray="3 3"/><g class="fx"><rect x="710" y="154" width="28" height="24" rx="6" fill="#ec4899" fill-opacity=".35" stroke="#ec4899" stroke-opacity=".9"/><text x="724" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D5</text></g><rect class="gl" x="710" y="154" width="28" height="24" rx="6" fill="none" stroke="#ec4899" stroke-width="2"/><rect x="744" y="154" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="758" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D6</text><rect x="778" y="154" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="792" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D7</text><rect x="812" y="154" width="28" height="24" rx="6" fill="#f97316" fill-opacity=".30" stroke="#f97316" stroke-opacity=".85"/><text x="826" y="170" text-anchor="middle" class="m" font-size="10.5" font-weight="600" fill="#0f172a">D8</text><text x="784" y="196" class="m" font-size="10.5" fill="#94a3b8" text-anchor="end">frame complete → decode</text>
+</g>
+<g class="cp"><text x="28" y="166" class="s" font-size="12" fill="#0f172a" font-weight="600">1 shard lost → rebuilt from parity, no resend</text>
+<text x="28" y="183" class="m" font-size="10.5" fill="#475569" >a resend costs a full round trip</text>
+</g>
+<text x="28" y="216" class="s" font-size="11" fill="#94a3b8" >Adaptive: 10% parity on a clean link, raised at once when packets are lost</text>
+</svg>
