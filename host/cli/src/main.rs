@@ -14,8 +14,14 @@ use aether_host_core::stats::Stage;
 use aether_host_core::{adapt, sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
 use aether_host_core::addrs;
 use aether_host_core::clipboard::{self as clip, ClipItem, EchoGuard, HostClipboard};
-use aether_host_windows::config::{auto_bitrate_mbps, Config};
-use aether_host_windows::{clock, display, input, pairing, paths, service, tray, vdd, Pipeline, PipelineConfig};
+/// The platform half of the host: Windows (DXGI, AMF/NVENC, SendInput, service, tray) or macOS
+/// (ScreenCaptureKit, VideoToolbox, CGEvent). Same API, so the session code below serves both.
+#[cfg(windows)]
+pub(crate) use aether_host_windows as host_platform;
+#[cfg(target_os = "macos")]
+pub(crate) use aether_host_macos as host_platform;
+use host_platform::config::{auto_bitrate_mbps, Config};
+use host_platform::{clock, display, input, pairing, paths, service, tray, vdd, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
 use aether_client::LossSim;
 use aether_protocol::Codec;
@@ -60,10 +66,10 @@ enum CodecArg {
 }
 
 impl CodecArg {
-    fn amf(self) -> aether_host_windows::amf::Codec {
+    fn amf(self) -> host_platform::amf::Codec {
         match self {
-            CodecArg::H264 => aether_host_windows::amf::Codec::H264,
-            CodecArg::Hevc => aether_host_windows::amf::Codec::Hevc,
+            CodecArg::H264 => host_platform::amf::Codec::H264,
+            CodecArg::Hevc => host_platform::amf::Codec::Hevc,
         }
     }
     fn wire(self) -> Codec {
@@ -252,7 +258,7 @@ fn pipeline_cfg(e: EncodeArgs, bitrate_mbps: u64) -> PipelineConfig {
     PipelineConfig { display: e.display, codec: e.codec.amf(), bitrate_bps: bitrate_mbps * 1_000_000, idle_refresh_ms: 0, pin_ccd0: !e.no_pin }
 }
 
-fn to_core(f: aether_host_windows::EncodedFrame, codec: Codec) -> EncodedFrame {
+fn to_core(f: host_platform::EncodedFrame, codec: Codec) -> EncodedFrame {
     EncodedFrame { data: f.data, keyframe: f.keyframe, codec, capture_us: f.capture_us, encode_done_us: f.encode_done_us }
 }
 
@@ -304,7 +310,7 @@ fn main() -> Result<()> {
         // No console (double-click closes it; the service has none): log to a file, live in the tray.
         let log = paths::log_file();
         if tray::log_to_file(&log) {
-            println!("Aether host {} log, {} ({})", env!("CARGO_PKG_VERSION"), aether_host_windows::sys::local_time_string(), log.display());
+            println!("Aether host {} log, {} ({})", env!("CARGO_PKG_VERSION"), host_platform::sys::local_time_string(), log.display());
         }
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -338,7 +344,7 @@ async fn run(cmd: Cmd) -> Result<()> {
         }
         Cmd::About => {
             let all: Vec<String> = aether_host_core::addrs::list().iter().map(|a| a.ip.to_string()).collect();
-            tray::about(false, aether_host_windows::service::installed(), &all);
+            tray::about(false, host_platform::service::installed(), &all);
             Ok(())
         }
         Cmd::Displays => {
@@ -403,7 +409,7 @@ fn service_cmd(action: ServiceCmd) -> Result<()> {
                 // Turned off from the tray: start the user's own copy again, as a double-click would.
                 let exe = Config::load().installed_from.filter(|p| std::path::Path::new(p).exists());
                 let exe = exe.unwrap_or_else(|| std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned());
-                if let Err(e) = aether_host_windows::sys::spawn_as_console_user(&format!("\"{exe}\"")) {
+                if let Err(e) = host_platform::sys::spawn_as_console_user(&format!("\"{exe}\"")) {
                     println!("could not start {exe} for the signed-in user: {e}");
                 }
             }
@@ -559,7 +565,7 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
     }
     let address = shown.first().cloned();
     if service_host {
-        println!("Aether host is running as a service (SYSTEM, session {}) on port {}.", aether_host_windows::sys::session_id(), bind.port());
+        println!("Aether host is running as a service (SYSTEM, session {}) on port {}.", host_platform::sys::session_id(), bind.port());
     } else {
         println!("Aether host is running on port {}. Leave this window open.", bind.port());
     }
@@ -659,7 +665,7 @@ async fn tray_action(host: &Arc<Host>, a: tray::Action) {
         Action::Service(true) => {
             // Install elevated (UAC prompt unless already administrator). The service starts a
             // SYSTEM host that takes the port over as soon as this one exits.
-            let r = tokio::task::spawn_blocking(|| aether_host_windows::sys::run_self_elevated(&["service", "install"])).await;
+            let r = tokio::task::spawn_blocking(|| host_platform::sys::run_self_elevated(&["service", "install"])).await;
             match r {
                 Ok(Ok(0)) => {
                     println!("service installed; handing over to it");
@@ -681,13 +687,19 @@ async fn tray_action(host: &Arc<Host>, a: tray::Action) {
                     .filter(|p| std::path::Path::new(p).exists())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                if let Err(e) = std::process::Command::new(&exe).args(["service", "uninstall", "--relaunch-user"]).creation_flags(CREATE_NO_WINDOW).spawn() {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.args(["service", "uninstall", "--relaunch-user"]);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                if let Err(e) = cmd.spawn() {
                     error_box_async(format!("Could not remove the service: {e}"));
                 }
             } else {
-                match tokio::task::spawn_blocking(|| aether_host_windows::sys::run_self_elevated(&["service", "uninstall"])).await {
+                match tokio::task::spawn_blocking(|| host_platform::sys::run_self_elevated(&["service", "uninstall"])).await {
                     Ok(Ok(0)) => {}
                     Ok(Ok(code)) => error_box_async(format!("Could not remove the Aether host service (exit code {code}).")),
                     Ok(Err(e)) => error_box_async(format!("Could not remove the Aether host service: {e}")),
@@ -742,7 +754,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
             let current = host.current.lock().unwrap().clone();
             let reason = match current {
                 Some(c) => {
-                    println!("{} {who} ended the session of {}", aether_host_windows::sys::local_time_string(), c.name);
+                    println!("{} {who} ended the session of {}", host_platform::sys::local_time_string(), c.name);
                     c.cancel(&format!("session ended from {who}"));
                     "session ended"
                 }
@@ -767,7 +779,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         _ => {
             // Not paired: ask at the PC. An unknown device never takes over a running session.
             if let Err(reason) = pair(&conn, &mut send, &host, device, &name, &os).await {
-                println!("{} {name} ({os}) from {}: not paired: {reason}", aether_host_windows::sys::local_time_string(), conn.remote_address());
+                println!("{} {name} ({os}) from {}: not paired: {reason}", host_platform::sys::local_time_string(), conn.remote_address());
                 let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason, keep_session: false })).await;
                 let _ = send.finish();
                 let _ = tokio::time::timeout(Duration::from_secs(1), conn.closed()).await;
@@ -777,7 +789,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     }
     println!(
         "{} {name} ({os}) connected from {}, display {}, wants {}x{}@{} virtual={} only={}",
-        aether_host_windows::sys::local_time_string(), conn.remote_address(), start.selected_display, start.width, start.height,
+        host_platform::sys::local_time_string(), conn.remote_address(), start.selected_display, start.width, start.height,
         start.refresh_hz, start.virtual_display, start.only_display
     );
 
@@ -988,7 +1000,7 @@ async fn session(
     let mut log = sessions::SessionLog::create(
         &paths::sessions_dir(),
         &sessions::Header {
-            time: aether_host_windows::sys::local_time_string(),
+            time: host_platform::sys::local_time_string(),
             device: name.to_string(),
             os: hello.os.clone(),
             client: conn.remote_address().to_string(),
@@ -1104,7 +1116,7 @@ async fn session(
                         }
                     }
                 }
-                Ok(Msg::SecureAttention(_)) => match aether_host_windows::sas::send() {
+                Ok(Msg::SecureAttention(_)) => match host_platform::sas::send() {
                     Ok(()) => println!("Ctrl+Alt+Del from the device"),
                     Err(e) => println!("Ctrl+Alt+Del refused: {e}"),
                 },
@@ -1368,15 +1380,15 @@ async fn start_audio(
     send: &mut aether_host_core::quinn::SendStream,
     conn: &aether_host_core::quinn::Connection,
     frames: Arc<AtomicU64>,
-) -> Option<aether_host_windows::audio::AudioCapture> {
-    use aether_host_windows::audio::AudioCapture;
+) -> Option<host_platform::audio::AudioCapture> {
+    use host_platform::audio::AudioCapture;
     let ac = pb::AudioConfig { sample_rate: 48_000, channels: 2, frame_ms: 5 };
     if let Err(e) = ctl::write(send, Msg::AudioConfig(ac)).await {
         println!("  audio off: {e:#}");
         return None;
     }
     let mut sender = aether_host_core::sender::AudioSender::new(conn.clone());
-    let sink: aether_host_windows::audio::FrameSink = Box::new(move |ts, pcm| {
+    let sink: host_platform::audio::FrameSink = Box::new(move |ts, pcm| {
         if sender.send(ts, pcm).is_ok() {
             frames.fetch_add(1, Ordering::Relaxed);
         } // only fails once the connection is gone
@@ -1399,7 +1411,7 @@ async fn start_audio(
 
 /// Start watching the PC clipboard (once per host process). Clipboard sharing is optional.
 fn start_clipboard() -> Option<Arc<dyn HostClipboard>> {
-    match aether_host_windows::clipboard::WinClipboard::start() {
+    match host_platform::clipboard::WinClipboard::start() {
         Ok(c) => Some(c),
         Err(e) => {
             println!("clipboard sharing unavailable: {e:#}");
@@ -1523,9 +1535,27 @@ fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
     }
 }
 
+#[cfg(windows)]
 fn host_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
 }
+
+/// The Mac's name as Sharing settings show it ("Ehsan's MacBook Air").
+#[cfg(target_os = "macos")]
+fn host_name() -> String {
+    std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Mac".into())
+}
+
+#[cfg(windows)]
+const HOST_OS: &str = "Windows";
+#[cfg(target_os = "macos")]
+const HOST_OS: &str = "macOS";
 
 /// How long a denied device waits before it may ask again (no prompt spam).
 const DENIED_COOLDOWN: Duration = Duration::from_secs(30);
@@ -1594,7 +1624,7 @@ async fn pair(
     let code = transport::pairing_code(&host.fingerprint, &fp);
     println!(
         "{} {name} ({os}) from {} asks to pair: code {code}, device key {}",
-        aether_host_windows::sys::local_time_string(),
+        host_platform::sys::local_time_string(),
         conn.remote_address(),
         &transport::fingerprint_hex(&fp)[..16]
     );
@@ -1635,7 +1665,7 @@ async fn pair(
 fn host_info() -> pb::HostInfo {
     pb::HostInfo {
         name: host_name(),
-        os: "Windows".into(),
+        os: HOST_OS.into(),
         addresses: addrs::list()
             .into_iter()
             .map(|a| pb::HostAddress { ip: a.ip.to_string(), kind: a.kind.as_str().into(), interface: a.interface, mac: a.mac.unwrap_or_default() })
@@ -1907,7 +1937,7 @@ fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: O
 /// checks PC → device (set here, must arrive), device → PC (text, a PNG, 5 MB of text: each
 /// acked and then on the clipboard, never echoed back), and restores the saved clipboard.
 fn test_clipboard_both_ways(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>) -> Result<()> {
-    use aether_host_windows::clipboard::{decode_png, encode_png, has_bitmap, WinClipboard};
+    use host_platform::clipboard::{decode_png, encode_png, has_bitmap, WinClipboard};
     let pc = WinClipboard::start()?;
     let saved = pc.read()?;
     println!("clipboard test: saved this PC's clipboard ({})", clip::describe(&saved));

@@ -21,3 +21,6 @@ embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 aether-host-windows = { path = "../windows" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aether-host-macos = { path = "../macos" }

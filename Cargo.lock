@@ -25,6 +25,7 @@ version = "1.0.10"
 dependencies = [
  "aether-client",
  "aether-host-core",
+ "aether-host-macos",
  "aether-host-windows",
  "aether-protocol",
  "anyhow",
@@ -51,6 +52,17 @@ dependencies = [
  "rustls",
  "socket2 0.5.10",
  "tokio",
+]
+
+[[package]]
+name = "aether-host-macos"
+version = "1.0.10"
+dependencies = [
+ "aether-host-core",
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

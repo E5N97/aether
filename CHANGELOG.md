@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### macOS host (preview)
+- Remote into a Mac from the iPad or iPhone: ScreenCaptureKit capture, VideoToolbox HEVC in low-latency mode, system audio, mouse and keyboard through CGEvent, the same QUIC/FEC/adaptive-bitrate session as the Windows host.
+- The screen wakes when a device connects and stays on while streaming.
+- No on-screen approval yet: devices are paired by copying them into `paired-devices.json`, or for a few minutes after creating `pair-open-until`.
+
 ### iPhone app
 - **Right-click by holding.** Hold a finger still and a ring fills around it; when it closes (0.7 s) the
   PC gets a right click, with a tap of haptic feedback. A tap is still a left click and a drag a drag.

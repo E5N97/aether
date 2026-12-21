@@ -291,7 +291,7 @@ pub struct SessionLog {
 
 impl SessionLog {
     pub fn create(dir: &Path, header: &Header) -> SessionLog {
-        let (y, mo, d, h, mi, s) = aether_host_windows::sys::local_time();
+        let (y, mo, d, h, mi, s) = crate::host_platform::sys::local_time();
         let name = format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{}.jsonl", file_safe(&header.device));
         let path = dir.join(name);
         let (tx, rx) = std::sync::mpsc::channel::<Line>();

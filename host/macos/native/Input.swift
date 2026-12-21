@@ -1,0 +1,233 @@
+// Aether host for macOS: input from the iPad as CGEvents (needs Accessibility).
+// Pointer positions arrive normalized to the streamed display; keys as USB HID usages.
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+final class Injector: @unchecked Sendable {
+    let source = CGEventSource(stateID: .hidSystemState)
+    var display: CGDirectDisplayID = CGMainDisplayID()
+    var pos = CGPoint.zero
+    var held: Set<UInt32> = []          // mouse buttons down
+    var keys: Set<UInt32> = []          // HID usages down
+    var flags: CGEventFlags = []
+    // Double clicks: macOS wants a click count on each down/up.
+    var lastDown: (button: UInt32, at: TimeInterval, pos: CGPoint)?
+    var clickCount: Int64 = 1
+    var frac = CGPoint.zero
+
+    init() { pos = CGEvent(source: nil)?.location ?? .zero }
+
+    var bounds: CGRect { CGDisplayBounds(display) }
+
+    private func post(_ e: CGEvent?) {
+        guard let e else { return }
+        e.flags = flags
+        e.post(tap: .cghidEventTap)
+    }
+
+    private func moveType() -> CGEventType {
+        if held.contains(0) { return .leftMouseDragged }
+        if held.contains(1) { return .rightMouseDragged }
+        if !held.isEmpty { return .otherMouseDragged }
+        return .mouseMoved
+    }
+
+    private func mouseButton(_ b: UInt32) -> CGMouseButton {
+        switch b { case 0: .left; case 1: .right; default: .center }
+    }
+
+    func moveAbs(_ x: Float, _ y: Float) {
+        let r = bounds
+        let p = CGPoint(x: r.minX + CGFloat(min(max(x, 0), 1)) * (r.width - 1),
+                        y: r.minY + CGFloat(min(max(y, 0), 1)) * (r.height - 1))
+        let d = CGPoint(x: p.x - pos.x, y: p.y - pos.y)
+        pos = p
+        let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: p, mouseButton: .left)
+        e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(d.x.rounded()))
+        e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(d.y.rounded()))
+        post(e)
+    }
+
+    /// Raw counts from a locked pointer, as pixels; the cursor moves in points.
+    func moveRel(_ dx: Float, _ dy: Float) {
+        let scale = CGFloat(CGDisplayPixelsWide(display)) / max(bounds.width, 1)
+        let mx = CGFloat(dx) / max(scale, 1) + frac.x, my = CGFloat(dy) / max(scale, 1) + frac.y
+        let ix = mx.rounded(.towardZero), iy = my.rounded(.towardZero)
+        frac = CGPoint(x: mx - ix, y: my - iy)
+        let r = bounds
+        pos = CGPoint(x: min(max(pos.x + mx, r.minX), r.maxX - 1), y: min(max(pos.y + my, r.minY), r.maxY - 1))
+        let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: pos, mouseButton: .left)
+        // Games read the deltas, not the position.
+        e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(ix))
+        e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(iy))
+        post(e)
+    }
+
+    func button(_ b: UInt32, _ down: Bool) {
+        guard down != held.contains(b) else { return }
+        let type: CGEventType
+        switch (b, down) {
+        case (0, true): type = .leftMouseDown
+        case (0, false): type = .leftMouseUp
+        case (1, true): type = .rightMouseDown
+        case (1, false): type = .rightMouseUp
+        case (_, true): type = .otherMouseDown
+        case (_, false): type = .otherMouseUp
+        }
+        if down {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let l = lastDown, l.button == b, now - l.at < NSEvent.doubleClickInterval, hypot(l.pos.x - pos.x, l.pos.y - pos.y) < 5 {
+                clickCount += 1
+            } else {
+                clickCount = 1
+            }
+            lastDown = (b, now, pos)
+            held.insert(b)
+        } else {
+            held.remove(b)
+        }
+        let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: pos, mouseButton: mouseButton(b))
+        e?.setIntegerValueField(.mouseEventClickState, value: clickCount)
+        if b > 1 { e?.setIntegerValueField(.mouseEventButtonNumber, value: Int64(b)) }
+        post(e)
+    }
+
+    /// Wheel units (120 per notch, +y = away from the user) → pixel scrolling.
+    func scroll(_ dx: Int32, _ dy: Int32) {
+        let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                        wheel1: dy / 3, wheel2: dx / 3, wheel3: 0)
+        post(e)
+    }
+
+    func key(_ usage: UInt32, _ down: Bool) {
+        guard let code = keycode(usage) else { return }
+        if down { keys.insert(usage) } else { keys.remove(usage) }
+        if let m = modifierFlag(usage) {
+            if down { flags.insert(m) } else if !otherHolds(m, except: usage) { flags.remove(m) }
+            let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+            e?.type = .flagsChanged
+            post(e)
+            return
+        }
+        post(CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down))
+    }
+
+    private func otherHolds(_ m: CGEventFlags, except usage: UInt32) -> Bool {
+        keys.contains { $0 != usage && modifierFlag($0) == m }
+    }
+
+    func releaseAll() {
+        for b in held { button(b, false) }
+        for k in keys { key(k, false) }
+        flags = []
+    }
+}
+
+func modifierFlag(_ u: UInt32) -> CGEventFlags? {
+    switch u {
+    case 0xE0, 0xE4: .maskControl
+    case 0xE1, 0xE5: .maskShift
+    case 0xE2, 0xE6: .maskAlternate
+    case 0xE3, 0xE7: .maskCommand
+    default: nil
+    }
+}
+
+/// USB HID usage (keyboard page) → macOS virtual key code.
+func keycode(_ u: UInt32) -> CGKeyCode? {
+    let letters: [CGKeyCode] = [0x00, 0x0B, 0x08, 0x02, 0x0E, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2E,
+                                0x2D, 0x1F, 0x23, 0x0C, 0x0F, 0x01, 0x11, 0x20, 0x09, 0x0D, 0x07, 0x10, 0x06]
+    let digits: [CGKeyCode] = [0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D]
+    switch u {
+    case 0x04...0x1D: return letters[Int(u - 0x04)]
+    case 0x1E...0x27: return digits[Int(u - 0x1E)]
+    case 0x28: return 0x24   // Return
+    case 0x29: return 0x35   // Escape
+    case 0x2A: return 0x33   // Backspace (Delete)
+    case 0x2B: return 0x30   // Tab
+    case 0x2C: return 0x31   // Space
+    case 0x2D: return 0x1B   // -
+    case 0x2E: return 0x18   // =
+    case 0x2F: return 0x21   // [
+    case 0x30: return 0x1E   // ]
+    case 0x31, 0x32: return 0x2A   // \
+    case 0x33: return 0x29   // ;
+    case 0x34: return 0x27   // '
+    case 0x35: return 0x32   // `
+    case 0x36: return 0x2B   // ,
+    case 0x37: return 0x2F   // .
+    case 0x38: return 0x2C   // /
+    case 0x39: return 0x39   // Caps Lock
+    case 0x3A...0x45:
+        let f: [CGKeyCode] = [0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F]
+        return f[Int(u - 0x3A)]
+    case 0x46: return 0x69   // Print Screen → F13
+    case 0x47: return 0x6B   // Scroll Lock → F14
+    case 0x48: return 0x71   // Pause → F15
+    case 0x49: return 0x72   // Insert → Help
+    case 0x4A: return 0x73   // Home
+    case 0x4B: return 0x74   // Page Up
+    case 0x4C: return 0x75   // Forward Delete
+    case 0x4D: return 0x77   // End
+    case 0x4E: return 0x79   // Page Down
+    case 0x4F: return 0x7C   // Right
+    case 0x50: return 0x7B   // Left
+    case 0x51: return 0x7D   // Down
+    case 0x52: return 0x7E   // Up
+    case 0x53: return 0x47   // Num Lock → Clear
+    case 0x54: return 0x4B   // keypad /
+    case 0x55: return 0x43   // keypad *
+    case 0x56: return 0x4E   // keypad -
+    case 0x57: return 0x45   // keypad +
+    case 0x58: return 0x4C   // keypad Enter
+    case 0x59...0x61:
+        let k: [CGKeyCode] = [0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C]
+        return k[Int(u - 0x59)]
+    case 0x62: return 0x52   // keypad 0
+    case 0x63: return 0x41   // keypad .
+    case 0x64: return 0x0A   // ISO §
+    case 0x65: return 0x6E   // Menu
+    case 0x67: return 0x51   // keypad =
+    case 0x68...0x6A:
+        let f: [CGKeyCode] = [0x69, 0x6B, 0x71]   // F13–F15
+        return f[Int(u - 0x68)]
+    case 0xE0: return 0x3B   // left Control
+    case 0xE1: return 0x38   // left Shift
+    case 0xE2: return 0x3A   // left Option
+    case 0xE3: return 0x37   // left Command
+    case 0xE4: return 0x3E   // right Control
+    case 0xE5: return 0x3C   // right Shift
+    case 0xE6: return 0x3D   // right Option
+    case 0xE7: return 0x36   // right Command
+    default: return nil
+    }
+}
+
+let injector = Injector()
+let injectLock = NSLock()
+
+@_cdecl("aether_mac_input_display")
+public func aether_mac_input_display(_ id: UInt32) { injectLock.withLock { injector.display = id } }
+
+@_cdecl("aether_mac_move_abs")
+public func aether_mac_move_abs(_ x: Float, _ y: Float) { injectLock.withLock { injector.moveAbs(x, y) } }
+
+@_cdecl("aether_mac_move_rel")
+public func aether_mac_move_rel(_ dx: Float, _ dy: Float) { injectLock.withLock { injector.moveRel(dx, dy) } }
+
+@_cdecl("aether_mac_button")
+public func aether_mac_button(_ b: UInt32, _ down: Bool) { injectLock.withLock { injector.button(b, down) } }
+
+@_cdecl("aether_mac_scroll")
+public func aether_mac_scroll(_ dx: Int32, _ dy: Int32) { injectLock.withLock { injector.scroll(dx, dy) } }
+
+@_cdecl("aether_mac_key")
+public func aether_mac_key(_ usage: UInt32, _ down: Bool) { injectLock.withLock { injector.key(usage, down) } }
+
+@_cdecl("aether_mac_release_all")
+public func aether_mac_release_all() { injectLock.withLock { injector.releaseAll() } }
+
+@_cdecl("aether_mac_input_allowed")
+public func aether_mac_input_allowed() -> Bool { AXIsProcessTrusted() }

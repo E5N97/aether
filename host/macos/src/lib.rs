@@ -1,0 +1,605 @@
+//! Aether host for macOS. Mirrors the API `aether-host` uses from the Windows crate, so the same
+//! session code (QUIC, FEC, adaptive bitrate, pairing, stats) serves a Mac:
+//! - capture + encode: ScreenCaptureKit → VideoToolbox HEVC (low-latency rate control), in Swift
+//!   (`native/`), called through a small C API;
+//! - input: CGEvent (Accessibility); sound: ScreenCaptureKit's system audio;
+//! - Windows-only parts (service, tray icon, virtual display driver, Ctrl+Alt+Del) are inert.
+#![cfg(target_os = "macos")]
+
+pub mod config;
+pub mod pairing;
+
+pub use pipeline::{EncodedFrame, Pipeline, PipelineConfig};
+
+mod ffi {
+    use std::ffi::{c_char, c_void};
+    pub type FrameCb = extern "C" fn(*mut c_void, *const u8, usize, bool, u64, u64);
+    pub type AudioCb = extern "C" fn(*mut c_void, *const f32, isize);
+    extern "C" {
+        pub fn aether_mac_display_count() -> u32;
+        pub fn aether_mac_display_info(i: u32, w: *mut u32, h: *mut u32, hz: *mut u32, id: *mut u32) -> bool;
+        #[allow(clippy::too_many_arguments)]
+        pub fn aether_mac_capture_start(index: u32, w: u32, h: u32, fps: u32, bitrate: u64, idle_ms: u64, cursor: bool,
+                                        ctx: *mut c_void, on_frame: FrameCb, actx: *mut c_void, on_audio: Option<AudioCb>,
+                                        err: *mut c_char, err_len: isize) -> i32;
+        pub fn aether_mac_capture_stop();
+        pub fn aether_mac_request_keyframe();
+        pub fn aether_mac_set_bitrate(bps: u64);
+        pub fn aether_mac_now_us() -> u64;
+        pub fn aether_mac_input_display(id: u32);
+        pub fn aether_mac_move_abs(x: f32, y: f32);
+        pub fn aether_mac_move_rel(dx: f32, dy: f32);
+        pub fn aether_mac_button(b: u32, down: bool);
+        pub fn aether_mac_scroll(dx: i32, dy: i32);
+        pub fn aether_mac_key(usage: u32, down: bool);
+        pub fn aether_mac_release_all();
+        pub fn aether_mac_input_allowed() -> bool;
+    }
+}
+
+pub mod amf {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Codec {
+        H264,
+        Hevc,
+    }
+}
+
+pub mod clock {
+    /// Microseconds on mach_absolute_time: the clock ScreenCaptureKit stamps frames with.
+    pub fn now_us() -> u64 {
+        unsafe { super::ffi::aether_mac_now_us() }
+    }
+}
+
+pub mod paths {
+    use std::path::PathBuf;
+
+    /// `~/Library/Application Support/Aether` (`AETHER_DATA_DIR` overrides it).
+    pub fn data_dir() -> PathBuf {
+        let dir = match std::env::var_os("AETHER_DATA_DIR") {
+            Some(d) => PathBuf::from(d),
+            None => PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into())).join("Library/Application Support/Aether"),
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+    pub fn data_dirs() -> Vec<PathBuf> {
+        vec![data_dir()]
+    }
+    pub fn config_file() -> PathBuf {
+        data_dir().join("config.json")
+    }
+    pub fn log_file() -> PathBuf {
+        data_dir().join("host.log")
+    }
+    pub fn sessions_dir() -> PathBuf {
+        data_dir().join("sessions")
+    }
+    pub fn sessions_dirs() -> Vec<PathBuf> {
+        vec![sessions_dir()]
+    }
+}
+
+pub mod display {
+    #[derive(Clone, Debug)]
+    pub struct DisplayInfo {
+        pub index: usize,
+        pub adapter_index: u32,
+        pub output_index: u32,
+        pub adapter_name: String,
+        pub device_name: String,
+        pub width: u32,
+        pub height: u32,
+        pub refresh_hz: u32,
+        pub x: i32,
+        pub y: i32,
+        /// CGDirectDisplayID.
+        pub id: u32,
+    }
+
+    pub fn set_dpi_aware() {}
+
+    /// Active displays, the main one first (index 0), sizes in pixels.
+    pub fn list() -> anyhow::Result<Vec<DisplayInfo>> {
+        let n = unsafe { super::ffi::aether_mac_display_count() };
+        let mut v = Vec::new();
+        for i in 0..n {
+            let (mut w, mut h, mut hz, mut id) = (0, 0, 0, 0);
+            if unsafe { super::ffi::aether_mac_display_info(i, &mut w, &mut h, &mut hz, &mut id) } {
+                v.push(DisplayInfo {
+                    index: i as usize,
+                    adapter_index: 0,
+                    output_index: i,
+                    adapter_name: "Apple".into(),
+                    device_name: if i == 0 { "Main display".into() } else { format!("Display {}", i + 1) },
+                    width: w,
+                    height: h,
+                    refresh_hz: hz,
+                    x: if i == 0 { 0 } else { 1 },
+                    y: 0,
+                    id,
+                });
+            }
+        }
+        Ok(v)
+    }
+}
+
+pub mod pipeline {
+    use super::{amf, display, ffi};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct PipelineConfig {
+        pub display: usize,
+        pub codec: amf::Codec,
+        pub bitrate_bps: u64,
+        pub idle_refresh_ms: u64,
+        pub pin_ccd0: bool,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct EncodedFrame {
+        pub data: Vec<u8>,
+        pub keyframe: bool,
+        pub capture_us: u64,
+        pub convert_done_us: u64,
+        pub encode_done_us: u64,
+    }
+
+    pub struct VideoInfo {
+        pub width: u32,
+        pub height: u32,
+        pub fps: u32,
+    }
+
+    pub type FrameSink = Box<dyn FnMut(EncodedFrame) + Send>;
+
+    pub struct Pipeline {
+        pub info: VideoInfo,
+        pub force_idr: Arc<AtomicBool>,
+        pub bitrate_bps: Arc<AtomicU64>,
+        pub draw_cursor: Arc<AtomicBool>,
+        pub dwm_frames: Arc<AtomicU64>,
+        pub dwm_merged: Arc<AtomicU64>,
+        pub windows_cursor: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+        watcher: Option<JoinHandle<()>>,
+        sink: *mut Mutex<FrameSink>,
+    }
+
+    // The raw sink pointer is only touched by the encoder callback and freed after capture stops.
+    unsafe impl Send for Pipeline {}
+
+    extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, key: bool, capture_us: u64, done_us: u64) {
+        if ctx.is_null() || data.is_null() {
+            return;
+        }
+        let sink = unsafe { &*(ctx as *const Mutex<FrameSink>) };
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+        let capture_us = capture_us.min(done_us);
+        if let Ok(mut s) = sink.lock() {
+            s(EncodedFrame { data: bytes, keyframe: key, capture_us, convert_done_us: capture_us, encode_done_us: done_us });
+        }
+    }
+
+    impl Pipeline {
+        pub fn start(cfg: PipelineConfig, sink: FrameSink) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+            let displays = display::list()?;
+            let d = displays.get(cfg.display).ok_or("no such display")?.clone();
+            let info = VideoInfo { width: d.width & !1, height: d.height & !1, fps: d.refresh_hz.clamp(30, 120) };
+            unsafe { ffi::aether_mac_input_display(d.id) };
+            let sink = Box::into_raw(Box::new(Mutex::new(sink)));
+            let mut err = [0 as std::ffi::c_char; 512];
+            // A still screen sends nothing; re-send the last image every second at least.
+            let idle = if cfg.idle_refresh_ms == 0 { 1000 } else { cfg.idle_refresh_ms };
+            let r = unsafe {
+                ffi::aether_mac_capture_start(cfg.display as u32, info.width, info.height, info.fps, cfg.bitrate_bps, idle, true,
+                                              sink as *mut c_void, on_frame, std::ptr::null_mut(), Some(super::audio::on_audio),
+                                              err.as_mut_ptr(), err.len() as isize)
+            };
+            if r != 0 {
+                drop(unsafe { Box::from_raw(sink) });
+                let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned();
+                return Err(msg.into());
+            }
+            let force_idr = Arc::new(AtomicBool::new(true));
+            let bitrate_bps = Arc::new(AtomicU64::new(cfg.bitrate_bps));
+            let stop = Arc::new(AtomicBool::new(false));
+            // Keyframe requests and bitrate changes go to the encoder as soon as they're made.
+            let watcher = {
+                let (force, rate, stop) = (force_idr.clone(), bitrate_bps.clone(), stop.clone());
+                let mut applied = cfg.bitrate_bps;
+                std::thread::Builder::new().name("aether-encoder-control".into()).spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        if force.swap(false, Ordering::AcqRel) {
+                            unsafe { ffi::aether_mac_request_keyframe() };
+                        }
+                        let b = rate.load(Ordering::Relaxed);
+                        if b != applied && b > 0 {
+                            applied = b;
+                            unsafe { ffi::aether_mac_set_bitrate(b) };
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                })?
+            };
+            Ok(Pipeline {
+                info,
+                force_idr,
+                bitrate_bps,
+                draw_cursor: Arc::new(AtomicBool::new(true)),
+                dwm_frames: Arc::new(AtomicU64::new(0)),
+                dwm_merged: Arc::new(AtomicU64::new(0)),
+                windows_cursor: Arc::new(AtomicBool::new(false)),
+                stop,
+                watcher: Some(watcher),
+                sink,
+            })
+        }
+
+        pub fn request_keyframe(&self) {
+            self.force_idr.store(true, Ordering::Release);
+        }
+    }
+
+    impl Drop for Pipeline {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.watcher.take() {
+                let _ = t.join();
+            }
+            unsafe { ffi::aether_mac_capture_stop() };
+            // The encoder has delivered its last frame: the sink can go.
+            drop(unsafe { Box::from_raw(self.sink) });
+        }
+    }
+}
+
+pub mod audio {
+    //! The Mac's sound from ScreenCaptureKit (started with the video), cut into the 5 ms packets
+    //! of 48 kHz stereo i16 that the session announces.
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    pub const SAMPLE_RATE: u32 = 48_000;
+    pub const CHANNELS: usize = 2;
+    pub const FRAME_SAMPLES: usize = 240;
+    pub const FRAME_LEN: usize = FRAME_SAMPLES * CHANNELS;
+    pub type FrameSink = Box<dyn FnMut(u64, &[i16]) + Send>;
+
+    static SINK: Mutex<Option<(FrameSink, Vec<i16>)>> = Mutex::new(None);
+
+    pub(crate) extern "C" fn on_audio(_ctx: *mut c_void, data: *const f32, frames: isize) {
+        if data.is_null() || frames <= 0 {
+            return;
+        }
+        let pcm = unsafe { std::slice::from_raw_parts(data, frames as usize * CHANNELS) };
+        let Ok(mut g) = SINK.lock() else { return };
+        let Some((sink, buf)) = g.as_mut() else { return };
+        buf.extend(pcm.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16));
+        let now = super::clock::now_us();
+        while buf.len() >= FRAME_LEN {
+            sink(now, &buf[..FRAME_LEN]);
+            buf.drain(..FRAME_LEN);
+        }
+    }
+
+    pub struct AudioCapture {
+        pub description: String,
+    }
+
+    impl AudioCapture {
+        pub fn start(sink: FrameSink) -> anyhow::Result<AudioCapture> {
+            *SINK.lock().unwrap() = Some((sink, Vec::with_capacity(FRAME_LEN * 4)));
+            Ok(AudioCapture { description: "system audio (ScreenCaptureKit), 48 kHz stereo".into() })
+        }
+    }
+
+    impl Drop for AudioCapture {
+        fn drop(&mut self) {
+            *SINK.lock().unwrap() = None;
+        }
+    }
+}
+
+pub mod input {
+    use super::ffi;
+    use std::sync::mpsc::{channel, Sender};
+    use std::thread::JoinHandle;
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct Rect {
+        pub x: i32,
+        pub y: i32,
+        pub width: i32,
+        pub height: i32,
+    }
+
+    /// CGEvent injection into the display being streamed (set when the pipeline starts).
+    #[derive(Default)]
+    pub struct Injector {
+        _private: (),
+    }
+
+    impl Injector {
+        pub fn key(&mut self, usage: u32, down: bool) {
+            unsafe { ffi::aether_mac_key(usage, down) }
+        }
+        pub fn move_abs(&mut self, x: f32, y: f32) {
+            unsafe { ffi::aether_mac_move_abs(x, y) }
+        }
+        pub fn move_rel(&mut self, dx: f32, dy: f32) {
+            unsafe { ffi::aether_mac_move_rel(dx, dy) }
+        }
+        pub fn take_top_edge(&mut self) -> bool {
+            false
+        }
+        pub fn button(&mut self, button: u32, down: bool) {
+            unsafe { ffi::aether_mac_button(button, down) }
+        }
+        pub fn scroll(&mut self, dx: i32, dy: i32) {
+            unsafe { ffi::aether_mac_scroll(dx, dy) }
+        }
+        pub fn release_all(&mut self) {
+            unsafe { ffi::aether_mac_release_all() }
+        }
+    }
+
+    impl Drop for Injector {
+        fn drop(&mut self) {
+            self.release_all();
+        }
+    }
+
+    type Job = Box<dyn FnOnce(&mut Injector) + Send>;
+
+    pub struct InputThread {
+        tx: Option<Sender<Job>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl InputThread {
+        pub fn spawn(_rect: Option<Rect>) -> InputThread {
+            if !unsafe { ffi::aether_mac_input_allowed() } {
+                eprintln!("input: Accessibility is not allowed for Aether Host: the device can watch but not control");
+            }
+            let (tx, rx) = channel::<Job>();
+            let thread = std::thread::Builder::new()
+                .name("aether-input".into())
+                .spawn(move || {
+                    let mut inj = Injector::default();
+                    for job in rx {
+                        job(&mut inj);
+                    }
+                })
+                .ok();
+            InputThread { tx: Some(tx), thread }
+        }
+
+        pub fn run(&self, f: impl FnOnce(&mut Injector) + Send + 'static) {
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(Box::new(f));
+            }
+        }
+    }
+
+    impl Drop for InputThread {
+        fn drop(&mut self) {
+            self.tx.take();
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+}
+
+pub mod clipboard {
+    //! Not on the Mac yet: sharing stays off.
+    use aether_host_core::clipboard::{ChangeListener, ClipItem, HostClipboard};
+    use std::sync::Arc;
+
+    pub struct WinClipboard;
+
+    impl WinClipboard {
+        pub fn start() -> anyhow::Result<Arc<WinClipboard>> {
+            anyhow::bail!("not available on the Mac yet")
+        }
+    }
+
+    impl HostClipboard for WinClipboard {
+        fn read(&self) -> anyhow::Result<Vec<ClipItem>> {
+            anyhow::bail!("not available on the Mac yet")
+        }
+        fn write(&self, _items: &[ClipItem]) -> anyhow::Result<()> {
+            anyhow::bail!("not available on the Mac yet")
+        }
+        fn set_listener(&self, _listener: Option<ChangeListener>) {}
+    }
+
+    pub fn has_bitmap() -> bool {
+        false
+    }
+    pub fn encode_png(_w: u32, _h: u32, _rgba: &[u8], _opaque: bool) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("not available on the Mac yet")
+    }
+    pub fn decode_png(_data: &[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+        anyhow::bail!("not available on the Mac yet")
+    }
+}
+
+pub mod sys {
+    pub fn is_elevated() -> bool {
+        true // nothing to elevate for on the Mac
+    }
+    pub fn session_id() -> u32 {
+        0
+    }
+    pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
+        unsafe {
+            let t = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&t, &mut tm);
+            ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16, tm.tm_sec as u16)
+        }
+    }
+    pub fn local_time_string() -> String {
+        let (y, mo, d, h, mi, s) = local_time();
+        format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+    }
+    pub fn spawn_as_console_user(_command_line: &str) -> Result<(), String> {
+        Err("not on the Mac".into())
+    }
+    pub fn run_self_elevated(_args: &[&str]) -> Result<u32, String> {
+        Err("not on the Mac".into())
+    }
+}
+
+pub mod sas {
+    pub fn send() -> Result<(), String> {
+        Err("Ctrl+Alt+Del is a Windows key".into())
+    }
+}
+
+pub mod service {
+    //! Windows service: none on the Mac (the host is an app in the signed-in session).
+    use std::path::PathBuf;
+    pub const SERVICE_NAME: &str = "Aether Host";
+    pub const EXIT_QUIT: u32 = 0x51;
+    pub const EXIT_RESTART: u32 = 0x52;
+    pub fn installed() -> bool {
+        false
+    }
+    pub fn running() -> bool {
+        false
+    }
+    pub fn status_text() -> String {
+        "not available on the Mac".into()
+    }
+    pub fn start() -> Result<(), String> {
+        Err("no service on the Mac".into())
+    }
+    pub fn stop() -> Result<(), String> {
+        Err("no service on the Mac".into())
+    }
+    pub fn installed_exe() -> PathBuf {
+        std::env::current_exe().unwrap_or_default()
+    }
+    pub fn install(_serve_args: &[String]) -> Result<(), String> {
+        Err("no service on the Mac".into())
+    }
+    pub fn uninstall() -> Result<(), String> {
+        Err("no service on the Mac".into())
+    }
+    pub fn run_dispatcher(_child_args: Vec<String>) -> Result<(), String> {
+        Err("no service on the Mac".into())
+    }
+    pub fn watch_stop_event(_on_stop: impl FnOnce() + Send + 'static) {}
+}
+
+pub mod tray {
+    //! No menu-bar item yet: status goes to the log.
+    use std::path::Path;
+
+    pub use crate::sys::is_elevated;
+
+    #[derive(Clone, PartialEq, Eq)]
+    pub enum Status {
+        Waiting,
+        Streaming { client: String, detail: String },
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Live {
+        pub mbps: f32,
+        pub fps: f32,
+        pub latency_ms: f32,
+        pub target_mbps: f32,
+        pub max_mbps: f32,
+        pub adaptive: bool,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Action {
+        Disconnect,
+        Restart,
+        Quit,
+        Service(bool),
+        Unpaired(String),
+    }
+
+    #[derive(Clone)]
+    pub struct Tray;
+
+    impl Tray {
+        pub fn spawn(_addresses: Vec<String>, _service_host: bool, _on_action: impl Fn(Action) + Send + Sync + 'static) -> Tray {
+            Tray
+        }
+        pub fn set_status(&self, _status: Status) {}
+        pub fn toast(&self, title: &str, body: &str) {
+            println!("{title}: {body}");
+        }
+        pub fn set_live(&self, _live: Live) {}
+    }
+
+    pub fn about(_service_host: bool, _service_installed: bool, addresses: &[String]) {
+        println!("Aether Host {} for macOS · {}", env!("CARGO_PKG_VERSION"), addresses.join(", "));
+    }
+    pub fn remove() {}
+
+    /// Send stdout and stderr to `path` (the previous log is kept as `host.prev.log`).
+    pub fn log_to_file(path: &Path) -> bool {
+        use std::os::unix::io::AsRawFd;
+        let _ = std::fs::rename(path, path.with_file_name("host.prev.log"));
+        let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(path) else { return false };
+        unsafe {
+            libc::dup2(f.as_raw_fd(), 1);
+            libc::dup2(f.as_raw_fd(), 2);
+        }
+        std::mem::forget(f);
+        true
+    }
+    pub fn error_box(message: &str) {
+        eprintln!("{message}");
+    }
+    pub fn info_box(message: &str) {
+        println!("{message}");
+    }
+    pub fn relaunch_elevated() -> bool {
+        false
+    }
+}
+
+pub mod vdd {
+    //! The Windows virtual display driver: nothing equivalent on the Mac yet.
+    use crate::display::DisplayInfo;
+
+    pub fn available() -> bool {
+        false
+    }
+    pub fn check() -> anyhow::Result<()> {
+        anyhow::bail!("not on the Mac yet: the stream is the Mac's own display, scaled to fit")
+    }
+    pub fn keep_only(_device_name: &str) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    pub fn recover() {}
+
+    pub struct VirtualDisplay {
+        pub device_name: String,
+    }
+
+    impl VirtualDisplay {
+        pub fn create(_w: u32, _h: u32, _hz: u32, _only: bool, _device: &str) -> anyhow::Result<VirtualDisplay> {
+            anyhow::bail!("no virtual display on the Mac yet")
+        }
+        pub fn info(&self) -> anyhow::Result<DisplayInfo> {
+            anyhow::bail!("no virtual display on the Mac yet")
+        }
+    }
+}

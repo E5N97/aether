@@ -5,6 +5,10 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/aether.ico");
     println!("cargo:rerun-if-changed=assets/aether-live.ico");
     println!("cargo:rerun-if-changed=assets/aether-host.manifest");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // The Mac host's Swift half uses the OS copy of the Swift runtime.
+        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
