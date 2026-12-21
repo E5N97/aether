@@ -16,6 +16,8 @@ final class Injector: @unchecked Sendable {
     var lastDown: (button: UInt32, at: TimeInterval, pos: CGPoint)?
     var clickCount: Int64 = 1
     var frac = CGPoint.zero
+    var speed: CGFloat = 0          // smoothed pointer speed, points per ms
+    var lastRel: TimeInterval = 0
 
     init() { pos = CGEvent(source: nil)?.location ?? .zero }
 
@@ -61,12 +63,25 @@ final class Injector: @unchecked Sendable {
         // read the mode's pixel width: dividing by 1 moved the cursor twice as far.
         let px = CGDisplayCopyDisplayMode(display).map { CGFloat($0.pixelWidth) } ?? CGFloat(CGDisplayPixelsWide(display))
         let scale = px / max(bounds.width, 1)
-        let mx = CGFloat(dx) / max(scale, 1) + frac.x, my = CGFloat(dy) / max(scale, 1) + frac.y
-        let ix = mx.rounded(.towardZero), iy = my.rounded(.towardZero)
-        frac = CGPoint(x: mx - ix, y: my - iy)
+        let rx = CGFloat(dx) / max(scale, 1), ry = CGFloat(dy) / max(scale, 1)
+        // Raw deltas for games (they read these, unaccelerated).
+        let ix = rx.rounded(.towardZero), iy = ry.rounded(.towardZero)
+        // The cursor gets pointer acceleration, as macOS gives a real trackpad: injected moves get
+        // none. Speed is smoothed over ~30 ms (trackpad events arrive unevenly; per-event speed is
+        // noise), then slow moves are finer and flicks travel further.
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = max(min(now - lastRel, 0.1), 0.001)
+        lastRel = now
+        let v = hypot(rx, ry) / (dt * 1000)                 // points per ms
+        let a = min(dt / 0.03, 1)
+        speed += (v - speed) * a
+        let gain = min(max(0.6 + 1.1 * speed, 0.6), 3.0)
+        let mx = rx * gain + frac.x, my = ry * gain + frac.y
+        let ax = mx.rounded(.towardZero), ay = my.rounded(.towardZero)
+        frac = CGPoint(x: mx - ax, y: my - ay)
         let r = bounds
         let c = cursor
-        pos = CGPoint(x: min(max(c.x + ix, r.minX), r.maxX - 1), y: min(max(c.y + iy, r.minY), r.maxY - 1))
+        pos = CGPoint(x: min(max(c.x + ax, r.minX), r.maxX - 1), y: min(max(c.y + ay, r.minY), r.maxY - 1))
         let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: pos, mouseButton: .left)
         // Games read the deltas, not the position.
         e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(ix))
