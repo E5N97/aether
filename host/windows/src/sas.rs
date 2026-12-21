@@ -22,10 +22,37 @@ const ABSENT: u32 = u32::MAX;
 const SERVICES: u32 = 1;
 
 /// Show the Ctrl+Alt+Del screen on the console session. Needs LocalSystem + the policy.
+/// Event the service waits on to send the SAS for the host (see [`crate::service`]). Windows only
+/// honours `SendSAS` from a real service process, not from the SYSTEM host it launches into the
+/// console session, so the host signals this and the service makes the call. SYSTEM-only DACL.
+pub const EVENT: &str = "Global\\AetherHostSas";
+
 pub fn send() -> Result<(), String> {
     if !allowed() {
         return Err("the Software Secure Attention Sequence policy does not allow services: reinstall the Aether service".into());
     }
+    if signal_service() {
+        return Ok(());
+    }
+    send_direct()
+}
+
+/// Ask the Aether service to send it; false when there is no service (a host started by hand).
+fn signal_service() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenEventW, SetEvent, SYNCHRONIZATION_ACCESS_RIGHTS};
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+    let name = crate::sys::wstr(EVENT);
+    unsafe {
+        let Ok(ev) = OpenEventW(SYNCHRONIZATION_ACCESS_RIGHTS(EVENT_MODIFY_STATE), false, PCWSTR(name.as_ptr())) else { return false };
+        let ok = SetEvent(ev).is_ok();
+        let _ = CloseHandle(ev);
+        ok
+    }
+}
+
+/// Call `SendSAS` in this process (what the service does when the host signals it).
+pub fn send_direct() -> Result<(), String> {
     unsafe {
         // Full System32 path, so a planted sas.dll elsewhere is never loaded into this SYSTEM process.
         let path: Vec<u16> = crate::sys::system32_exe("sas.dll").as_os_str().encode_wide().chain(std::iter::once(0)).collect();

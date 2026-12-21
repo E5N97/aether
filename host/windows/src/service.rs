@@ -356,11 +356,49 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     SESSION_CHANGED.store(changed.0 as isize, Ordering::Release);
     let stop_name = wstr(STOP_EVENT);
     let child_stop = CreateEventW(None, true, false, PCWSTR(stop_name.as_ptr())).unwrap_or_default();
+    serve_sas(stop);
     set_status(SERVICE_RUNNING, 0);
     log("service started");
     supervise(stop, changed, child_stop);
     log("service stopped");
     set_status(SERVICE_STOPPED, 0);
+}
+
+/// Send Ctrl+Alt+Del whenever the host signals [`crate::sas::EVENT`]: Windows ignores `SendSAS`
+/// from the host (a SYSTEM process in the console session) and only honours it from a service.
+/// The event's DACL lets only SYSTEM open it.
+unsafe fn serve_sas(stop: HANDLE) {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    let sddl = wstr("D:P(A;;GA;;;SY)");
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    if let Err(e) = ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None) {
+        log(&format!("Ctrl+Alt+Del relay unavailable: {e}"));
+        return;
+    }
+    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+    let name = wstr(crate::sas::EVENT);
+    let ev = CreateEventW(Some(&sa), false, false, PCWSTR(name.as_ptr()));
+    let _ = LocalFree(Some(HLOCAL(sd.0)));
+    let ev = match ev {
+        Ok(ev) => ev,
+        Err(e) => {
+            log(&format!("Ctrl+Alt+Del relay unavailable: {e}"));
+            return;
+        }
+    };
+    let (ev, stop) = (ev.0 as isize, stop.0 as isize);
+    std::thread::spawn(move || loop {
+        let r = WaitForMultipleObjects(&[HANDLE(ev as *mut _), HANDLE(stop as *mut _)], false, INFINITE);
+        if r != WAIT_OBJECT_0 {
+            return;
+        }
+        match crate::sas::send_direct() {
+            Ok(()) => log("Ctrl+Alt+Del sent for the host"),
+            Err(e) => log(&format!("Ctrl+Alt+Del failed: {e}")),
+        }
+    });
 }
 
 struct Child {

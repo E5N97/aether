@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Ctrl+Alt+Del (⌥⌘⌫) did nothing.** Windows only accepts it from a service, and the request came
+  from the host the service runs in your session, so Windows quietly dropped it. The host now hands it
+  to the Aether service (through a signal only SYSTEM can use), which sends it.
+
 ## 1.0.9 (2026-12-21)
 
 ### Changed
