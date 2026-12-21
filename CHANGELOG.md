@@ -10,6 +10,7 @@
 - New home screen: your computers on black, the one you used last leading, each showing its screen as you left it. The pictures stay on the device (Settings ▸ Show Screen Previews turns them off and deletes them).
 - The keyboard opens by itself when you tap a text field on the computer, and closes when you tap elsewhere (Settings ▸ Keyboard Opens for Text Fields; on by default on iPhone, not used while a real keyboard is connected). Needs an updated host.
 - iPhone: a slim black strip along the top keeps window buttons out of the rounded corners, still pixel for pixel. Screen Edges, per computer: Slim Bar on Top (the default), Full Width or Clear of Corners. The shortcut wheel opens larger, so its labels no longer cover the next button.
+- A paste button in the row above the on-screen keyboard sends this device's clipboard. Pasting on a Mac from a button or the menu presses ⌘V (it pressed Ctrl+V).
 - Settings, with a choice of accent colour: violet, pink, orange, teal or silver.
 - The statistics panel says when Low Power Mode is on (it limits the display to 60 Hz, which adds latency), and the latency pill shows a yellow battery.
 
