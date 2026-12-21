@@ -11,7 +11,7 @@
 Built for iPadOS from the first line: SwiftUI and Liquid Glass, Stage Manager windows, the iPad menu bar,
 Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform shell.
 
-[![Version 1.0](https://img.shields.io/badge/version-1.0-ec4899)](https://github.com/E5N97/aether/releases/latest)
+[![Version 1.0.9](https://img.shields.io/badge/version-1.0.9-ec4899)](https://github.com/E5N97/aether/releases/latest)
 [![Host: Windows 10/11](https://img.shields.io/badge/host-Windows%2010%20%7C%2011-3b82f6)](#install)
 [![Client: iPadOS & iOS](https://img.shields.io/badge/client-iPadOS%20%26%20iOS-8b5cf6)](#install)
 [![GPUs: AMD · NVIDIA · Intel](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel-f97316)](#gpu-support)
@@ -43,7 +43,8 @@ Windows PC's frame from the GPU onto the iPad's display in about **21 ms**, at t
   input all work as an iPad user expects.
 - **AMD optimised.** On Radeon, Aether drives **AMF** directly. It uses the ultra-low-latency usage and speed
   preset, a one-frame VBV, no B-frames and an infinite GOP, with capture, NV12 conversion and encode kept
-  on the GPU and the host's GPU work in Windows' REALTIME class. Encode runs in about 7 ms with capture,
+  on the GPU, the host's GPU work in Windows' REALTIME GPU scheduling class, and its capture and encode
+  threads at time-critical priority under MMCSS "Pro Audio". Encode runs in about 7 ms with capture,
   and about 6.7 ms mid-game at 140+ fps. NVIDIA gets the same treatment through direct NVENC.
 - **Built for speed end to end.** It runs on QUIC with unreliable datagrams, so a late packet never stalls a
   frame. Reed-Solomon FEC repairs losses without waiting for a resend, and both FEC and bitrate adapt to
@@ -143,7 +144,8 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 
 - **Low latency first.** QUIC datagrams with Reed-Solomon FEC and a newest-frame-wins reassembler,
   bitrate and FEC that adapt to the connection as it changes, BBR congestion control, real-time socket marking, and a host that runs its GPU work in the REALTIME
-  scheduling class.
+  GPU scheduling class (HIGH without the privilege) and its pipeline threads at time-critical priority
+  under MMCSS "Pro Audio".
 - **Native picture.** HEVC at the iPad's own resolution and up to 120 Hz, decoded by VideoToolbox and shown
   through the Air Protocol renderer (the hardware overlay path; Metal as a fallback).
 - **Virtual display.** A per-device Zako virtual display matches the iPad's resolution and refresh rate;

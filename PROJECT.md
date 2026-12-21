@@ -55,7 +55,7 @@ Where we win:
 - **Native Liquid Glass UI.** Competitors use ported or custom chrome.
 - **Real 120 Hz desktop streaming**, tuned for text and UI, not just games.
 - **Magic Keyboard and trackpad fidelity** on iPad: true pointer capture, system shortcuts sent to the host.
-- **No relay, no PIN dance**: LAN first, Tailscale otherwise; add a PC by address.
+- **No cloud account or relay; explicit device approval**: LAN first, Tailscale otherwise; add a PC by address, approve it once on the PC with a six-digit code.
 
 ### Honest latency definition
 
@@ -64,7 +64,7 @@ We define latency precisely so we can measure it:
 - **Stream latency** = host capture → encode → network → decode (what streaming overlays usually count).
   Measured **≈ 12.5 ms** at 2752×2064@120 on Wi-Fi 7 LAN (§9). The HUD reports the same stages so numbers compare directly.
   Frame-time consistency (p95 − p50, dropped frames per minute) counts as much as the mean: "smoother", not just "faster".
-- **Capture → glass** adds the display stage. Measured **≈ 21 ms p50**. It excludes panel response; a photodiode test would replace the estimate.
+- **Capture to display** adds the display stage. Measured **≈ 21 ms p50**. It excludes panel response; a photodiode test would replace the estimate.
 - True **glass-to-glass** (photon on host monitor → photon on iPad) adds host scanout and panel response; it needs a photodiode or 240 fps+ camera. Neither number is passed off as the other.
 
 ## 5. Architecture
@@ -132,7 +132,8 @@ in the video path, all protocol types versioned.
   L3 on CPUs with several (CCD0 of the Ryzen 9 5900X; the V-cache CCD on X3D parts), to the first 12 logical CPUs on other
   CPUs with more than 12 (as 1.0 did everywhere; measured better on a 5900HX laptop), and not at all with 12 or fewer or with
   several processor groups. `AETHER_PIN=off|auto|<mask>` overrides it. D3D11 device GPU priority set to 7. The process runs
-  its GPU work in the REALTIME scheduling class.
+  its GPU work in the REALTIME GPU scheduling class (`D3DKMTSetProcessSchedulingPriorityClass`; HIGH if that is refused). The
+  capture/encode threads register with MMCSS as "Pro Audio" at `THREAD_PRIORITY_TIME_CRITICAL`; audio capture has its own "Pro Audio" thread.
 - Virtual display (optional): Zako VDD v0.18.2 (MIT, test-signed), a per-device display matching the iPad's resolution and
   refresh, bundled in the installer. Setup checks the zip's SHA-256 and the certificate's thumbprint before anything is
   extracted or trusted, records what it adds in `HKLM\SOFTWARE\Aether\VirtualDisplay` (admin-only), and the opt-in
@@ -220,7 +221,7 @@ iPad Pro 13" M4, 2752×2064 @ 120 Hz, Wi-Fi 7 LAN, RX 6800 XT host (HEVC):
 | Network, one way (RTT ≈ 3 ms) | 2–3 ms |
 | Decode | ≈ 3 ms |
 | Display | ≈ 8.5 ms |
-| **Capture → glass** | **≈ 21 ms p50** |
+| **Capture to display** | **≈ 21 ms p50** |
 | Stream latency (host + network + decode) | ≈ 12.5 ms |
 
 In-game (Marvel Rivals, 140+ fps) the stream holds a steady 120 fps with encode ≈ 6.7 ms.
