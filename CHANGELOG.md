@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### iPhone app
+- **Right-click by holding.** Hold a finger still and a ring fills around it; when it closes (0.7 s) the
+  PC gets a right click, with a tap of haptic feedback. A tap is still a left click and a drag a drag.
+- **Shortcut wheel.** A glass button tucked against the side of the screen, only a sliver showing. Tap
+  it to slide it out, tap again and Start, Alt+Tab, Task Manager, Close Window, Show Desktop,
+  Screenshot, Lock and Ctrl+Alt+Del fan out around it. It tucks away after a few seconds; drag it
+  anywhere along either side.
+
 ## 1.0.10 (2026-12-21)
 
 ### Fixed
