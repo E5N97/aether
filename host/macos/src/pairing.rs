@@ -201,11 +201,31 @@ fn secure_data_dir(dir: &Path) {
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
 }
 
-/// No one may be at the Mac to approve a device (it is often reached remotely). A device is
-/// approved without the code only while a pairing window is open: `pair-open-until` in the data
-/// directory holds a Unix time, and until then new devices are let in. Otherwise they are refused.
+/// The Approve / Deny box on the Mac for a device asking to pair, with the code both screens
+/// show (the iPad streaming this Mac can click it). While a pairing window is open
+/// (`pair-open-until` in the data directory holds a later Unix time) devices are let in without it.
 pub struct ApprovalPrompt {
+    id: u64,
     closed: Arc<AtomicBool>,
+}
+
+type Answer = Box<dyn FnOnce(bool) + Send>;
+static ANSWERS: Mutex<Vec<(u64, Answer)>> = Mutex::new(Vec::new());
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+extern "C" {
+    fn aether_mac_pair_prompt(id: u64, title: *const std::ffi::c_char, text: *const std::ffi::c_char, answer: extern "C" fn(u64, bool));
+    fn aether_mac_pair_close(id: u64);
+}
+
+extern "C" fn answered(id: u64, yes: bool) {
+    let f = {
+        let mut a = ANSWERS.lock().unwrap();
+        a.iter().position(|(i, _)| *i == id).map(|p| a.remove(p).1)
+    };
+    if let Some(f) = f {
+        f(yes);
+    }
 }
 
 fn pairing_window_open() -> bool {
@@ -215,18 +235,33 @@ fn pairing_window_open() -> bool {
 }
 
 impl ApprovalPrompt {
-    pub fn show(device: &str, os: &str, from: &str, _code: &str, answer: impl FnOnce(bool) + Send + 'static) -> ApprovalPrompt {
-        let yes = pairing_window_open();
-        if yes {
+    pub fn show(device: &str, os: &str, from: &str, code: &str, answer: impl FnOnce(bool) + Send + 'static) -> ApprovalPrompt {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        if pairing_window_open() {
             println!("pairing: {device} ({os}) from {from} approved (pairing window was open)");
-        } else {
-            println!("pairing: refused {device} ({os}) from {from}: no pairing window is open on the Mac");
+            answer(true);
+            return ApprovalPrompt { id, closed: Arc::new(AtomicBool::new(true)) };
         }
-        answer(yes);
-        ApprovalPrompt { closed: Arc::new(AtomicBool::new(true)) }
+        ANSWERS.lock().unwrap().push((id, Box::new(answer)));
+        let title = std::ffi::CString::new(format!("Allow \u{201c}{device}\u{201d} to control this Mac?")).unwrap_or_default();
+        let text = std::ffi::CString::new(format!(
+            "{os} device at {from}.\n\nCode {code}: approve only if the device shows the same code. Once approved it can connect without asking."
+        ))
+        .unwrap_or_default();
+        unsafe { aether_mac_pair_prompt(id, title.as_ptr(), text.as_ptr(), answered) };
+        ApprovalPrompt { id, closed: Arc::new(AtomicBool::new(false)) }
     }
 
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            unsafe { aether_mac_pair_close(self.id) };
+            answered(self.id, false); // if the box had not answered yet
+        }
+    }
+}
+
+impl Drop for ApprovalPrompt {
+    fn drop(&mut self) {
+        self.close();
     }
 }

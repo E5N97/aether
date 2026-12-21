@@ -23,7 +23,7 @@
 - Mac hosts: ⌘ stays ⌘ (new Mac hosts default to it), and ⌘ chords iPadOS would take (⌘H, ⌘Space, ⌘⇧3…) go to the Mac.
 - Mac hosts: Globe+Tab is ⌘Tab (hold Globe, tap Tab to step through apps) and Globe+Space is Spotlight, since iPadOS keeps ⌘Tab and ⌘Space; ⌥Tab also works.
 - Mac hosts: ⌘V sends the iPad's clipboard to the Mac before pasting (it only did for Ctrl+V, the PC chord).
-- No on-screen approval yet: devices are paired by copying them into `paired-devices.json`, or for a few minutes after creating `pair-open-until`.
+- Pairing as on Windows: a new device gets an Approve / Deny box on the Mac with the code both screens show (a device streaming the Mac can click it). `pair-open-until` still lets devices in without it for a set time.
 
 ### iPhone app
 - **Right-click by holding.** Hold a finger still and a ring fills around it; when it closes (0.7 s) the

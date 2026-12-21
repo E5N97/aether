@@ -149,3 +149,45 @@ public func aether_mac_alert(_ title: UnsafePointer<CChar>?, _ text: UnsafePoint
     }
     if Thread.isMainThread { show() } else { DispatchQueue.main.sync(execute: show) }
 }
+
+// MARK: pairing
+
+public typealias AnswerCallback = @convention(c) (UInt64, Bool) -> Void
+
+/// Approve / Deny boxes on screen, by id (the device gave up or timed out: closed from Rust).
+@MainActor var pairPrompts: [UInt64: NSAlert] = [:]
+
+/// Ask at the Mac whether a new device may connect. `answer(id, true)` only for Approve; any other
+/// way the box goes (Deny, closed by `aether_mac_pair_close`) answers false. Exactly once.
+@_cdecl("aether_mac_pair_prompt")
+public func aether_mac_pair_prompt(_ id: UInt64, _ title: UnsafePointer<CChar>?, _ text: UnsafePointer<CChar>?,
+                                   _ answer: AnswerCallback) {
+    let t = str(title), m = str(text)
+    DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+            let a = NSAlert()
+            a.messageText = t
+            a.informativeText = m
+            a.icon = NSImage(named: "AppIcon")
+            a.addButton(withTitle: "Approve")
+            a.addButton(withTitle: "Deny")
+            a.window.level = .modalPanel
+            pairPrompts[id] = a
+            NSApp.activate(ignoringOtherApps: true)
+            let r = a.runModal()
+            let open = pairPrompts.removeValue(forKey: id) != nil
+            answer(id, open && r == .alertFirstButtonReturn)
+        }
+    }
+}
+
+@_cdecl("aether_mac_pair_close")
+public func aether_mac_pair_close(_ id: UInt64) {
+    DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+            guard let a = pairPrompts.removeValue(forKey: id) else { return }
+            NSApp.abortModal()
+            a.window.orderOut(nil)
+        }
+    }
+}
