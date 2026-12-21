@@ -16,7 +16,9 @@ fn main() {
     sources.sort();
     let status = Command::new("xcrun")
         .args(["swiftc", "-O", "-swift-version", "5", "-parse-as-library", "-emit-library", "-static",
-               "-module-name", "AetherMac", "-target", "arm64-apple-macos14.0", "-o"])
+               "-module-name", "AetherMac", "-target", "arm64-apple-macos14.0", "-import-objc-header"])
+        .arg(native.join("CGVirtualDisplay.h"))
+        .arg("-o")
         .arg(&lib)
         .args(&sources)
         .status()

@@ -34,6 +34,8 @@ mod ffi {
         pub fn aether_mac_key(usage: u32, down: bool);
         pub fn aether_mac_release_all();
         pub fn aether_mac_input_allowed() -> bool;
+        pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
+        pub fn aether_mac_vd_destroy();
     }
 }
 
@@ -576,30 +578,52 @@ pub mod tray {
 }
 
 pub mod vdd {
-    //! The Windows virtual display driver: nothing equivalent on the Mac yet.
-    use crate::display::DisplayInfo;
+    //! A display sized for the device (CGVirtualDisplay, `native/VirtualDisplay.swift`). Nothing to
+    //! install, and nothing to recover: it goes away with the process.
+    use crate::display::{self, DisplayInfo};
 
     pub fn available() -> bool {
-        false
+        true
     }
     pub fn check() -> anyhow::Result<()> {
-        anyhow::bail!("not on the Mac yet: the stream is the Mac's own display, scaled to fit")
+        Ok(())
     }
     pub fn keep_only(_device_name: &str) -> anyhow::Result<bool> {
-        Ok(false)
+        Ok(false) // the other screens mirror it until the session ends
     }
     pub fn recover() {}
 
     pub struct VirtualDisplay {
         pub device_name: String,
+        id: u32,
     }
 
     impl VirtualDisplay {
-        pub fn create(_w: u32, _h: u32, _hz: u32, _only: bool, _device: &str) -> anyhow::Result<VirtualDisplay> {
-            anyhow::bail!("no virtual display on the Mac yet")
+        pub fn create(width: u32, height: u32, refresh: u32, only: bool, _device: &str) -> anyhow::Result<VirtualDisplay> {
+            if width < 640 || height < 480 {
+                anyhow::bail!("{width}x{height} is too small for a display");
+            }
+            let mut err = [0 as std::ffi::c_char; 512];
+            let id = unsafe { super::ffi::aether_mac_vd_create(width, height, refresh, only, err.as_mut_ptr(), err.len() as isize) };
+            if id == 0 {
+                anyhow::bail!("{}", unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) }.to_string_lossy());
+            }
+            Ok(VirtualDisplay { device_name: "Aether".into(), id })
         }
+
         pub fn info(&self) -> anyhow::Result<DisplayInfo> {
-            anyhow::bail!("no virtual display on the Mac yet")
+            let mut d = display::list()?
+                .into_iter()
+                .find(|d| d.id == self.id)
+                .ok_or_else(|| anyhow::anyhow!("the virtual display did not come online"))?;
+            d.device_name = self.device_name.clone();
+            Ok(d)
+        }
+    }
+
+    impl Drop for VirtualDisplay {
+        fn drop(&mut self) {
+            unsafe { super::ffi::aether_mac_vd_destroy() };
         }
     }
 }

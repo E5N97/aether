@@ -5,6 +5,8 @@
 ### macOS host (preview)
 - Remote into a Mac from the iPad or iPhone: ScreenCaptureKit capture, VideoToolbox HEVC in low-latency mode, system audio, mouse and keyboard through CGEvent, the same QUIC/FEC/adaptive-bitrate session as the Windows host.
 - The screen wakes when a device connects and stays on while streaming.
+- Virtual display sized for the device (CGVirtualDisplay): the iPad gets its native 2752×2064 as a real Retina screen, nothing scaled; with "only this display" the Mac's screens mirror it. It goes away with the session (or the host), and the Mac's own resolution is put back exactly.
+- The virtual display runs at the Mac's fastest real refresh rate (60 Hz on a MacBook Air, 120 Hz with ProMotion): above it macOS delivers frames about 40 ms late.
 - No on-screen approval yet: devices are paired by copying them into `paired-devices.json`, or for a few minutes after creating `pair-open-until`.
 
 ### iPhone app

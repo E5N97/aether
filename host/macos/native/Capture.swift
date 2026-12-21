@@ -19,6 +19,9 @@ public typealias FrameCallback = @convention(c) (
 public typealias AudioCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<Float>?, Int) -> Void
 
 /// Microseconds on the host clock: mach_absolute_time, the clock ScreenCaptureKit stamps frames with.
+let timingDebug = ProcessInfo.processInfo.environment["AETHER_TIMING"] != nil
+nonisolated(unsafe) var timingCount = 0
+
 func nowUs() -> UInt64 {
     var tb = mach_timebase_info_data_t()
     mach_timebase_info(&tb)
@@ -73,7 +76,7 @@ func listDisplays() -> [DisplayInfo] {
     return d
 }
 
-func activeDisplays() -> [DisplayInfo] {
+func activeDisplays(waitForMode: Bool = true) -> [DisplayInfo] {
     var count: UInt32 = 0
     CGGetActiveDisplayList(0, nil, &count)
     var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
@@ -82,7 +85,12 @@ func activeDisplays() -> [DisplayInfo] {
     let main = CGMainDisplayID()
     ids.sort { a, b in a == main && b != main }
     return ids.map { id in
-        let mode = CGDisplayCopyDisplayMode(id)
+        // Just after waking the mode can be briefly unavailable: wait for it (it gives the pixel size).
+        var mode = CGDisplayCopyDisplayMode(id)
+        for _ in 0..<(waitForMode ? 20 : 0) where mode == nil {
+            Thread.sleep(forTimeInterval: 0.05)
+            mode = CGDisplayCopyDisplayMode(id)
+        }
         let w = mode?.pixelWidth ?? Int(CGDisplayPixelsWide(id))
         let h = mode?.pixelHeight ?? Int(CGDisplayPixelsHigh(id))
         let hz = Int((mode?.refreshRate ?? 0).rounded())
@@ -270,6 +278,13 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
               let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
         let captureUs = pts.isValid ? UInt64(pts.seconds * 1_000_000) : nowUs()
+        if timingDebug {
+            timingCount += 1
+            if timingCount % 30 == 1 {
+                let now = nowUs()
+                FileHandle.standardError.write("timing: frame arrived \(Int64(now) - Int64(captureUs)) us after its timestamp\n".data(using: .utf8)!)
+            }
+        }
         last = pixels
         send(pixels, pts: pts, captureUs: captureUs)
     }
@@ -368,8 +383,14 @@ public func aether_mac_capture_start(_ index: UInt32, _ width: UInt32, _ height:
         let displays = listDisplays()
         guard Int(index) < displays.count else { throw NSError(domain: "Aether", code: 1, userInfo: [NSLocalizedDescriptionKey: "no such display"]) }
         let want = displays[Int(index)].id
-        let content = try blocking { try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
-        guard let display = content.displays.first(where: { $0.displayID == want }) else {
+        // Just after the screens change (a virtual display came or went) ScreenCaptureKit can lag.
+        var display: SCDisplay?
+        for attempt in 0..<20 where display == nil {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.1) }
+            let content = try blocking { try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+            display = content.displays.first(where: { $0.displayID == want })
+        }
+        guard let display else {
             throw NSError(domain: "Aether", code: 2, userInfo: [NSLocalizedDescriptionKey: "display not shareable"])
         }
         let w = Int(width) & ~1, h = Int(height) & ~1
