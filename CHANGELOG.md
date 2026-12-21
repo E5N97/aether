@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### iPad / iPhone app
+- The statistics panel says when Low Power Mode is on (it limits the display to 60 Hz, which adds latency), and the latency pill shows a yellow battery.
+
 ## 1.0.11 (2026-12-21)
 
 ### macOS host (preview)
