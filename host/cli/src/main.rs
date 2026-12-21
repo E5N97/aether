@@ -1545,6 +1545,7 @@ async fn clipboard_sync(
 fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
     use pb::input_event::Event as E;
     match e {
+        E::Key(k) if !k.text.is_empty() => inj.text(&k.text),
         E::Key(k) => inj.key(k.hid_usage, k.down),
         E::PointerMove(m) if m.relative => inj.move_rel(m.x, m.y),
         E::PointerMove(m) => inj.move_abs(m.x, m.y),
@@ -1699,6 +1700,7 @@ fn host_info() -> pb::HostInfo {
             .into_iter()
             .map(|d| pb::Display { id: d.index as u32, name: d.device_name, width: d.width, height: d.height, refresh_hz: d.refresh_hz, primary: d.x == 0 && d.y == 0, is_virtual: false })
             .collect(),
+        text_input: true,
         virtual_display: vdd::available(),
         paired: false,
         session_device: String::new(),

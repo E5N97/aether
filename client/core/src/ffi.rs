@@ -418,6 +418,22 @@ pub unsafe extern "C" fn aether_send_key(s: *mut AetherSession, hid_usage: u32, 
     input(s, pb::input_event::Event::Key(pb::Key { hid_usage, down, modifiers, text: String::new() }));
 }
 
+/// Type `text` (UTF-8) as characters, whatever the host's keyboard layout. Only for hosts whose
+/// info says `text_input`; older ones ignore it.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected; `text` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_text(s: *mut AetherSession, text: *const c_char) {
+    if text.is_null() {
+        return;
+    }
+    let text = CStr::from_ptr(text).to_string_lossy().into_owned();
+    if !text.is_empty() {
+        input(s, pb::input_event::Event::Key(pb::Key { hid_usage: 0, down: true, modifiers: 0, text }));
+    }
+}
+
 /// Pointer position, 0..1 of the streamed display.
 ///
 /// # Safety
@@ -596,11 +612,12 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
             i.paired,
+            i.text_input,
             json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),
             addrs.join(",")

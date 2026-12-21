@@ -130,6 +130,8 @@ void aether_send_secure_attention(AetherSession *session);
 
 // Input. Keys are USB HID usages (page 0x07); modifiers: shift 1, ctrl 2, alt 4, cmd 8, caps 16.
 void aether_send_key(AetherSession *session, uint32_t hid_usage, bool down, uint32_t modifiers);
+// Types UTF-8 text as characters. Only hosts whose info has "text_input": true understand it.
+void aether_send_text(AetherSession *session, const char *text);
 void aether_send_pointer(AetherSession *session, float x, float y);          // 0..1 of the stream
 void aether_send_pointer_delta(AetherSession *session, float dx, float dy);  // relative, pixels
 void aether_send_button(AetherSession *session, uint32_t button, bool down);  // 0 L 1 R 2 M 3 back 4 fwd

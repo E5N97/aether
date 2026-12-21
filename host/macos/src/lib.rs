@@ -34,6 +34,7 @@ mod ffi {
         pub fn aether_mac_scroll(dx: i32, dy: i32);
         pub fn aether_mac_scroll_points(dx: f32, dy: f32, momentum: bool);
         pub fn aether_mac_key(usage: u32, down: bool);
+        pub fn aether_mac_text(utf8: *const c_char);
         pub fn aether_mac_release_all();
         pub fn aether_mac_input_allowed() -> bool;
         pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
@@ -360,6 +361,13 @@ pub mod input {
     impl Injector {
         pub fn key(&mut self, usage: u32, down: bool) {
             unsafe { ffi::aether_mac_key(usage, down) }
+        }
+        /// Type characters, whatever the Mac's keyboard layout.
+        pub fn text(&mut self, text: &str) {
+            let clean: String = text.chars().filter(|c| !c.is_control()).take(4096).collect();
+            if let Ok(c) = std::ffi::CString::new(clean) {
+                unsafe { ffi::aether_mac_text(c.as_ptr()) }
+            }
         }
         pub fn move_abs(&mut self, x: f32, y: f32) {
             unsafe { ffi::aether_mac_move_abs(x, y) }

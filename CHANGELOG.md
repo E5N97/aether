@@ -3,9 +3,17 @@
 ## Unreleased
 
 ### iPad / iPhone app
+- On-screen keyboard, with a row of the keys it lacks: esc, tab, Ctrl/Alt/Win/Shift (⌃⌥⌘⇧ on a Mac) that wait for the next key, arrows, F1–F12. Or write or dictate a whole text first, then send it.
+- Touch: two fingers scroll, tap for a right click, or pinch to zoom; three fingers switch desktops and show all windows. Hold for a right click now works on the iPad too. A trackpad mode moves the pointer from where it is.
+- The picture lifts above the keyboard, and a zoomed picture follows the pointer.
+- New session controls: a slim edge handle and rail on iPhone, a darker bar on iPad. They close when you go back to the desktop. The iPhone wheel has Mac shortcuts for a Mac.
 - New home screen: your computers on black, the one you used last leading, each showing its screen as you left it. The pictures stay on the device (Settings ▸ Show Screen Previews turns them off and deletes them).
 - Settings, with a choice of accent colour: violet, pink, orange, teal or silver.
 - The statistics panel says when Low Power Mode is on (it limits the display to 60 Hz, which adds latency), and the latency pill shows a yellow battery.
+
+### Hosts (Windows and macOS)
+- Text typed on the device's on-screen keyboard arrives as those characters, whatever the computer's keyboard layout, including accents and emoji. Older hosts get US key presses instead.
+- macOS: arrow keys carry the flags real ones do, for ⌃← / ⌃→ / ⌃↑.
 
 ## 1.0.11 (2026-12-21)
 

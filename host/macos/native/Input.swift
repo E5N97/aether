@@ -27,9 +27,9 @@ final class Injector: @unchecked Sendable {
     /// a position kept on the side, so the two can't drift apart.
     private var cursor: CGPoint { CGEvent(source: nil)?.location ?? pos }
 
-    private func post(_ e: CGEvent?) {
+    private func post(_ e: CGEvent?, extra: CGEventFlags = []) {
         guard let e else { return }
-        e.flags = flags
+        e.flags = flags.union(extra)
         e.post(tap: .cghidEventTap)
     }
 
@@ -220,7 +220,48 @@ final class Injector: @unchecked Sendable {
             post(e)
             return
         }
-        post(CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down))
+        let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+        // Real arrow keys carry these two flags; ⌃← / ⌃→ / ⌃↑ (Spaces, Mission Control) look for them.
+        post(e, extra: (0x4F...0x52).contains(usage) ? [.maskSecondaryFn, .maskNumericPad] : [])
+    }
+
+    /// Type characters: each event carries its own text, so the Mac's keyboard layout doesn't
+    /// matter. The key code is the US one where there is one, for apps that look at it.
+    func text(_ s: String) {
+        for c in s {
+            let units = Array(String(c).utf16)
+            let (usage, shift) = usKey(c) ?? (0, false)
+            let code = keycode(usage) ?? 0
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
+                e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                e.flags = shift ? .maskShift : []
+                e.post(tap: .cghidEventTap)
+            }
+            usleep(1000)   // in order and none dropped, even for a whole dictated paragraph
+        }
+    }
+
+    private func usKey(_ c: Character) -> (UInt32, Bool)? {
+        guard let a = c.asciiValue else { return nil }
+        switch a {
+        case 0x61...0x7A: return (UInt32(a) - 0x61 + 0x04, false)
+        case 0x41...0x5A: return (UInt32(a) - 0x41 + 0x04, true)
+        case 0x31...0x39: return (UInt32(a) - 0x31 + 0x1E, false)
+        case 0x30: return (0x27, false)
+        case 0x20: return (0x2C, false)
+        default: break
+        }
+        // Punctuation, too: left at key code 0 (the A key), an app reading the code would type "a".
+        let s = Character(UnicodeScalar(a))
+        let plain = "-=[]\\;'`,./", shifted = "_+{}|:\"~<>?"
+        let usages: [UInt32] = [0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38]
+        if let i = plain.firstIndex(of: s) { return (usages[plain.distance(from: plain.startIndex, to: i)], false) }
+        if let i = shifted.firstIndex(of: s) { return (usages[shifted.distance(from: shifted.startIndex, to: i)], true) }
+        if let i = "!@#$%^&*()".firstIndex(of: s) {   // Shift + 1…9, 0
+            return (0x1E + UInt32("!@#$%^&*()".distance(from: "!@#$%^&*()".startIndex, to: i)), true)
+        }
+        return nil
     }
 
     private func otherHolds(_ m: CGEventFlags, except usage: UInt32) -> Bool {
@@ -339,6 +380,12 @@ public func aether_mac_scroll_points(_ dx: Float, _ dy: Float, _ momentum: Bool)
 
 @_cdecl("aether_mac_key")
 public func aether_mac_key(_ usage: UInt32, _ down: Bool) { injectLock.withLock { injector.key(usage, down) } }
+
+@_cdecl("aether_mac_text")
+public func aether_mac_text(_ s: UnsafePointer<CChar>) {
+    let text = String(cString: s)
+    injectLock.withLock { injector.text(text) }
+}
 
 @_cdecl("aether_mac_release_all")
 public func aether_mac_release_all() { injectLock.withLock { injector.releaseAll() } }

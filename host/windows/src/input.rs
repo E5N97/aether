@@ -201,6 +201,54 @@ impl Drop for InputThread {
     }
 }
 
+/// Longest text typed from one message.
+const MAX_TEXT: usize = 4096;
+
+fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    }
+}
+
+/// The scancode (and whether Shift is needed) that types `c` on `layout`, for letters, digits and
+/// space only: other keys may be dead keys, which wait for a second character.
+fn plain_key(c: char, layout: HKL) -> Option<(u16, bool)> {
+    if !c.is_ascii_alphanumeric() && c != ' ' {
+        return None;
+    }
+    let k = unsafe { VkKeyScanExW(c as u16, layout) };
+    let (vk, state) = ((k as u16) & 0xFF, (k as u16) >> 8);
+    if k == -1 || state > 1 {
+        return None;
+    }
+    let sc = unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, Some(layout)) } as u16;
+    (sc != 0).then_some((sc, state == 1))
+}
+
+fn push_key(out: &mut Vec<INPUT>, sc: u16, shift: bool) {
+    const SHIFT: u16 = 0x2A;
+    if shift {
+        out.push(key_input(0, SHIFT, KEYEVENTF_SCANCODE));
+    }
+    out.push(key_input(0, sc, KEYEVENTF_SCANCODE));
+    out.push(key_input(0, sc, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP));
+    if shift {
+        out.push(key_input(0, SHIFT, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP));
+    }
+}
+
+fn push_unicode(out: &mut Vec<INPUT>, c: char) {
+    let mut buf = [0u16; 2];
+    let units = c.encode_utf16(&mut buf);
+    for &mut u in units.iter_mut() {
+        out.push(key_input(0, u, KEYEVENTF_UNICODE));
+    }
+    for &mut u in units.iter_mut() {
+        out.push(key_input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+    }
+}
+
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
@@ -236,6 +284,29 @@ impl Injector {
             self.keys.remove(&usage);
         }
         send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
+    }
+
+    /// Type characters. Letters, digits and space are pressed as real keys of the layout the app in
+    /// front uses, so shortcuts, games and password screens see ordinary typing; everything else
+    /// goes in as Unicode, which no layout can turn into another character.
+    pub fn text(&mut self, text: &str) {
+        let layout = unsafe {
+            GetKeyboardLayout(windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+                None,
+            ))
+        };
+        let mut out = Vec::new();
+        for c in text.chars().filter(|c| !c.is_control()).take(MAX_TEXT) {
+            match plain_key(c, layout) {
+                Some((sc, shift)) => push_key(&mut out, sc, shift),
+                None => push_unicode(&mut out, c),
+            }
+        }
+        // In small batches: some apps drop input that arrives thousands of events at once.
+        for batch in out.chunks(64) {
+            send(batch);
+        }
     }
 
     /// `x`, `y` in 0..1 of the streamed display.
@@ -395,5 +466,37 @@ fn snap_to_resize_zone() {
 impl Drop for Injector {
     fn drop(&mut self) {
         self.release_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout() -> HKL {
+        unsafe { GetKeyboardLayout(0) }
+    }
+
+    #[test]
+    fn symbols_never_depend_on_the_layout() {
+        for c in ['@', '"', '\'', '#', '£', '€', '^', '`', '~', 'é', '日'] {
+            assert_eq!(plain_key(c, layout()), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn capitals_hold_shift() {
+        let mut v = Vec::new();
+        push_key(&mut v, 0x1E, true);
+        let scans: Vec<u16> = v.iter().map(|i| unsafe { i.Anonymous.ki.wScan }).collect();
+        assert_eq!(scans, [0x2A, 0x1E, 0x1E, 0x2A]);
+    }
+
+    #[test]
+    fn emoji_is_a_surrogate_pair() {
+        let mut v = Vec::new();
+        push_unicode(&mut v, '😀');
+        let scans: Vec<u16> = v.iter().map(|i| unsafe { i.Anonymous.ki.wScan }).collect();
+        assert_eq!(scans, [0xD83D, 0xDE00, 0xD83D, 0xDE00]);
     }
 }

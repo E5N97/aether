@@ -53,6 +53,7 @@ message HostInfo {
   // A session is running, on this device ("" = none). Paired devices only, so the library can
   // offer to end it (someone at the PC with its monitors still off, say).
   string session_device = 7;
+  bool text_input = 8;           // Key.text is typed as characters (on-screen keyboard, dictation)
 }
 
 message HostAddress {
@@ -144,7 +145,7 @@ message Key {
   uint32 hid_usage = 1;   // USB HID usage (page 0x07); host maps to scancode / CGKeyCode
   bool down = 2;
   uint32 modifiers = 3;   // bitmask: shift 1, ctrl 2, alt/opt 4, meta/cmd 8, caps 16
-  string text = 4;        // optional: IME / composed text
+  string text = 4;        // set: type these characters instead (hid_usage 0); see HostInfo.text_input
 }
 
 message PointerMove {
