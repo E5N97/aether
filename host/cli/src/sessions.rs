@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Newest session files kept.
-const KEEP: usize = 200;
+const KEEP: usize = 10;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]

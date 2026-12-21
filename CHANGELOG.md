@@ -10,6 +10,9 @@
   failed, nothing started it again, so a remote update ended with no host. Setup now starts the service
   again after any failure.
 
+### Changed
+- Only the 10 most recent session logs are kept (was 200, which could reach about 70 MB).
+
 ### New
 - Setup keeps a log (`C:\ProgramData\Aether\setup.log`) of every install and uninstall step and error,
   so a failure is explained even when nobody saw the window.
