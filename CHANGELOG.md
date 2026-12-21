@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.10 (2026-12-21)
 
 ### Fixed
 - **Ctrl+Alt+Del (⌥⌘⌫) did nothing.** Windows only accepts it from a service, and the request came

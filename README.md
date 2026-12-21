@@ -11,13 +11,13 @@
 Built for iPadOS from the first line: SwiftUI and Liquid Glass, Stage Manager windows, the iPad menu bar,
 Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform shell.
 
-[![Version 1.0.9](https://img.shields.io/badge/version-1.0.9-ec4899)](https://github.com/E5N97/aether/releases/latest)
+[![Version 1.0.10](https://img.shields.io/badge/version-1.0.10-ec4899)](https://github.com/E5N97/aether/releases/latest)
 [![Host: Windows 10/11](https://img.shields.io/badge/host-Windows%2010%20%7C%2011-3b82f6)](#install)
 [![Client: iPadOS & iOS](https://img.shields.io/badge/client-iPadOS%20%26%20iOS-8b5cf6)](#install)
 [![GPUs: AMD · NVIDIA · Intel](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-**[⬇︎ Download Aether-Setup-1.0.9.exe](https://github.com/E5N97/aether/releases/latest)** ·
+**[⬇︎ Download Aether-Setup-1.0.10.exe](https://github.com/E5N97/aether/releases/latest)** ·
 [What's new](#new-in-10) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
@@ -183,7 +183,7 @@ discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 
 ## Install
 
-**Windows host.** Download **Aether-Setup-1.0.9.exe** from
+**Windows host.** Download **Aether-Setup-1.0.10.exe** from
 [Releases](https://github.com/E5N97/aether/releases/latest) and run it. The animated installer sets up:
 
 - the Aether service and tray app;
@@ -256,7 +256,7 @@ cargo build --release
 .\target\release\aether-host.exe recv 127.0.0.1:9777   # test receiver (--loss 2 --burst 3 simulates Wi-Fi)
 .\target\release\aether-host.exe bench -d 0            # local capture+encode latency
 .\target\release\aether-host.exe sessions --last 5     # recent session performance
-host\installer\build.ps1                               # Aether-Setup-1.0.9.exe
+host\installer\build.ps1                               # Aether-Setup-1.0.10.exe
 cargo test
 ```
 iPad client (Mac, from the repo root):
