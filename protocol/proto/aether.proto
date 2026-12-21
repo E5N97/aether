@@ -23,6 +23,7 @@ message Envelope {
     ClipboardMode clipboard_mode = 24;
     SecureAttention secure_attention = 25;
     PointerEdge pointer_edge = 26;    // host → client
+    TextFocus text_focus = 27;
   }
 }
 
@@ -54,6 +55,7 @@ message HostInfo {
   // offer to end it (someone at the PC with its monitors still off, say).
   string session_device = 7;
   bool text_input = 8;           // Key.text is typed as characters (on-screen keyboard, dictation)
+  bool text_focus = 9;           // answers TextFocus
 }
 
 message HostAddress {
@@ -125,6 +127,11 @@ message VideoConfig {
   uint32 fec_percent = 7;
   uint32 stream_id = 8;
 }
+
+// Client → host after a tap: did that put the focus in a text field? Host → client: the answer, once
+// the focus has settled. Only for hosts that say so in HostInfo.text_focus: others close the session
+// on a message they don't know.
+message TextFocus { bool editable = 1; }
 
 message KeyframeRequest { uint32 stream_id = 1; uint32 last_good_frame_id = 2; }
 

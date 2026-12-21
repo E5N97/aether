@@ -37,6 +37,7 @@ mod ffi {
         pub fn aether_mac_text(utf8: *const c_char);
         pub fn aether_mac_release_all();
         pub fn aether_mac_input_allowed() -> bool;
+        pub fn aether_mac_text_editable() -> bool;
         pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
         pub fn aether_mac_vd_destroy();
         pub fn aether_mac_app_run();
@@ -438,6 +439,13 @@ pub mod input {
                 let _ = t.join();
             }
         }
+    }
+}
+
+pub mod text_focus {
+    /// Does the element with keyboard focus accept typed text? Blocking; false when unknown.
+    pub fn editable() -> bool {
+        unsafe { super::ffi::aether_mac_text_editable() }
     }
 }
 

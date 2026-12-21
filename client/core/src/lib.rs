@@ -109,6 +109,8 @@ pub enum Event<'a> {
     WindowsCursor(bool),
     /// The captured pointer was pushed past the top of the PC's screen: give it back to the device.
     PointerTopEdge,
+    /// Answer to a text-focus question: the focus is (not) in a text field.
+    TextFocus(bool),
 }
 
 pub trait Handler: Send + 'static {
@@ -140,6 +142,7 @@ enum Incoming {
     Ack(u64, bool),
     WindowsCursor(bool),
     TopEdge,
+    TextFocus(bool),
 }
 
 pub struct Session {
@@ -388,6 +391,9 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Ok(Msg::PointerEdge(_)) => {
                     let _ = tx.send(Incoming::TopEdge);
                 }
+                Ok(Msg::TextFocus(t)) => {
+                    let _ = tx.send(Incoming::TextFocus(t.editable));
+                }
                 Ok(Msg::Clipboard(c)) => {
                     let _ = tx.send(Incoming::Clipboard(c));
                 }
@@ -510,6 +516,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Incoming::Ack(seq, ok) => h.clipboard_ack(seq, ok),
                 Incoming::WindowsCursor(on) => h.event(Event::WindowsCursor(on)),
                 Incoming::TopEdge => h.event(Event::PointerTopEdge),
+                Incoming::TextFocus(on) => h.event(Event::TextFocus(on)),
                 // Transfers run side by side; one that finishes after a newer copy is stale.
                 Incoming::Clipboard(c) if c.seq > newest_clip || newest_clip == 0 => {
                     newest_clip = c.seq;

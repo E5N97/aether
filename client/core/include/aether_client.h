@@ -47,6 +47,7 @@ enum {
     AETHER_EVENT_PAIRING = 6,    // text: pairing code "123 456"; the PC is asking someone to approve this device
     AETHER_EVENT_HOST_CHANGED = 7, // text: fingerprint the host presented, not the pinned one (final event)
     AETHER_EVENT_WINDOWS_CURSOR = 8, // text: "1" while Windows paints the cursor into the video (window drag), "0" after
+    AETHER_EVENT_TEXT_FOCUS = 10,      // answer to aether_ask_text_focus: "1" a text field has the focus
     AETHER_EVENT_POINTER_TOP_EDGE = 9, // the captured pointer was pushed past the top of the PC screen: release it
 };
 
@@ -127,6 +128,10 @@ void aether_set_host_cursor(AetherSession *session, bool host_draws);
 
 // Ctrl+Alt+Del on the PC (Windows' secure attention sequence; the host calls SendSAS).
 void aether_send_secure_attention(AetherSession *session);
+
+// After a tap: is a text field focused now? Only for hosts whose info has "text_focus": true (older
+// ones close the session on it).
+void aether_ask_text_focus(AetherSession *session);
 
 // Input. Keys are USB HID usages (page 0x07); modifiers: shift 1, ctrl 2, alt 4, cmd 8, caps 16.
 void aether_send_key(AetherSession *session, uint32_t hid_usage, bool down, uint32_t modifiers);

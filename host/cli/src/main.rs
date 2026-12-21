@@ -1112,6 +1112,8 @@ async fn session(
         // Injection runs on its own thread, which follows the input desktop (UAC prompts).
         let input = input::InputThread::spawn(rect);
         let mut last_host_draws = None;
+        // The newest text-focus question; older ones still being worked on give up.
+        let focus_asked = Arc::new(AtomicU64::new(0));
         loop {
             match ctl::read(&mut recv).await {
                 Ok(Msg::KeyframeRequest(r)) => {
@@ -1135,6 +1137,25 @@ async fn session(
                             eprintln!("cursor: the device released its pointer lock; it draws its own pointer");
                         }
                     }
+                }
+                Ok(Msg::TextFocus(_)) => {
+                    let (asked, out) = (focus_asked.clone(), edge_out.clone());
+                    let mine = asked.fetch_add(1, Ordering::AcqRel) + 1;
+                    tokio::task::spawn_blocking(move || {
+                        // The app needs a moment to act on the click before the focus is where it
+                        // will be; browsers a little longer the first time.
+                        for wait in [80, 100, 120, 150] {
+                            std::thread::sleep(Duration::from_millis(wait));
+                            if asked.load(Ordering::Acquire) != mine {
+                                return;
+                            }
+                            if host_platform::text_focus::editable() {
+                                let _ = out.send(Msg::TextFocus(pb::TextFocus { editable: true }));
+                                return;
+                            }
+                        }
+                        let _ = out.send(Msg::TextFocus(pb::TextFocus { editable: false }));
+                    });
                 }
                 Ok(Msg::SecureAttention(_)) => match host_platform::sas::send() {
                     Ok(()) => println!("Ctrl+Alt+Del from the device"),
@@ -1701,6 +1722,7 @@ fn host_info() -> pb::HostInfo {
             .map(|d| pb::Display { id: d.index as u32, name: d.device_name, width: d.width, height: d.height, refresh_hz: d.refresh_hz, primary: d.x == 0 && d.y == 0, is_virtual: false })
             .collect(),
         text_input: true,
+        text_focus: true,
         virtual_display: vdd::available(),
         paired: false,
         session_device: String::new(),
@@ -1858,6 +1880,9 @@ impl aether_client::Handler for RecvHandler {
             }
             aether_client::Event::PointerTopEdge => {
                 if !s.quiet { println!("pointer pushed past the top edge"); }
+            }
+            aether_client::Event::TextFocus(on) => {
+                if !s.quiet { println!("text field focused: {on}"); }
             }
             aether_client::Event::Pairing { code } => {
                 println!("not paired yet: the PC is asking for approval. Pairing code {code}");

@@ -30,6 +30,7 @@ pub const AETHER_EVENT_ERROR: i32 = 5; //     text = error; final event
 pub const AETHER_EVENT_PAIRING: i32 = 6; //   text = pairing code ("123 456"): the PC is asking for approval
 pub const AETHER_EVENT_HOST_CHANGED: i32 = 7; // text = the key fingerprint the host presented (hex); final event
 pub const AETHER_EVENT_WINDOWS_CURSOR: i32 = 8; // text = "1" while Windows paints the cursor into the video, "0" after
+pub const AETHER_EVENT_TEXT_FOCUS: i32 = 10; // "1": a text field has the focus (answer to aether_ask_text_focus)
 pub const AETHER_EVENT_POINTER_TOP_EDGE: i32 = 9; // the captured pointer was pushed past the top of the PC screen: release it
 
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
@@ -142,6 +143,7 @@ impl Handler for FfiHandler {
             }
             Event::Pairing { code } => self.emit(AETHER_EVENT_PAIRING, &code, &self.last.clone()),
             Event::WindowsCursor(on) => self.emit(AETHER_EVENT_WINDOWS_CURSOR, if on { "1" } else { "0" }, &self.last.clone()),
+            Event::TextFocus(on) => self.emit(AETHER_EVENT_TEXT_FOCUS, if on { "1" } else { "0" }, &self.last.clone()),
             Event::PointerTopEdge => self.emit(AETHER_EVENT_POINTER_TOP_EDGE, "", &self.last.clone()),
             Event::Closed { host_key_changed: Some(seen), .. } => {
                 self.emit(AETHER_EVENT_HOST_CHANGED, &fingerprint_hex(&seen), &self.last.clone())
@@ -409,6 +411,18 @@ pub unsafe extern "C" fn aether_send_secure_attention(s: *mut AetherSession) {
     }
 }
 
+/// After a tap: is a text field focused now? Answered with `AETHER_EVENT_TEXT_FOCUS`. Only for hosts
+/// whose info says `text_focus`; older ones would close the session.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_ask_text_focus(s: *mut AetherSession) {
+    if let Some(s) = s.as_ref() {
+        s.0.send(Msg::TextFocus(pb::TextFocus { editable: false }));
+    }
+}
+
 /// Keyboard: USB HID usage (page 0x07), modifiers bitmask shift 1, ctrl 2, alt 4, cmd 8, caps 16.
 ///
 /// # Safety
@@ -612,12 +626,13 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
             i.paired,
             i.text_input,
+            i.text_focus,
             json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),
             addrs.join(",")

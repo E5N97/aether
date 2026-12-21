@@ -16,6 +16,7 @@ pub mod pairing;
 pub mod paths;
 pub mod service;
 pub mod sys;
+pub mod text_focus;
 pub mod display;
 pub mod pipeline;
 pub mod tray;
