@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### iPad / iPhone app
+- New home screen: your computers on black, the one you used last leading, each showing its screen as you left it. The pictures stay on the device (Settings ▸ Show Screen Previews turns them off and deletes them).
+- Settings, with a choice of accent colour: violet, pink, orange, teal or silver.
 - The statistics panel says when Low Power Mode is on (it limits the display to 60 Hz, which adds latency), and the latency pill shows a yellow battery.
 
 ## 1.0.11 (2026-12-21)
