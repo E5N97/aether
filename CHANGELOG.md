@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.11 (2026-12-21)
 
 ### macOS host (preview)
 - Remote into a Mac from the iPad or iPhone: ScreenCaptureKit capture, VideoToolbox HEVC in low-latency mode, system audio, mouse and keyboard through CGEvent, the same QUIC/FEC/adaptive-bitrate session as the Windows host.
@@ -23,6 +23,7 @@
 ### iPad / iPhone app
 - Mac hosts: ⌘ stays ⌘ (new Mac hosts default to it), and ⌘ chords iPadOS would take (⌘H, ⌘Space, ⌘⇧3…) go to the Mac.
 - Mac hosts: Globe+Tab is ⌘Tab (hold Globe, tap Tab to step through apps) and Globe+Space is Spotlight, since iPadOS keeps ⌘Tab and ⌘Space; ⌥Tab also works.
+- Mac hosts: the shortcuts card (hold ⌘) lists Globe+Tab and Globe+Space instead of Ctrl+Alt+Del, and says other ⌘ shortcuts go straight to the Mac.
 - Mac hosts: ⌘V sends the iPad's clipboard to the Mac before pasting (it only did for Ctrl+V, the PC chord).
 - Pairing as on Windows: a new device gets an Approve / Deny box on the Mac with the code both screens show (a device streaming the Mac can click it). `pair-open-until` still lets devices in without it for a set time.
 
