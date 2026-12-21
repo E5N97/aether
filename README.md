@@ -169,6 +169,23 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 - **Tray menu.** Status, addresses, maximum bitrate (with the rate being sent live), virtual display,
   paired devices, logs, restart and About.
 
+### macOS host (preview)
+
+Stream a Mac (Apple silicon, macOS 15+) to the same app: about 29 ms end to end over Tailscale on an
+M3 MacBook Air.
+
+- **Picture.** ScreenCaptureKit at full Retina resolution into VideoToolbox HEVC (low-latency rate
+  control). A HiDPI virtual display matches the iPad, optionally as the only display. The menu bar's
+  Picture ▸ Balanced sends 75% of the pixels for lower latency, with the Mac's layout unchanged.
+- **Input.** ⌘ shortcuts reach the Mac instead of iPadOS; Globe+Tab is ⌘Tab and Globe+Space is
+  Spotlight. Trackpad scrolling arrives as a real trackpad gesture with momentum. The captured pointer
+  gets macOS-style acceleration.
+- **Sound and clipboard.** System audio, and text and images both ways (⌘V sends the iPad's copy).
+- **Menu bar.** Status, addresses, Picture, Start at Login, Disconnect. New devices are approved in a
+  box on the Mac with the same six-digit code.
+- Needs Screen Recording and Accessibility permission (asked on first run). There is no lock-screen or
+  sign-in screen access, and the Mac's own screen stays on while you stream.
+
 ## GPU support
 
 | GPU | Encoder | Status |
@@ -209,7 +226,10 @@ At the end it shows the PC's addresses to type into the app.
 
 For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow.
 
-**What you need.** Windows 10 or 11 with an AMD, NVIDIA or Intel GPU. iPadOS or iOS 26+ (an M-series
+**Mac host (preview).** Not packaged for download yet: build it from source (below), drag
+**Aether Host** into Applications, open it, and allow Screen Recording and Accessibility.
+
+**What you need.** Windows 10 or 11 with an AMD, NVIDIA or Intel GPU, or a Mac with Apple silicon. iPadOS or iOS 26+ (an M-series
 iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscale.
 
 ## Shortcuts while streaming
@@ -259,6 +279,12 @@ cargo build --release
 host\installer\build.ps1                               # Aether-Setup-1.0.10.exe
 cargo test
 ```
+Mac host (Mac, from the repo root; needs an Apple Development signing identity):
+```sh
+cargo build --release -p aether-host
+host/macos/app/build-app.sh                 # signed Aether Host.app in /Applications
+host/macos/app/make-dmg.sh <dir>            # drag-to-install DMG
+```
 iPad client (Mac, from the repo root):
 ```sh
 brew install xcodegen rustup && rustup default stable
@@ -270,14 +296,15 @@ client/iPadOS/make-ipa.sh <dir>             # unsigned Release IPA for sideloadi
 
 ## Repository
 `protocol/` (header, Reed-Solomon FEC, packetizer, reassembler, protobuf) · `host/core`,
-`host/windows`, `host/cli`, `host/installer` · `client/core` (Rust client core with a C API) ·
+`host/windows`, `host/macos` (Swift capture, encode, input and menu bar behind a C API), `host/cli`,
+`host/installer` · `client/core` (Rust client core with a C API) ·
 `client/iPadOS` (SwiftUI app).
 The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/project.yml`, the ALPN
 `aether/1`, and `package aether.v1` in the proto.
 
 ## Roadmap
 
-macOS host · Apple Pencil · several monitors from one PC · HDR / 10-bit · AV1 · code signing.
+Mac host release (signed DMG) · Apple Pencil · several monitors from one PC · HDR / 10-bit · AV1 · code signing.
 
 Already done: NVIDIA (NVENC), several PCs at once, adaptive bitrate and FEC, and automatic reconnect
 when the host restarts.
