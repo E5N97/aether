@@ -289,7 +289,12 @@ pub mod audio {
         }
         let pcm = unsafe { std::slice::from_raw_parts(data, frames as usize * CHANNELS) };
         let Ok(mut g) = SINK.lock() else { return };
-        let Some((sink, buf)) = g.as_mut() else { return };
+        let Some((sink, buf)) = g.as_mut() else {
+            if std::env::var_os("AETHER_TIMING").is_some() {
+                eprintln!("audio: {frames} frames before the sink was set");
+            }
+            return;
+        };
         buf.extend(pcm.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16));
         let now = super::clock::now_us();
         while buf.len() >= FRAME_LEN {

@@ -50,8 +50,10 @@ public func aether_mac_app_run() {
     }
 
     func setStreaming(_ on: Bool) {
-        let image = NSImage(systemSymbolName: on ? "play.display" : "display", accessibilityDescription: "Aether")
-        image?.isTemplate = true
+        // The Aether tile, with the green dot while a device is connected (as on Windows).
+        let image = NSImage(named: on ? "aether-live-menu" : "aether-menu")
+            ?? NSImage(systemSymbolName: on ? "play.display" : "display", accessibilityDescription: "Aether")
+        image?.size = NSSize(width: 18, height: 18)
         item.button?.image = image
         disconnect.isEnabled = on
         live.isHidden = !on

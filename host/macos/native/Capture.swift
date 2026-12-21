@@ -317,17 +317,27 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         idleTimer = t
     }
 
+    private var audioLogged = 0
     private func onAudioSample(_ sample: CMSampleBuffer) {
+        if timingDebug, audioLogged < 3 {
+            audioLogged += 1
+            let fmt = CMSampleBufferGetFormatDescription(sample).flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
+            FileHandle.standardError.write("audio: \(CMSampleBufferGetNumSamples(sample)) frames, \(fmt.map { "\($0.mSampleRate) Hz \($0.mChannelsPerFrame) ch flags \($0.mFormatFlags)" } ?? "?")\n".data(using: .utf8)!)
+        }
         guard let onAudio else { return }
-        var list = AudioBufferList()
+        // Stereo arrives planar: two buffers, so the list needs room for both (a bare
+        // AudioBufferList holds one, and every packet was refused).
+        let buffers = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(buffers.unsafeMutablePointer) }
         var block: CMBlockBuffer?
         let st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sample, bufferListSizeNeededOut: nil, bufferListOut: &list, bufferListSize: MemoryLayout<AudioBufferList>.size,
+            sample, bufferListSizeNeededOut: nil, bufferListOut: buffers.unsafeMutablePointer,
+            bufferListSize: AudioBufferList.sizeInBytes(maximumBuffers: 2),
             blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
             flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, blockBufferOut: &block)
+        if st != noErr, timingDebug { FileHandle.standardError.write("audio: buffer list error \(st)\n".data(using: .utf8)!) }
         guard st == noErr else { return }
         let frames = CMSampleBufferGetNumSamples(sample)
-        let buffers = UnsafeMutableAudioBufferListPointer(&list)
         if buffers.count >= 2, let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
            let r = buffers[1].mData?.assumingMemoryBound(to: Float.self) {
             // Planar (what ScreenCaptureKit delivers): interleave to L R L R.
