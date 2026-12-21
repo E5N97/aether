@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The tray's **Bitrate** menu is now **Maximum bitrate** (Automatic or a fixed rate), with a note that
+  the host lowers it when the connection struggles. While streaming it shows the rate being sent and
+  whether adaptive bitrate has lowered it ("Streaming at 13 Mbit/s · lowered to 16 of 20 for the
+  connection").
+
 ## 1.0.8 (2026-12-20)
 
 ### New

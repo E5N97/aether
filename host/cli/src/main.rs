@@ -1245,6 +1245,9 @@ async fn session(
                         mbps: r.mbps,
                         fps: r.fps,
                         latency_ms: r.end_to_end.as_ref().map(|t| t.p50_ms).unwrap_or(0.0),
+                        target_mbps: adapt.bps() as f32 / 1e6,
+                        max_mbps: bitrate as f32,
+                        adaptive,
                     });
                     let counts = (r.frames_delivered, r.frames_recovered, r.frames_dropped);
                     if let Some((d, rc, dr)) = last_client {

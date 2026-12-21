@@ -58,6 +58,12 @@ pub struct Live {
     pub fps: f32,
     /// End-to-end latency (capture → on screen), p50, ms.
     pub latency_ms: f32,
+    /// The rate the host is encoding at now, Mbit/s (adaptive bitrate may hold it below the max).
+    pub target_mbps: f32,
+    /// The session's maximum, Mbit/s (the tray setting, or the automatic choice).
+    pub max_mbps: f32,
+    /// Adaptive bitrate running (off only with AETHER_ADAPTIVE=off).
+    pub adaptive: bool,
 }
 
 /// What the menu asks of the host.
@@ -405,13 +411,28 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         Status::Waiting => item(MF_STRING | MF_GRAYED, CMD_DISCONNECT, w!("Disconnect")),
     }
     if let Ok(sub) = CreatePopupMenu() {
-        let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps.is_none()), CMD_BITRATE, w!("Auto-negotiated (set at connect from resolution, refresh rate and network)"));
+        let note = match (&status, live) {
+            (Status::Streaming { .. }, Some(lv)) if lv.max_mbps > 0.0 => {
+                let now = format!("Streaming at {:.0} Mbit/s", lv.mbps);
+                if !lv.adaptive {
+                    format!("{now} · adapting is off (AETHER_ADAPTIVE=off)")
+                } else if lv.target_mbps + 0.5 < lv.max_mbps {
+                    format!("{now} · lowered to {:.0} of {:.0} for the connection", lv.target_mbps, lv.max_mbps)
+                } else {
+                    format!("{now} · full rate ({:.0})", lv.max_mbps)
+                }
+            }
+            _ => "Lowered automatically when the connection struggles".to_string(),
+        };
+        let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, l.add(&note));
+        let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps.is_none()), CMD_BITRATE, w!("Automatic (set at connect from resolution, refresh rate and network)"));
         for (i, b) in BITRATES.iter().enumerate() {
             let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps == Some(*b)), CMD_BITRATE + 1 + i, l.add(&format!("{b} Mbit/s")));
         }
         let label = match cfg.bitrate_mbps {
-            None => "Bitrate: Auto-negotiated".to_string(),
-            Some(b) => format!("Bitrate: {b} Mbit/s"),
+            None => "Maximum bitrate: Automatic".to_string(),
+            Some(b) => format!("Maximum bitrate: {b} Mbit/s"),
         };
         item(MF_STRING | MF_POPUP, sub.0 as usize, l.add(&label));
     }
@@ -520,7 +541,7 @@ pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) 
     let cfg = Config::load();
     let service = if service_installed { crate::service::status_text() } else { "not installed".into() };
     let service = { let mut c = service.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
-    let bitrate = cfg.bitrate_mbps.map(|b| format!("{b} Mbit/s")).unwrap_or_else(|| "Auto-negotiated at connect (doubles on your local network)".into());
+    let bitrate = cfg.bitrate_mbps.map(|b| format!("{b} Mbit/s")).unwrap_or_else(|| "Automatic, set at connect (doubles on your local network); lowered when the connection struggles".into());
 
     let title = wstr("About Aether");
     let heading = wstr(&format!("Aether Host {VERSION}"));
@@ -528,7 +549,7 @@ pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) 
         "Streams this PC to Aether on iPad and iPhone, with the lowest latency your network allows.\n\n\
          Running as:  {mode}\n\
          Service:  {service}\n\
-         Bitrate:  {bitrate}\n\
+         Maximum bitrate:  {bitrate}\n\
          Reachable at:  {}",
         {
             // IPv4 only (the IPv6 ones are long and the iPad learns them anyway).
@@ -585,7 +606,7 @@ pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) 
         let mut pressed = 0i32;
         if TaskDialogIndirect(&cfg, Some(&mut pressed), None, None).is_err() {
             // No common controls v6 (shouldn't happen with the manifest): the plain box.
-            info_box(&format!("Aether Host {VERSION}\n\nRunning as: {mode}\nService: {service}\nBitrate: {bitrate}\nSettings and logs: {}", data.display()));
+            info_box(&format!("Aether Host {VERSION}\n\nRunning as: {mode}\nService: {service}\nMaximum bitrate: {bitrate}\nSettings and logs: {}", data.display()));
             return;
         }
         match pressed {
