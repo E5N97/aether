@@ -259,4 +259,7 @@ The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/projec
 
 ## Roadmap
 
-Auto-reconnect when the host restarts · macOS host · code signing.
+macOS host · Apple Pencil · several monitors from one PC · HDR / 10-bit · AV1 · code signing.
+
+Already done: NVIDIA (NVENC), several PCs at once, adaptive bitrate and FEC, and automatic reconnect
+when the host restarts.

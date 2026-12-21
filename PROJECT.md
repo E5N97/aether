@@ -34,7 +34,7 @@ App Store first (TestFlight/sideload first) · copying GPL code (Sunshine/Moonli
 ## 3. Target hardware
 
 - **Client**: iPad Pro 13" M4 (1 TB, 16 GB). Hardware HEVC/H.264 decode, 10-bit, HDR. Tandem OLED. Wi-Fi 7. Magic Keyboard. iPhone is also supported.
-- **Hosts**: Windows 10/11 with AMD (AMF): supported and tested. NVIDIA (NVENC) and Intel (Windows hardware encoder): planned, to be listed "supported, untested" when they land. macOS 14+ planned.
+- **Hosts**: Windows 10/11 with AMD (AMF): supported and tested. NVIDIA (direct NVENC): supported, tested on an RTX 3070 laptop. Intel and others (Windows hardware encoder via Media Foundation): supported, untested. macOS 14+ planned.
 
 ### How Aether uses the M4
 
@@ -44,7 +44,7 @@ App Store first (TestFlight/sideload first) · copying GPL code (Sunshine/Moonli
 | HW HEVC decode | HEVC is the current codec. AV1 is a future option once a host encoder supports it |
 | 10-bit / XDR | HEVC Main10 + EDR for HDR desktops (later) |
 | Native resolution | 2752×2064 native panel. Streamed at native size so text stays sharp at 1:1; a per-device virtual display (Zako VDD) matches it on the host |
-| Stage Manager / multi-window | Later |
+| Stage Manager / multi-window | Each Aether window streams its own PC, side by side |
 | Wi-Fi 6E/7 | LAN streams get double the auto-negotiated bitrate (cap 250 Mbit/s) |
 
 ## 4. Competitive bar
@@ -273,8 +273,8 @@ panel's own scan-out and pixel response.
 | **M2** | iPad: QUIC → VideoToolbox → Air Protocol / Metal, latency HUD | ✅ runs on device |
 | **M3** | Input (keyboard, pointer lock, touch), clipboard, audio, Ctrl+Alt+Del, Wake-on-LAN, Windows service, installer | ✅ |
 | **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | ✅ (pairing with approval on the PC and key pinning; tailnet discovery later) |
-| **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | ✅ NVENC, Media Foundation fallback, adaptive bitrate and FEC; auto-reconnect and multi-monitor planned |
-| Later | Pencil, AV1, file drag-drop, HDR/EDR, controllers, macOS host (NSPasteboard clipboard etc.), multi-window, code signing | |
+| **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | ✅ NVENC, Media Foundation fallback, adaptive bitrate and FEC, auto-reconnect; multi-monitor planned |
+| Later | Pencil, AV1, file drag-drop, HDR/EDR, controllers, macOS host (NSPasteboard clipboard etc.), code signing | |
 
 **Work split**: everything in Rust (protocol, host core, Windows host, installer, test tools) is built and tested on the Windows PC.
 Swift is *written* there, but building and running it needs Xcode on a Mac. The Swift header parser is
