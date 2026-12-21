@@ -423,6 +423,8 @@ public func aether_mac_capture_start(_ index: UInt32, _ width: UInt32, _ height:
         cfg.colorSpaceName = CGColorSpace.sRGB
         cfg.showsCursor = showCursor
         cfg.scalesToFit = true
+        // Retina pixels, not the size in points scaled up (automatic can pick the latter: soft text).
+        cfg.captureResolution = .best
         if onAudio != nil {
             cfg.capturesAudio = true
             cfg.sampleRate = 48_000

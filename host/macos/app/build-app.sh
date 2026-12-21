@@ -5,7 +5,7 @@
 # over SSH). Usage: ./build-app.sh [out-dir]
 set -e
 cd "$(dirname "$0")"
-OUT="${1:-$HOME/Applications}"
+OUT="${1:-/Applications}"
 APP="$OUT/Aether Host.app"
 BIN="../../../target/release/aether-host"
 [ -x "$BIN" ] || { echo "build aether-host first: cargo build --release -p aether-host"; exit 1; }

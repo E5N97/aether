@@ -93,3 +93,21 @@ public func aether_mac_tray_live(_ text: UnsafePointer<CChar>?) {
         MainActor.assumeIsolated { StatusMenu.shared?.live.title = t }
     }
 }
+
+/// A message box, from any thread (waits for OK).
+@_cdecl("aether_mac_alert")
+public func aether_mac_alert(_ title: UnsafePointer<CChar>?, _ text: UnsafePointer<CChar>?) {
+    let t = str(title), m = str(text)
+    let show = {
+        MainActor.assumeIsolated {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            NSApp.activate(ignoringOtherApps: true)
+            let a = NSAlert()
+            a.messageText = t
+            a.informativeText = m
+            a.icon = NSImage(named: "AppIcon")
+            a.runModal()
+        }
+    }
+    if Thread.isMainThread { show() } else { DispatchQueue.main.sync(execute: show) }
+}

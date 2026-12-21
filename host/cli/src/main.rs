@@ -321,6 +321,14 @@ fn main() -> Result<()> {
             let result = rt.block_on(run(cmd));
             if let Err(e) = &result {
                 eprintln!("error: {e:#}");
+                if double_clicked {
+                    let busy = format!("{e:#}").contains("in use");
+                    tray::error_box(&if busy {
+                        "Aether Host is already running: its icon is in the menu bar.".to_string()
+                    } else {
+                        format!("Aether host could not start:\n\n{e:#}")
+                    });
+                }
             }
             std::process::exit(if result.is_ok() { 0 } else { 1 });
         });

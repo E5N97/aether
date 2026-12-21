@@ -41,6 +41,7 @@ mod ffi {
         pub fn aether_mac_tray_create(addresses: *const c_char, on_action: extern "C" fn(i32));
         pub fn aether_mac_tray_status(text: *const c_char, streaming: bool);
         pub fn aether_mac_tray_live(text: *const c_char);
+        pub fn aether_mac_alert(title: *const c_char, text: *const c_char);
     }
 }
 
@@ -622,11 +623,17 @@ pub mod tray {
         std::mem::forget(f);
         true
     }
+    fn alert(message: &str) {
+        let (t, m) = (c("Aether Host"), c(message));
+        unsafe { super::ffi::aether_mac_alert(t.as_ptr(), m.as_ptr()) };
+    }
     pub fn error_box(message: &str) {
         eprintln!("{message}");
+        alert(message);
     }
     pub fn info_box(message: &str) {
         println!("{message}");
+        alert(message);
     }
     pub fn relaunch_elevated() -> bool {
         false
