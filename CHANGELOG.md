@@ -9,7 +9,7 @@
 - New session controls: a slim edge handle and rail on iPhone, a darker bar on iPad. They close when you go back to the desktop. The iPhone wheel has Mac shortcuts for a Mac.
 - New home screen: your computers on black, the one you used last leading, each showing its screen as you left it. The pictures stay on the device (Settings ▸ Show Screen Previews turns them off and deletes them).
 - The keyboard opens by itself when you tap a text field on the computer, and closes when you tap elsewhere (Settings ▸ Keyboard Opens for Text Fields; on by default on iPhone, not used while a real keyboard is connected). Needs an updated host.
-- iPhone: the desktop keeps its edges out of the rounded corners, still pixel for pixel. Screen Edges, per computer: Slim Bars (the default), Clear of Corners or Full Width. The shortcut wheel opens larger, so its labels no longer cover the next button.
+- iPhone: a slim black strip along the top keeps window buttons out of the rounded corners, still pixel for pixel. Screen Edges, per computer: Slim Bar on Top (the default), Full Width or Clear of Corners. The shortcut wheel opens larger, so its labels no longer cover the next button.
 - Settings, with a choice of accent colour: violet, pink, orange, teal or silver.
 - The statistics panel says when Low Power Mode is on (it limits the display to 60 Hz, which adds latency), and the latency pill shows a yellow battery.
 
