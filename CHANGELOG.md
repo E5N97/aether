@@ -7,6 +7,11 @@
 - The screen wakes when a device connects and stays on while streaming.
 - Virtual display sized for the device (CGVirtualDisplay): the iPad gets its native 2752×2064 as a real Retina screen, nothing scaled; with "only this display" the Mac's screens mirror it. It goes away with the session (or the host), and the Mac's own resolution is put back exactly.
 - The virtual display runs at the Mac's fastest real refresh rate (60 Hz on a MacBook Air, 120 Hz with ProMotion): above it macOS delivers frames about 40 ms late.
+- Faster encoding: the media engine is kept clocked up while streaming (host ~38 → ~12-15 ms at 2752×2064).
+- Menu-bar icon: status, live figures, addresses, Disconnect and Quit.
+
+### iPad / iPhone app
+- Mac hosts: ⌘ stays ⌘ (new Mac hosts default to it), and ⌘ chords iPadOS would take (⌘H, ⌘Space, ⌘⇧3…) go to the Mac.
 - No on-screen approval yet: devices are paired by copying them into `paired-devices.json`, or for a few minutes after creating `pair-open-until`.
 
 ### iPhone app

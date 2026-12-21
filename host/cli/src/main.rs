@@ -314,6 +314,18 @@ fn main() -> Result<()> {
         }
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    // On the Mac the menu-bar icon needs the main thread: the host runs beside it.
+    #[cfg(target_os = "macos")]
+    if matches!(cmd, Cmd::Serve { .. }) {
+        std::thread::spawn(move || {
+            let result = rt.block_on(run(cmd));
+            if let Err(e) = &result {
+                eprintln!("error: {e:#}");
+            }
+            std::process::exit(if result.is_ok() { 0 } else { 1 });
+        });
+        tray::run_main_loop();
+    }
     let result = rt.block_on(run(cmd));
     if let Err(e) = &result {
         if double_clicked || service_host {

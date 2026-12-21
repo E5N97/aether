@@ -149,6 +149,7 @@ final class Encoder: @unchecked Sendable {
         session = s
         func set(_ k: CFString, _ v: Any) { VTSessionSetProperty(s, key: k, value: v as CFTypeRef) }
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue!)
+        set(kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse!)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse!)
         set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue!)
         set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel)

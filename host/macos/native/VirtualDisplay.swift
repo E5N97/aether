@@ -19,7 +19,20 @@ let virtualQueue = DispatchQueue(label: "aether.virtual-display")
 public func aether_mac_vd_create(_ width: UInt32, _ height: UInt32, _ hz: UInt32, _ only: Bool,
                                  _ err: UnsafeMutablePointer<CChar>?, _ errLen: Int) -> UInt32 {
     control.lock(); defer { control.unlock() }
+    // Right after the last one went away macOS sometimes never brings a new one online: try again.
+    for attempt in 0..<3 {
+        removeVirtual()
+        if attempt > 0 { Thread.sleep(forTimeInterval: 0.5) }
+        let id = createVirtual(width, height, hz, only, err, errLen)
+        if id != 0, activeDisplays(waitForMode: false).contains(where: { $0.id == id }) { return id }
+    }
     removeVirtual()
+    copyError("the virtual display did not come online", err, errLen)
+    return 0
+}
+
+private func createVirtual(_ width: UInt32, _ height: UInt32, _ hz: UInt32, _ only: Bool,
+                           _ err: UnsafeMutablePointer<CChar>?, _ errLen: Int) -> UInt32 {
     let w = width & ~1, h = height & ~1
     let desc = CGVirtualDisplayDescriptor()
     desc.queue = virtualQueue
@@ -56,9 +69,10 @@ public func aether_mac_vd_create(_ width: UInt32, _ height: UInt32, _ hz: UInt32
     virtualDisplay = display
     let id = display.displayID
     // Wait for it to come online (it takes a moment), then arrange the screens.
-    for _ in 0..<100 where !activeDisplays(waitForMode: false).contains(where: { $0.id == id }) {
+    for _ in 0..<60 where !activeDisplays(waitForMode: false).contains(where: { $0.id == id }) {
         Thread.sleep(forTimeInterval: 0.05)
     }
+    guard activeDisplays(waitForMode: false).contains(where: { $0.id == id }) else { return 0 }
     if only { mirrorOthers(onto: id) }
     return id
 }

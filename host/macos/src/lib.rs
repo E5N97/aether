@@ -36,6 +36,10 @@ mod ffi {
         pub fn aether_mac_input_allowed() -> bool;
         pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
         pub fn aether_mac_vd_destroy();
+        pub fn aether_mac_app_run();
+        pub fn aether_mac_tray_create(addresses: *const c_char, on_action: extern "C" fn(i32));
+        pub fn aether_mac_tray_status(text: *const c_char, streaming: bool);
+        pub fn aether_mac_tray_live(text: *const c_char);
     }
 }
 
@@ -198,8 +202,10 @@ pub mod pipeline {
             unsafe { ffi::aether_mac_input_display(d.id) };
             let sink = Box::into_raw(Box::new(Mutex::new(sink)));
             let mut err = [0 as std::ffi::c_char; 512];
-            // A still screen sends nothing; re-send the last image every second at least.
-            let idle = if cfg.idle_refresh_ms == 0 { 1000 } else { cfg.idle_refresh_ms };
+            // A still screen sends nothing; re-send the last image every 50 ms so the media engine
+            // stays clocked up (a cold encoder took ~15 ms longer on the next real frame).
+            let idle = std::env::var("AETHER_IDLE_MS").ok().and_then(|v| v.parse().ok())
+                .unwrap_or(if cfg.idle_refresh_ms == 0 { 50 } else { cfg.idle_refresh_ms });
             let r = unsafe {
                 ffi::aether_mac_capture_start(cfg.display as u32, info.width, info.height, info.fps, cfg.bitrate_bps, idle, true,
                                               sink as *mut c_void, on_frame, std::ptr::null_mut(), Some(super::audio::on_audio),
@@ -505,8 +511,10 @@ pub mod service {
 }
 
 pub mod tray {
-    //! No menu-bar item yet: status goes to the log.
+    //! The menu-bar icon: status, addresses, live figures, Disconnect and Quit.
+    use std::ffi::CString;
     use std::path::Path;
+    use std::sync::OnceLock;
 
     pub use crate::sys::is_elevated;
 
@@ -535,18 +543,51 @@ pub mod tray {
         Unpaired(String),
     }
 
+    type OnAction = Box<dyn Fn(Action) + Send + Sync>;
+    static ON_ACTION: OnceLock<OnAction> = OnceLock::new();
+
+    extern "C" fn on_action(code: i32) {
+        if let Some(f) = ON_ACTION.get() {
+            f(if code == 1 { Action::Disconnect } else { Action::Quit });
+        }
+    }
+
+    fn c(s: &str) -> CString {
+        CString::new(s.replace('\0', "")).unwrap_or_default()
+    }
+
+    /// Run the menu bar on this (the main) thread; never returns. The session engine must be
+    /// running on another thread.
+    pub fn run_main_loop() -> ! {
+        unsafe { super::ffi::aether_mac_app_run() };
+        std::process::exit(0)
+    }
+
     #[derive(Clone)]
     pub struct Tray;
 
     impl Tray {
-        pub fn spawn(_addresses: Vec<String>, _service_host: bool, _on_action: impl Fn(Action) + Send + Sync + 'static) -> Tray {
+        pub fn spawn(addresses: Vec<String>, _service_host: bool, on: impl Fn(Action) + Send + Sync + 'static) -> Tray {
+            let _ = ON_ACTION.set(Box::new(on));
+            let list = c(&addresses.join("\n"));
+            unsafe { super::ffi::aether_mac_tray_create(list.as_ptr(), on_action) };
             Tray
         }
-        pub fn set_status(&self, _status: Status) {}
+        pub fn set_status(&self, status: Status) {
+            let (text, on) = match status {
+                Status::Waiting => ("Waiting for a device".to_string(), false),
+                Status::Streaming { client, detail } => (format!("{client}: {detail}"), true),
+            };
+            let t = c(&text);
+            unsafe { super::ffi::aether_mac_tray_status(t.as_ptr(), on) };
+        }
         pub fn toast(&self, title: &str, body: &str) {
             println!("{title}: {body}");
         }
-        pub fn set_live(&self, _live: Live) {}
+        pub fn set_live(&self, live: Live) {
+            let t = c(&format!("{:.0} fps · {:.0} Mbit/s · {:.0} ms", live.fps, live.mbps, live.latency_ms));
+            unsafe { super::ffi::aether_mac_tray_live(t.as_ptr()) };
+        }
     }
 
     pub fn about(_service_host: bool, _service_installed: bool, addresses: &[String]) {
