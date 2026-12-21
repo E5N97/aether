@@ -36,6 +36,10 @@
 - **Two cursors in games that draw their own** (Warframe). With the trackpad locked, the PC drew
   Windows' last cursor into the video even after the game had hidden it. The host now draws a cursor
   only when Windows itself shows one.
+- **Camera spinning in games that hide the cursor without locking it** (Warframe). Looking up moved
+  the hidden cursor to the top of the screen, which released the pointer lock, and the iPad's
+  absolute positions then read as huge jumps. While a game has hidden the cursor, the top edge no
+  longer releases the pointer and any absolute moves are sent as relative ones.
 - **Monitors turning back on after a game.** With "only this display", closing a fullscreen game
   could bring the PC's other monitors back on. The host now turns them off again for the rest of the
   session.
