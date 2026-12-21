@@ -126,14 +126,50 @@ final class Injector: @unchecked Sendable {
     /// fields carry the rounded running total.
     private enum ScrollState { case idle, fingers, coasting }
     private var scrollState = ScrollState.idle
-    private var scrollEnd: DispatchWorkItem?
     private var scrollFrac = CGPoint.zero
 
     func scroll(_ dx: Int32, _ dy: Int32) {   // wheel units (unused on the Mac: see scrollPoints)
         scrollPoints(Float(dx) / 3, Float(dy) / 3, momentum: false)
     }
 
+    // Pacing: deltas arrive from the network in uneven bunches, and an app applies each one as it
+    // lands (jitter). They are queued and let out on a steady 120 Hz clock, half the backlog a tick.
+    private var pending = CGPoint.zero
+    private var pendingMomentum = false
+    private var lastScrollInput: TimeInterval = 0
+    private var pacer: DispatchSourceTimer?
+
     func scrollPoints(_ dx: Float, _ dy: Float, momentum: Bool) {
+        if momentum != pendingMomentum, pending != .zero {   // finish the old kind first
+            emitScroll(Float(pending.x), Float(pending.y), momentum: pendingMomentum)
+            pending = .zero
+        }
+        pendingMomentum = momentum
+        pending.x += CGFloat(dx); pending.y += CGFloat(dy)
+        lastScrollInput = ProcessInfo.processInfo.systemUptime
+        if pacer == nil {
+            let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
+            t.schedule(deadline: .now(), repeating: .nanoseconds(8_333_333), leeway: .microseconds(500))
+            t.setEventHandler { injectLock.withLock { injector.paceTick() } }
+            pacer = t
+            t.resume()
+        }
+    }
+
+    func paceTick() {
+        if pending != .zero {
+            let small = abs(pending.x) < 0.6 && abs(pending.y) < 0.6
+            let take = small ? pending : CGPoint(x: pending.x * 0.5, y: pending.y * 0.5)
+            pending.x -= take.x; pending.y -= take.y
+            emitScroll(Float(take.x), Float(take.y), momentum: pendingMomentum)
+        } else if ProcessInfo.processInfo.systemUptime - lastScrollInput > 0.06 {
+            endScroll()
+            pacer?.cancel()
+            pacer = nil
+        }
+    }
+
+    private func emitScroll(_ dx: Float, _ dy: Float, momentum: Bool) {
         if momentum {
             if scrollState == .fingers { postScroll(0, 0, phase: 4, momentum: 0) }    // fingers lifted
             postScroll(dy, dx, phase: 0, momentum: scrollState == .coasting ? 2 : 1)
@@ -143,10 +179,6 @@ final class Injector: @unchecked Sendable {
             postScroll(dy, dx, phase: scrollState == .fingers ? 2 : 1, momentum: 0)
             scrollState = .fingers
         }
-        scrollEnd?.cancel()
-        let end = DispatchWorkItem { injectLock.withLock { injector.endScroll() } }
-        scrollEnd = end
-        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(60), execute: end)
     }
 
     func endScroll() {
@@ -172,6 +204,9 @@ final class Injector: @unchecked Sendable {
         e.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(ix))
         e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
         e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        // At the cursor: Chromium apps hit-test the event's own location (unset, it was the
+        // screen's corner, so nothing scrolled).
+        e.location = cursor
         post(e)
     }
 
