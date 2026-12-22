@@ -2098,6 +2098,7 @@ fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: O
             clip_result = Some(test_clipboard_both_ways(&session, &state));
         }
         if let Some((files, updates)) = &transfers {
+            session.set_clipboard_enabled(fetch.is_some());
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_secs(3)); // the stream first
                 start_sending(files, &send);

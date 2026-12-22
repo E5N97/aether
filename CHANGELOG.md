@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.15
+
+### Files and photos
+- Send files, photos and videos to the computer: the Files button in the session, drag and drop onto the desktop, or Send in a computer's menu without starting a stream. They land in its Downloads folder.
+- Copy a file on the computer and save it to the iPad or iPhone with one tap. It lands in the Files app, under Aether; photos and videos can go to Photos.
+- As fast as the network allows. While something is being streamed, transfers take only what the picture leaves over.
+- A transfer goes on by itself after a lost connection, and every file is checked when it arrives.
+- Nothing is ever overwritten, only paired devices can send or fetch, and a device can only fetch what was copied for it.
+- File transfer can be turned off in the host's menu. On Windows it works as the signed-in user, never with the service's rights.
+- Folders are not sent yet. Both the app and the host need this version.
+
 ## 1.0.14 (2026-12-22)
 
 ### Connection
