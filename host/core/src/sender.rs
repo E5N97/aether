@@ -46,12 +46,14 @@ pub struct VideoSender {
     stream_id: u16,
     next_frame_id: u32,
     pub datagrams_dropped: u64,
+    /// The last frame's datagrams, for [`VideoSender::repeat_last`].
+    last: Vec<Bytes>,
 }
 
 impl VideoSender {
     pub fn new(conn: Connection, stream_id: u16, fec_percent: u8, fec_min_parity: usize) -> anyhow::Result<Self> {
         let mtu = conn.max_datagram_size().ok_or_else(|| anyhow::anyhow!("peer does not support QUIC datagrams"))?;
-        Ok(VideoSender { conn, packetizer: Packetizer::new(mtu).with_fec(fec_percent).with_fec_min_parity(fec_min_parity), stream_id, next_frame_id: 0, datagrams_dropped: 0 })
+        Ok(VideoSender { conn, packetizer: Packetizer::new(mtu).with_fec(fec_percent).with_fec_min_parity(fec_min_parity), stream_id, next_frame_id: 0, datagrams_dropped: 0, last: Vec::new() })
     }
 
     pub fn set_fec_percent(&mut self, p: u8) {
@@ -86,12 +88,15 @@ impl VideoSender {
         self.next_frame_id = self.next_frame_id.wrapping_add(1);
         let mut sent = 0;
         let mut err = None;
-        let conn = &self.conn;
+        let (conn, last) = (&self.conn, &mut self.last);
+        last.clear();
         self.packetizer.packetize(&meta, &f.data, |d| {
             if err.is_some() {
                 return;
             }
-            match conn.send_datagram(Bytes::copy_from_slice(d)) {
+            let d = Bytes::copy_from_slice(d);
+            last.push(d.clone());
+            match conn.send_datagram(d) {
                 Ok(()) => sent += 1,
                 Err(e) => err = Some(e),
             }
@@ -99,6 +104,17 @@ impl VideoSender {
         match err {
             Some(e) => Err(e),
             None => Ok(sent),
+        }
+    }
+
+    /// Send the last frame once more, as it was, or only its last packet. The receiver ignores
+    /// what it already has.
+    pub fn repeat_last(&mut self, one_packet: bool) {
+        let from = if one_packet { self.last.len().saturating_sub(1) } else { 0 };
+        for d in &self.last[from..] {
+            if self.conn.send_datagram(d.clone()).is_err() {
+                return; // the packet size shrank, or the connection is gone: not worth more
+            }
         }
     }
 }

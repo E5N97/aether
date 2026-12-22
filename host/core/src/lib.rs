@@ -8,6 +8,7 @@ pub mod control;
 pub mod sender;
 pub mod stats;
 pub mod transport;
+pub mod video_out;
 
 pub use quinn;
 

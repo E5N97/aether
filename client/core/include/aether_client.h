@@ -48,6 +48,7 @@ enum {
     AETHER_EVENT_HOST_CHANGED = 7, // text: fingerprint the host presented, not the pinned one (final event)
     AETHER_EVENT_WINDOWS_CURSOR = 8, // text: "1" while Windows paints the cursor into the video (window drag), "0" after
     AETHER_EVENT_TEXT_FOCUS = 10,      // answer to aether_ask_text_focus: "1" a text field has the focus
+    AETHER_EVENT_STALLED = 11,         // "1": nothing arrives from the host any more (it may recover); "0": it is back
     AETHER_EVENT_POINTER_TOP_EDGE = 9, // the captured pointer was pushed past the top of the PC screen: release it
 };
 

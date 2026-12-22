@@ -31,6 +31,7 @@ pub const AETHER_EVENT_PAIRING: i32 = 6; //   text = pairing code ("123 456"): t
 pub const AETHER_EVENT_HOST_CHANGED: i32 = 7; // text = the key fingerprint the host presented (hex); final event
 pub const AETHER_EVENT_WINDOWS_CURSOR: i32 = 8; // text = "1" while Windows paints the cursor into the video, "0" after
 pub const AETHER_EVENT_TEXT_FOCUS: i32 = 10; // "1": a text field has the focus (answer to aether_ask_text_focus)
+pub const AETHER_EVENT_STALLED: i32 = 11; // "1": nothing arrives from the host any more; "0": it is back
 pub const AETHER_EVENT_POINTER_TOP_EDGE: i32 = 9; // the captured pointer was pushed past the top of the PC screen: release it
 
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
@@ -144,6 +145,7 @@ impl Handler for FfiHandler {
             Event::Pairing { code } => self.emit(AETHER_EVENT_PAIRING, &code, &self.last.clone()),
             Event::WindowsCursor(on) => self.emit(AETHER_EVENT_WINDOWS_CURSOR, if on { "1" } else { "0" }, &self.last.clone()),
             Event::TextFocus(on) => self.emit(AETHER_EVENT_TEXT_FOCUS, if on { "1" } else { "0" }, &self.last.clone()),
+            Event::Stalled(on) => self.emit(AETHER_EVENT_STALLED, if on { "1" } else { "0" }, &self.last.clone()),
             Event::PointerTopEdge => self.emit(AETHER_EVENT_POINTER_TOP_EDGE, "", &self.last.clone()),
             Event::Closed { host_key_changed: Some(seen), .. } => {
                 self.emit(AETHER_EVENT_HOST_CHANGED, &fingerprint_hex(&seen), &self.last.clone())

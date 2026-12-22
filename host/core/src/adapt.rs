@@ -73,6 +73,10 @@ const SEVERE_RTT_MS: f64 = 40.0;
 const MILD_QUEUE_MS: f64 = 12.0;
 const MILD_RTT_MS: f64 = 15.0;
 const MILD_LOSS_PCT: f64 = 15.0;
+/// A longer round trip only counts as our doing while we send at least this share of the rate. An
+/// idle stream sees it too: a phone's Wi-Fi radio sleeps between packets and answers late.
+const BUSY_PCT: u64 = 25;
+const PACKET_BYTES: u64 = 1200;
 /// After a cut, wait for it to show (the encoder applies it next frame, the queue then drains).
 const CUT_COOLDOWN_MS: u64 = 400;
 /// Climb back 3% of the maximum every half second, once the path has been clean for 2 s.
@@ -137,8 +141,11 @@ impl Adapt {
         }
 
         let mut change = Change { bps: None, fec: None, why: String::new() };
-        let severe = queue_ms >= SEVERE_QUEUE_MS || excess >= SEVERE_RTT_MS;
-        let mild = queue_ms >= MILD_QUEUE_MS || excess >= MILD_RTT_MS || loss >= MILD_LOSS_PCT;
+        let sending_bps = s.sent_packets * PACKET_BYTES * 8 * 1000 / TICK_MS;
+        let slow = excess >= MILD_RTT_MS;
+        let ours = sending_bps * 100 >= self.bps * BUSY_PCT;
+        let severe = queue_ms >= SEVERE_QUEUE_MS || (excess >= SEVERE_RTT_MS && ours);
+        let mild = queue_ms >= MILD_QUEUE_MS || (slow && ours) || loss >= MILD_LOSS_PCT;
         self.mild_samples = if mild { self.mild_samples + 1 } else { 0 };
         let cooled = self.last_cut.is_none_or(|t| now.saturating_sub(t) >= CUT_COOLDOWN_MS);
         if (severe || self.mild_samples >= 2) && cooled && self.bps > self.lim.min_bps {
@@ -150,8 +157,8 @@ impl Adapt {
             self.last_cut = Some(now);
             self.clean_since = now;
             self.mild_samples = 0;
-        } else if mild || severe {
-            self.clean_since = now;
+        } else if mild || severe || slow {
+            self.clean_since = now; // no reason to cut, or not yet; none to climb either
         } else if self.bps < self.lim.max_bps
             && now.saturating_sub(self.clean_since) >= CLEAN_BEFORE_UP_MS
             && now.saturating_sub(self.last_up) >= UP_EVERY_MS
@@ -265,6 +272,17 @@ mod tests {
         assert!(a.on_path(100, clean(4.0)).and_then(|c| c.bps).is_none());
         assert!(a.on_path(200, clean(20.0)).and_then(|c| c.bps).is_none());
         assert_eq!(a.on_path(300, clean(20.0)).unwrap().bps, Some(85 * M));
+    }
+
+    #[test]
+    fn a_slow_round_trip_on_an_idle_stream_costs_no_quality() {
+        let mut a = Adapt::new(Limits::for_session(80 * M, 30));
+        // Audio and a few small frames: 45 packets in 100 ms, far below the rate.
+        run(&mut a, 0, 10_000, PathSample { sent_packets: 45, ..clean(70.0) });
+        assert_eq!(a.bps(), 80 * M);
+        // The same round trip while sending at the rate is a queue somewhere: cut.
+        run(&mut a, 10_000, 11_000, PathSample { sent_packets: 800, ..clean(70.0) });
+        assert!(a.bps() < 80 * M);
     }
 
     #[test]

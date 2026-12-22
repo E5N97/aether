@@ -17,6 +17,7 @@ use aether_host_core::{control as ctl, transport};
 use aether_protocol::control::{pb, Msg};
 use aether_protocol::{audio, Reassembler};
 use anyhow::{bail, Context, Result};
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -109,6 +110,9 @@ pub enum Event<'a> {
     WindowsCursor(bool),
     /// The captured pointer was pushed past the top of the PC's screen: give it back to the device.
     PointerTopEdge,
+    /// Nothing at all has arrived from the host for a while (`true`), or it is back (`false`). The
+    /// connection may still recover by itself; if not, [`Event::Closed`] follows.
+    Stalled(bool),
     /// Answer to a text-focus question: the focus is (not) in a text field.
     TextFocus(bool),
 }
@@ -234,9 +238,9 @@ impl Drop for Session {
 pub fn probe(addr: &str, timeout: Duration, identity: Option<&transport::Identity>, pin: Option<[u8; 32]>) -> Result<Probe> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async {
-        let addr = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
+        let addrs = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
         let client = transport::client(identity, pin)?;
-        let conn = connect(&client, addr, timeout).await?;
+        let conn = connect_first(&client, &addrs, timeout).await?;
         let fingerprint = *client.verifier.seen.lock().unwrap();
         let rtt = conn.rtt();
         let info = tokio::time::timeout(timeout.min(Duration::from_millis(800)), async {
@@ -263,9 +267,9 @@ pub fn probe(addr: &str, timeout: Duration, identity: Option<&transport::Identit
 pub fn end_session(addr: &str, timeout: Duration, identity: Option<&transport::Identity>, pin: Option<[u8; 32]>, device_name: &str) -> Result<String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async {
-        let addr = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
+        let addrs = tokio::time::timeout(timeout, resolve(addr)).await.context("resolve timed out")??;
         let client = transport::client(identity, pin)?;
-        let conn = connect(&client, addr, timeout).await?;
+        let conn = connect_first(&client, &addrs, timeout).await?;
         let answer = tokio::time::timeout(timeout, async {
             let (mut send, mut recv) = conn.open_bi().await?;
             ctl::write(&mut send, Msg::Hello(pb::Hello { device_name: device_name.to_string(), ..Default::default() })).await?;
@@ -305,23 +309,60 @@ async fn connect(client: &transport::Client, addr: SocketAddr, timeout: Duration
     }
 }
 
-async fn resolve(addr: &str) -> Result<SocketAddr> {
+/// Connect to whichever of a name's addresses answers first. They are tried in the resolver's
+/// order, a short head start apart: a name often has an IPv6 address that leads nowhere from here.
+async fn connect_first(client: &transport::Client, addrs: &[SocketAddr], timeout: Duration) -> Result<aether_host_core::quinn::Connection> {
+    const HEAD_START: Duration = Duration::from_millis(300);
+    let mut tries = addrs.iter().take(6).enumerate().map(|(i, &a)| {
+        Box::pin(async move {
+            tokio::time::sleep(HEAD_START * i as u32).await;
+            connect(client, a, timeout).await
+        })
+    }).collect::<Vec<_>>();
+    let mut first_err = None;
+    while !tries.is_empty() {
+        let (r, i) = std::future::poll_fn(|cx| {
+            for (i, t) in tries.iter_mut().enumerate() {
+                if let std::task::Poll::Ready(r) = t.as_mut().poll(cx) {
+                    return std::task::Poll::Ready((r, i));
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await;
+        match r {
+            Ok(c) => return Ok(c),
+            // Someone else's key: say so now, whatever the other addresses do.
+            Err(e) if e.downcast_ref::<transport::HostKeyChanged>().is_some() => return Err(e),
+            Err(e) => {
+                first_err.get_or_insert(e);
+                drop(tries.swap_remove(i));
+            }
+        }
+    }
+    Err(first_err.unwrap_or_else(|| anyhow::anyhow!("no address to connect to")))
+}
+
+async fn resolve(addr: &str) -> Result<Vec<SocketAddr>> {
     if let Ok(a) = addr.parse::<SocketAddr>() {
-        return Ok(a);
+        return Ok(vec![a]);
     }
     if let Ok(ip) = addr.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
-        return Ok(SocketAddr::new(ip, DEFAULT_PORT));
+        return Ok(vec![SocketAddr::new(ip, DEFAULT_PORT)]);
     }
     let with_port = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
     // The client endpoint is dual-stack, so the resolver's own preference order stands.
     let all: Vec<SocketAddr> = tokio::net::lookup_host(&with_port).await.with_context(|| format!("resolve {addr}"))?.collect();
-    all.into_iter().next().with_context(|| format!("no address for {addr}"))
+    if all.is_empty() {
+        bail!("no address for {addr}");
+    }
+    Ok(all)
 }
 
 async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedReceiver<Cmd>, stats: &mut Stats) -> Result<()> {
-    let addr = resolve(&cfg.addr).await?;
+    let addrs = tokio::time::timeout(Duration::from_secs(8), resolve(&cfg.addr)).await.with_context(|| format!("no answer when looking up {}", cfg.addr))??;
     let client = transport::client(cfg.identity.as_deref(), cfg.pin)?;
-    let conn = connect(&client, addr, Duration::from_secs(8)).await?;
+    let conn = connect_first(&client, &addrs, Duration::from_secs(8)).await?;
     let host_fp = *client.verifier.seen.lock().unwrap();
     let fingerprint = host_fp.map(|f| transport::fingerprint_hex(&f)).unwrap_or_default();
     h.event(Event::Connected { fingerprint, max_datagram: conn.max_datagram_size().unwrap_or(0) });
@@ -426,6 +467,14 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
     let mut last_req = Instant::now() - Duration::from_secs(1);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.tick().await;
+    // Both ends answer each other's keep-alives every second, so silence this long is trouble.
+    const STALL: Duration = Duration::from_millis(2200);
+    let mut watch = tokio::time::interval(Duration::from_millis(200));
+    watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut heard = (conn.stats().udp_rx.datagrams, Instant::now());
+    let mut stalled = false;
+    // A frame that has begun to arrive, and since when.
+    let mut pending: Option<(u32, Instant)> = None;
 
     let result: Result<()> = loop {
         tokio::select! {
@@ -525,6 +574,29 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Incoming::Clipboard(_) => {}
             },
             reason = &mut control => break Err(anyhow::anyhow!("host ended the session: {}", reason.unwrap_or_default())),
+            now = watch.tick() => {
+                let now = now.into_std();
+                let n = conn.stats().udp_rx.datagrams;
+                if n != heard.0 {
+                    heard = (n, now);
+                }
+                let quiet = now.duration_since(heard.1) > STALL;
+                if quiet != stalled {
+                    stalled = quiet;
+                    h.event(Event::Stalled(stalled));
+                }
+                // A still screen sends nothing more to notice a loss by: frames that never became
+                // complete, or a keyframe that never came, are asked for from here.
+                let p = reasm.newest_pending();
+                pending = p.map(|id| match pending { Some((old, t)) if old == id => (id, t), _ => (id, now) });
+                let stuck = pending.is_some_and(|(_, t)| now.duration_since(t) > Duration::from_millis(400));
+                if video_on && !stalled && (!got_key || need_key || stuck) && last_req.elapsed() > Duration::from_millis(600) {
+                    need_key = got_key;
+                    ctl::write(&mut send, Msg::KeyframeRequest(pb::KeyframeRequest { stream_id: vc.stream_id, last_good_frame_id: 0 })).await?;
+                    stats.keyframe_requests += 1;
+                    last_req = Instant::now();
+                }
+            }
             _ = tick.tick() => {
                 fill(stats, &reasm, &cfg, &conn);
                 h.event(Event::Stats(*stats));

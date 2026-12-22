@@ -18,3 +18,8 @@ anyhow = "1"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+aether-host-core = { path = "../../host/core" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+socket2 = "0.5"

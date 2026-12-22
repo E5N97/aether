@@ -11,7 +11,7 @@ mod sessions;
 
 use aether_host_core::control as ctl;
 use aether_host_core::stats::Stage;
-use aether_host_core::{adapt, sender::VideoSender, transport, EncodedFrame, DEFAULT_PORT};
+use aether_host_core::{adapt, sender::VideoSender, transport, video_out::VideoOut, EncodedFrame, DEFAULT_PORT};
 use aether_host_core::addrs;
 use aether_host_core::clipboard::{self as clip, ClipItem, EchoGuard, HostClipboard};
 /// The platform half of the host: Windows (DXGI, AMF/NVENC, SendInput, service, tray) or macOS
@@ -987,7 +987,7 @@ async fn session(
     let overflowed = Arc::new(AtomicBool::new(false));
     let of = overflowed.clone();
     let wire_codec = enc.codec.wire();
-    let pipeline = tokio::task::spawn_blocking(move || {
+    let started = tokio::task::spawn_blocking(move || {
         Pipeline::start(cfg, Box::new(move |f| {
             let convert_done = f.convert_done_us;
             if tx.try_send((to_core(f, wire_codec), convert_done)).is_err() {
@@ -995,8 +995,18 @@ async fn session(
             }
         }))
     })
-    .await?
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    .await?;
+    let pipeline = match started {
+        Ok(p) => p,
+        Err(e) => {
+            // Say why on the device too, rather than just hanging up.
+            let reason = format!("this computer could not start the video stream ({e})");
+            let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason, keep_session: false })).await;
+            let _ = send.finish();
+            let _ = tokio::time::timeout(Duration::from_secs(1), conn.closed()).await;
+            bail!("{e}");
+        }
+    };
 
     let vc = pb::VideoConfig {
         codec: enc.codec.pb() as i32,
@@ -1050,7 +1060,7 @@ async fn session(
         },
     );
     // Before any task is spawned below: if this fails, nothing is left running.
-    let mut sender = VideoSender::new(conn.clone(), 1, fec, fec_min)?;
+    let mut out = VideoOut::new(VideoSender::new(conn.clone(), 1, fec, fec_min)?);
     let audio_frames = Arc::new(AtomicU64::new(0));
     let audio = start_audio(&mut send, conn, audio_frames.clone()).await; // PC sound → audio datagrams; None if unavailable
 
@@ -1213,11 +1223,6 @@ async fn session(
     let mut queue_min: Option<u64> = None;
     let mut last_client: Option<(u64, u64, u64)> = None;
     let mut last_idr_at: Option<Instant> = None;
-    let mut last_key_bytes = 0u64;
-    // Frames are being skipped until the next keyframe (one was dropped: the rest can't decode),
-    // and whether that keyframe has been asked for yet.
-    let mut skipping = false;
-    let mut idr_asked = false;
     let mut only_fixes = 0u32; // monitors turned back off this session
     if !adaptive {
         println!("  adaptive bitrate and FEC off (AETHER_ADAPTIVE=off)");
@@ -1227,56 +1232,38 @@ async fn session(
             f = rx.recv() => {
                 let Some((f, convert_done)) = f else { break "the encoder stopped".to_string() };
                 if overflowed.swap(false, Ordering::Relaxed) {
-                    skipping = true;
-                    idr_asked = false;
+                    out.gate.resync();
                 }
                 // A queue that isn't draining means the link can't carry this rate: skip frames
                 // (whole ones, until a keyframe) rather than let the delay build up. Adaptation
                 // brings the rate down meanwhile.
-                let queued = sender.queued_bytes();
+                let queued = out.sender.queued_bytes();
                 queue_min = Some(queue_min.map_or(queued, |q| q.min(queued)));
-                let limit = (adapt.bps() / 80).max(last_key_bytes * 2).max(256 << 10); // ~100 ms
-                if !skipping && !f.keyframe && queued > limit {
-                    eprintln!("send: {:.0} ms of video still queued; skipping frames until the next keyframe", queued as f64 * 8000.0 / adapt.bps() as f64);
-                    skipping = true;
-                    idr_asked = false;
-                }
-                if skipping {
-                    // Resume with a keyframe, but only once the queue has drained to half: sent
-                    // into a full queue it only deepens it (at session start that became a run of
-                    // keyframes, each skipped in turn).
-                    let drained = queued <= limit / 2;
-                    if f.keyframe && drained {
-                        skipping = false;
-                    } else {
-                        if f.keyframe {
-                            idr_asked = false; // couldn't send this one: ask again once drained
-                        } else if !idr_asked && drained {
-                            pipeline.request_keyframe();
-                            idr_asked = true;
-                        }
-                        window.skipped += 1;
-                        continue;
-                    }
-                }
-                if f.keyframe {
-                    last_idr.store(sender.next_frame_id() as u64, Ordering::Release);
-                    last_idr_at = Some(Instant::now());
-                    last_key_bytes = f.data.len() as u64;
-                }
+                let id = out.sender.next_frame_id();
                 let t0 = clock::now_us();
-                match sender.send(&f) {
-                    Ok(_) => {}
-                    Err(aether_host_core::quinn::SendDatagramError::TooLarge) => {
-                        // The path's packet size shrank between sizing and sending: drop this frame.
-                        eprintln!("send: datagram too large for the path now; resyncing with a keyframe");
-                        skipping = true;
-                        idr_asked = false;
-                    }
+                let r = match out.offer(&f, adapt.bps()) {
+                    Ok(r) => r,
                     Err(e) => {
                         eprintln!("send: {e}");
                         break format!("send failed: {e}");
                     }
+                };
+                if r.began_skipping {
+                    eprintln!("send: {:.0} ms of video still queued; skipping frames until the next keyframe", queued as f64 * 8000.0 / adapt.bps() as f64);
+                }
+                if r.too_large {
+                    eprintln!("send: datagram too large for the path now; resyncing with a keyframe");
+                }
+                if r.ask_keyframe {
+                    pipeline.request_keyframe();
+                }
+                if !r.sent {
+                    window.skipped += 1;
+                    continue;
+                }
+                if f.keyframe {
+                    last_idr.store(id as u64, Ordering::Release);
+                    last_idr_at = Some(Instant::now());
                 }
                 let dt = (clock::now_us() - t0) as i64;
                 send_time.record_us(dt);
@@ -1312,7 +1299,7 @@ async fn session(
                         if adaptive {
                             let (b, f) = (adapt.bps(), adapt.fec());
                             if let Some(ch) = adapt.on_client(adapt_start.elapsed().as_millis() as u64, c) {
-                                apply_adapt(&ch, b, f, &pipeline, &mut sender);
+                                apply_adapt(&ch, b, f, &pipeline, &mut out.sender);
                             }
                         }
                         // Safety net: frames were lost and no keyframe went out for a second, so a
@@ -1361,7 +1348,7 @@ async fn session(
             _ = adapt_tick.tick() => {
                 let p = conn.stats().path;
                 let s = adapt::PathSample {
-                    queued_bytes: queue_min.take().unwrap_or_else(|| sender.queued_bytes()),
+                    queued_bytes: queue_min.take().unwrap_or_else(|| out.sender.queued_bytes()),
                     rtt_ms: p.rtt.as_secs_f64() * 1000.0,
                     min_rtt_ms: p.min_rtt.as_secs_f64() * 1000.0,
                     sent_packets: p.sent_packets.saturating_sub(last_path.sent_packets),
@@ -1374,10 +1361,20 @@ async fn session(
                 if adaptive {
                     let (b, f) = (adapt.bps(), adapt.fec());
                     if let Some(ch) = adapt.on_path(adapt_start.elapsed().as_millis() as u64, s) {
-                        apply_adapt(&ch, b, f, &pipeline, &mut sender);
+                        apply_adapt(&ch, b, f, &pipeline, &mut out.sender);
                     }
                 }
+                // Frames were skipped and the screen has gone still since: no next frame will
+                // ask for the keyframe that repairs the picture.
+                if overflowed.swap(false, Ordering::Relaxed) {
+                    out.gate.resync();
+                }
+                if out.tick(adapt.bps()) {
+                    pipeline.request_keyframe();
+                }
             }
+            // The screen went still: send its last frame again, in case it was lost.
+            _ = tokio::time::sleep_until(out.repeat_at().unwrap_or_else(Instant::now).into()), if out.repeat_at().is_some() => out.repeat(),
             e = conn.closed() => break lost.take().unwrap_or_else(|| format!("connection closed: {e}")),
             _ = cancel.notify.notified() => {
                 let why = cancel.reason.lock().unwrap().clone();
@@ -1878,6 +1875,7 @@ impl aether_client::Handler for RecvHandler {
             aether_client::Event::WindowsCursor(on) => {
                 if !s.quiet { println!("windows draws the cursor: {on}"); }
             }
+            aether_client::Event::Stalled(on) => println!("{}", if on { "nothing arrives from the host any more" } else { "the host is back" }),
             aether_client::Event::PointerTopEdge => {
                 if !s.quiet { println!("pointer pushed past the top edge"); }
             }

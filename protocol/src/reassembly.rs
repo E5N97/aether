@@ -96,6 +96,11 @@ impl Reassembler {
         self.stats
     }
 
+    /// The newest frame that has begun to arrive and is not complete.
+    pub fn newest_pending(&self) -> Option<u32> {
+        self.partials.iter().map(|p| p.frame_id).reduce(|a, b| if frame_newer(b, a) { b } else { a })
+    }
+
     /// Forget delivery history (e.g. after a keyframe request or stream restart).
     pub fn reset(&mut self) {
         self.partials.clear();

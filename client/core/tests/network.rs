@@ -1,0 +1,454 @@
+//! The real client core against a stand-in host, over a relay that misbehaves like a real network:
+//! bursty loss, delay and jitter, a slow link, blackouts, and an address that changes mid-session
+//! (Wi-Fi to cellular). The host side uses the same sender and repair logic as `aether-host`.
+//!
+//! The question every test asks is the user's: once the screen stops changing, does the device
+//! show what is on it?
+
+use aether_client::{Config, Event, Frame, Handler, LossSim, Mode, Session};
+use aether_host_core::adapt::{Adapt, Limits, PathSample};
+use aether_host_core::control as ctl;
+use aether_host_core::{sender::VideoSender, transport, video_out::VideoOut, EncodedFrame};
+use aether_protocol::control::{pb, Msg};
+use aether_protocol::Codec;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::net::UdpSocket;
+
+// ---- the network -------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Default)]
+struct Link {
+    loss_pct: f64,
+    burst: f64,
+    delay_ms: u64,
+    jitter_ms: u64,
+    /// 0: unlimited. A slow link queues up to 150 ms, then drops, as a router does.
+    mbps: f64,
+}
+
+/// The relay itself must not lose packets: a keyframe burst overflows a default-sized buffer.
+fn socket() -> UdpSocket {
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let r = socket2::SockRef::from(&s);
+    r.set_recv_buffer_size(8 << 20).unwrap();
+    r.set_send_buffer_size(8 << 20).unwrap();
+    s.set_nonblocking(true).unwrap();
+    UdpSocket::from_std(s).unwrap()
+}
+
+struct Relay {
+    addr: SocketAddr,
+    /// Nothing gets through in either direction.
+    down: Arc<AtomicBool>,
+    /// Raise it: the device now appears at another address.
+    moves: Arc<AtomicU32>,
+}
+
+/// One direction: when a packet leaves the link, or None if it is lost.
+struct Path {
+    link: Link,
+    loss: Option<LossSim>,
+    free_at: Instant,
+    rng: u64,
+}
+
+impl Path {
+    fn new(link: Link) -> Path {
+        Path { link, loss: LossSim::new(link.loss_pct, link.burst), free_at: Instant::now(), rng: 7 }
+    }
+
+    fn out_at(&mut self, len: usize) -> Option<Instant> {
+        let now = Instant::now();
+        if self.loss.as_mut().is_some_and(|l| l.drop_next()) {
+            return None;
+        }
+        let mut at = now;
+        if self.link.mbps > 0.0 {
+            self.free_at = self.free_at.max(now);
+            if self.free_at - now > Duration::from_millis(150) {
+                return None;
+            }
+            self.free_at += Duration::from_secs_f64(len as f64 * 8.0 / (self.link.mbps * 1e6));
+            at = self.free_at;
+        }
+        self.rng = self.rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let jitter = if self.link.jitter_ms > 0 { (self.rng >> 33) % (self.link.jitter_ms + 1) } else { 0 };
+        Some(at + Duration::from_millis(self.link.delay_ms + jitter))
+    }
+}
+
+type Parcel = (Arc<UdpSocket>, SocketAddr, Vec<u8>, Instant);
+
+/// Delivers in order: networks delay packets but rarely shuffle them (QUIC drops one that arrives
+/// more than 128 packets late, so shuffling a burst would be loss of the test's own making).
+fn courier() -> tokio::sync::mpsc::UnboundedSender<Parcel> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Parcel>();
+    tokio::spawn(async move {
+        while let Some((sock, to, data, at)) = rx.recv().await {
+            if at > Instant::now() {
+                tokio::time::sleep_until(at.into()).await;
+            }
+            let _ = sock.send_to(&data, to).await;
+        }
+    });
+    tx
+}
+
+async fn relay(host: SocketAddr, link: Link) -> Relay {
+    let front = Arc::new(socket());
+    let addr = front.local_addr().unwrap();
+    let (down, moves) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+    let device: Arc<Mutex<Option<SocketAddr>>> = Default::default();
+    let (d, m) = (down.clone(), moves.clone());
+    tokio::spawn(async move {
+        let mut seen = u32::MAX;
+        let mut back: Option<Arc<UdpSocket>> = None;
+        let mut up = Path::new(link);
+        let to_host = courier();
+        let mut buf = vec![0u8; 65536];
+        loop {
+            let Ok((n, from)) = front.recv_from(&mut buf).await else { continue };
+            *device.lock().unwrap() = Some(from);
+            if seen != m.load(SeqCst) {
+                seen = m.load(SeqCst);
+                let s = Arc::new(socket());
+                back = Some(s.clone());
+                let (front, device, d) = (front.clone(), device.clone(), d.clone());
+                tokio::spawn(async move {
+                    let mut dn = Path::new(link);
+                    let to_device = courier();
+                    let mut buf = vec![0u8; 65536];
+                    loop {
+                        let Ok((n, _)) = s.recv_from(&mut buf).await else { continue };
+                        let Some(to) = *device.lock().unwrap() else { continue };
+                        if !d.load(SeqCst) {
+                            if let Some(at) = dn.out_at(n) {
+                                let _ = to_device.send((front.clone(), to, buf[..n].to_vec(), at));
+                            }
+                        }
+                    }
+                });
+            }
+            if !d.load(SeqCst) {
+                if let (Some(at), Some(s)) = (up.out_at(n), &back) {
+                    let _ = to_host.send((s.clone(), host, buf[..n].to_vec(), at));
+                }
+            }
+        }
+    });
+    Relay { addr, down, moves }
+}
+
+// ---- the host ----------------------------------------------------------------------------------
+
+struct FakeHost {
+    addr: SocketAddr,
+    /// What is on the "screen": goes up with every change.
+    screen: Arc<AtomicU32>,
+    moving: Arc<AtomicBool>,
+    frame_bytes: Arc<AtomicU64>,
+    keyframes: Arc<AtomicU64>,
+    ended: Arc<Mutex<Option<String>>>,
+    /// The last 40 ticks (100 ms) as the host saw them, for a failed test's output.
+    trace: Arc<Mutex<Vec<String>>>,
+    /// Send a message this client has no name for, once.
+    odd_message: Arc<AtomicBool>,
+}
+
+const FPS: u64 = 60;
+const BPS: u64 = 40_000_000;
+
+fn host() -> FakeHost {
+    let id = transport::Identity::from_pkcs8(&transport::Identity::generate_key().unwrap(), "host").unwrap();
+    let srv = transport::server("127.0.0.1:0".parse().unwrap(), &id).unwrap();
+    let h = FakeHost {
+        addr: srv.endpoint.local_addr().unwrap(),
+        screen: Arc::new(AtomicU32::new(1)),
+        moving: Arc::new(AtomicBool::new(false)),
+        frame_bytes: Arc::new(AtomicU64::new(20_000)),
+        keyframes: Default::default(),
+        ended: Default::default(),
+        trace: Default::default(),
+        odd_message: Default::default(),
+    };
+    let trace = h.trace.clone();
+    let (screen, moving, bytes, keys, ended, odd) = (h.screen.clone(), h.moving.clone(), h.frame_bytes.clone(), h.keyframes.clone(), h.ended.clone(), h.odd_message.clone());
+    tokio::spawn(async move {
+        let conn = srv.endpoint.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        ctl::read(&mut recv).await.unwrap(); // Hello
+        ctl::read(&mut recv).await.unwrap(); // SessionStart
+        let vc = pb::VideoConfig { codec: 1, width: 1920, height: 1080, fps: FPS as u32, stream_id: 1, ..Default::default() };
+        ctl::write(&mut send, Msg::VideoConfig(vc)).await.unwrap();
+        let mut out = VideoOut::new(VideoSender::new(conn.clone(), 1, 30, 4).unwrap());
+        let mut adapt = Adapt::new(Limits::for_session(BPS, 30));
+        let (t0, mut last) = (Instant::now(), conn.stats().path);
+        let force = Arc::new(AtomicBool::new(true));
+        let f = force.clone();
+        tokio::spawn(async move {
+            while let Ok(m) = ctl::read(&mut recv).await {
+                if matches!(m, Msg::KeyframeRequest(_)) {
+                    f.store(true, SeqCst);
+                }
+            }
+        });
+        let mut frame = tokio::time::interval(Duration::from_micros(1_000_000 / FPS));
+        frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let mut shown = 0;
+        let reason = loop {
+            tokio::select! {
+                _ = frame.tick() => {
+                    if moving.load(SeqCst) {
+                        screen.fetch_add(1, SeqCst);
+                    }
+                    if odd.swap(false, SeqCst) {
+                        // An envelope with only a version: what an unknown message decodes to.
+                        send.write_all(&[0, 0, 0, 2, 0x08, 0x01]).await.unwrap();
+                    }
+                    let now = screen.load(SeqCst);
+                    // Like the encoder: a still screen gives no frames, unless a keyframe is wanted.
+                    let key = force.swap(false, SeqCst);
+                    if now == shown && !key {
+                        continue;
+                    }
+                    shown = now;
+                    let mut data = vec![0u8; if key { 150_000 } else { bytes.load(SeqCst) as usize }];
+                    data[..4].copy_from_slice(&now.to_be_bytes());
+                    keys.fetch_add(key as u64, SeqCst);
+                    let f = EncodedFrame { data, keyframe: key, codec: Codec::Hevc, capture_us: 0, encode_done_us: 0 };
+                    match out.offer(&f, adapt.bps()) {
+                        Ok(r) => if r.ask_keyframe { force.store(true, SeqCst) },
+                        Err(e) => break e.to_string(),
+                    }
+                }
+                _ = tick.tick() => {
+                    let p = conn.stats().path;
+                    let s = PathSample {
+                        queued_bytes: out.sender.queued_bytes(),
+                        rtt_ms: p.rtt.as_secs_f64() * 1e3,
+                        min_rtt_ms: p.min_rtt.as_secs_f64() * 1e3,
+                        sent_packets: p.sent_packets - last.sent_packets,
+                        lost_packets: p.lost_packets - last.lost_packets,
+                    };
+                    last = p;
+                    if let Some(f) = adapt.on_path(t0.elapsed().as_millis() as u64, s).and_then(|c| c.fec) {
+                        out.sender.set_fec_percent(f);
+                    }
+                    let mut tr = trace.lock().unwrap();
+                    if tr.len() >= 40 { tr.remove(0); }
+                    tr.push(format!("{:5} ms: screen {} keys {} queue {} KB skipping {} cwnd {} KB rtt {:.1} sent {} lost {} rate {:.0} M", t0.elapsed().as_millis(), screen.load(SeqCst),
+                        keys.load(SeqCst), out.sender.queued_bytes() >> 10, out.gate.skipping(), p.cwnd >> 10, p.rtt.as_secs_f64() * 1e3, s.sent_packets, s.lost_packets, adapt.bps() as f64 / 1e6));
+                    drop(tr);
+                    if out.tick(adapt.bps()) { force.store(true, SeqCst) }
+                }
+                _ = tokio::time::sleep_until(out.repeat_at().unwrap_or_else(Instant::now).into()), if out.repeat_at().is_some() => out.repeat(),
+                e = conn.closed() => break e.to_string(),
+            }
+        };
+        *ended.lock().unwrap() = Some(reason);
+    });
+    h
+}
+
+// ---- the device --------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Seen {
+    screen: u32,
+    frames: u64,
+    stalls: Vec<bool>,
+    closed: Option<String>,
+}
+
+struct Device(Arc<Mutex<Seen>>);
+
+impl Handler for Device {
+    fn frame(&mut self, f: Frame<'_>) {
+        let mut s = self.0.lock().unwrap();
+        s.screen = u32::from_be_bytes(f.data[..4].try_into().unwrap());
+        s.frames += 1;
+    }
+    fn event(&mut self, e: Event<'_>) {
+        let mut s = self.0.lock().unwrap();
+        match e {
+            Event::Stalled(on) => s.stalls.push(on),
+            Event::Closed { reason, .. } => s.closed = Some(reason),
+            _ => {}
+        }
+    }
+}
+
+fn connect(addr: impl ToString) -> (Session, Arc<Mutex<Seen>>) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let cfg = Config { addr: addr.to_string(), display: 0, device_name: "test".into(), os: "test".into(), loss: None, mode: Mode::default(), identity: None, pin: None };
+    (Session::start(cfg, Device(seen.clone())), seen)
+}
+
+async fn wait(what: &str, limit: Duration, mut ok: impl FnMut() -> bool) -> Duration {
+    let t = Instant::now();
+    while !ok() {
+        assert!(t.elapsed() < limit, "{what}: not within {limit:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    t.elapsed()
+}
+
+struct Rig {
+    host: FakeHost,
+    relay: Relay,
+    session: Session,
+    seen: Arc<Mutex<Seen>>,
+}
+
+async fn rig(link: Link) -> Rig {
+    let host = host();
+    let relay = relay(host.addr, link).await;
+    let (session, seen) = connect(relay.addr);
+    let s = seen.clone();
+    wait("the first picture", Duration::from_secs(6), || s.lock().unwrap().screen == 1).await;
+    Rig { host, relay, session, seen }
+}
+
+impl Rig {
+    async fn moves_for(&self, d: Duration) {
+        self.host.moving.store(true, SeqCst);
+        tokio::time::sleep(d).await;
+        self.host.moving.store(false, SeqCst);
+    }
+
+    /// The device shows what is on the screen.
+    async fn up_to_date(&self, limit: Duration) -> Duration {
+        let (keys, t) = (self.host.keyframes.load(SeqCst), Instant::now());
+        while self.seen.lock().unwrap().screen != self.host.screen.load(SeqCst) {
+            if t.elapsed() > limit {
+                println!("stuck: device shows {}, screen {}, {} keyframes sent meanwhile", self.seen.lock().unwrap().screen, self.host.screen.load(SeqCst), self.host.keyframes.load(SeqCst) - keys);
+                println!("{}", self.host.trace.lock().unwrap().join("\n"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        wait("the device showing the current screen", limit, || self.seen.lock().unwrap().screen == self.host.screen.load(SeqCst)).await
+    }
+
+    fn closed(&self) -> Option<String> {
+        self.seen.lock().unwrap().closed.clone()
+    }
+
+    async fn stop(self) {
+        tokio::task::spawn_blocking(move || self.session.stop()).await.unwrap();
+    }
+}
+
+const WIFI: Link = Link { loss_pct: 0.0, burst: 1.0, delay_ms: 2, jitter_ms: 1, mbps: 0.0 };
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_over_bad_wifi_always_ends_on_the_right_picture() {
+    let r = rig(Link { loss_pct: 10.0, burst: 12.0, ..WIFI }).await;
+    r.host.frame_bytes.store(3_000, SeqCst); // a letter appears
+    let mut took = vec![];
+    for _ in 0..60 {
+        r.host.screen.fetch_add(1, SeqCst);
+        took.push(r.up_to_date(Duration::from_secs(4)).await.as_millis());
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    took.sort();
+    println!("letters shown after (ms): {took:?}");
+    assert!(took[took.len() * 9 / 10] < 700, "nine in ten letters repair themselves without a keyframe");
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn motion_over_lossy_wifi_then_still() {
+    let r = rig(Link { loss_pct: 5.0, burst: 8.0, jitter_ms: 6, ..WIFI }).await;
+    for _ in 0..8 {
+        r.moves_for(Duration::from_millis(500)).await;
+        println!("still picture right after {:?}", r.up_to_date(Duration::from_secs(4)).await);
+    }
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_too_slow_for_the_stream_still_ends_on_the_right_picture() {
+    let r = rig(Link { mbps: 12.0, delay_ms: 15, ..WIFI }).await;
+    r.host.frame_bytes.store(80_000, SeqCst); // 38 Mbit/s into 12
+    for _ in 0..3 {
+        r.moves_for(Duration::from_millis(1500)).await;
+        let t = r.up_to_date(Duration::from_secs(4)).await;
+        println!("caught up in {t:?}");
+    }
+    assert_eq!(r.closed(), None);
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_blackout_is_announced_and_survived() {
+    let r = rig(WIFI).await;
+    r.relay.down.store(true, SeqCst);
+    r.moves_for(Duration::from_millis(1000)).await;
+    let s = r.seen.clone();
+    wait("the stall notice", Duration::from_secs(4), || s.lock().unwrap().stalls == [true]).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    r.relay.down.store(false, SeqCst);
+    let t = r.up_to_date(Duration::from_secs(4)).await;
+    println!("back after {t:?}");
+    wait("the all-clear", Duration::from_secs(2), || s.lock().unwrap().stalls == [true, false]).await;
+    assert_eq!(r.closed(), None);
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_blackout_ends_the_session_on_both_sides() {
+    let r = rig(WIFI).await;
+    r.relay.down.store(true, SeqCst);
+    wait("the device giving up", Duration::from_secs(14), || r.closed().is_some()).await;
+    let ended = r.host.ended.clone();
+    wait("the host giving up", Duration::from_secs(4), || ended.lock().unwrap().is_some()).await;
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_address_mid_session_carries_on() {
+    let r = rig(WIFI).await;
+    for _ in 0..3 {
+        r.relay.moves.fetch_add(1, SeqCst);
+        r.moves_for(Duration::from_millis(700)).await;
+        r.up_to_date(Duration::from_secs(3)).await;
+    }
+    assert_eq!(r.closed(), None);
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_from_a_newer_host_is_ignored() {
+    let r = rig(WIFI).await;
+    r.host.odd_message.store(true, SeqCst);
+    r.moves_for(Duration::from_millis(500)).await;
+    r.up_to_date(Duration::from_secs(1)).await;
+    assert_eq!(r.closed(), None);
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_still_screen_costs_nothing() {
+    let r = rig(WIFI).await;
+    r.moves_for(Duration::from_millis(500)).await;
+    r.up_to_date(Duration::from_secs(1)).await;
+    let (keys, frames) = (r.host.keyframes.load(SeqCst), r.seen.lock().unwrap().frames);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(r.host.keyframes.load(SeqCst), keys, "no keyframes asked for");
+    assert_eq!(r.seen.lock().unwrap().frames, frames, "repeats are not shown twice");
+    r.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_whose_first_address_is_dead_still_connects() {
+    // "localhost" resolves to ::1 first on many systems; the stand-in host listens on IPv4 only.
+    let h = host();
+    let (session, seen) = connect(format!("localhost:{}", h.addr.port()));
+    wait("the first picture", Duration::from_secs(5), || seen.lock().unwrap().screen == 1).await;
+    tokio::task::spawn_blocking(move || session.stop()).await.unwrap();
+}
