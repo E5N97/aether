@@ -12,6 +12,7 @@
 - Siri and Shortcuts: "Connect to Studio PC in Aether", and wake a computer without opening the app.
 - Settings ▸ Connect When Aether Opens goes straight to the computer used last.
 - When something goes wrong the app says what happened and what to do. A dropped session reconnects after 1 second, then less often, and at once when you come back to the app.
+- No more crackle in the sound on Wi-Fi: the app keeps as much sound in reserve as the network needs, up to 100 ms, and little on a steady one.
 - A short notice while the connection is interrupted. The screen stays on during a session.
 - Held keys on a hardware keyboard repeat, and nothing stays pressed when another window takes over.
 - Waking a computer can be cancelled, and says so if it did not work. Text written for sending is kept until it is sent.
