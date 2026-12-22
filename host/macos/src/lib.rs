@@ -42,6 +42,10 @@ mod ffi {
         pub fn aether_mac_text_editable() -> bool;
         pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
         pub fn aether_mac_vd_destroy();
+        pub fn aether_mac_announce(name: *const c_char, port: u16, addresses: *const c_char);
+        pub fn aether_mac_speakers_mute() -> u32;
+        pub fn aether_mac_speakers_unmute(id: u32) -> bool;
+        pub fn aether_mac_tray_mute(on: bool);
         pub fn aether_mac_app_run();
         pub fn aether_mac_tray_create(addresses: *const c_char, scale: u32, on_action: extern "C" fn(i32), on_remove: extern "C" fn(*const c_char));
         pub fn aether_mac_tray_addresses(text: *const c_char);
@@ -57,6 +61,18 @@ pub mod amf {
     pub enum Codec {
         H264,
         Hevc,
+    }
+}
+
+pub mod announce {
+    //! Bonjour, so devices on the local network can offer this Mac (`native/Announce.swift`).
+    use std::ffi::CString;
+    pub fn set(name: &str, port: u16, addresses: &str) {
+        let (Ok(n), Ok(a)) = (CString::new(name), CString::new(addresses)) else { return };
+        unsafe { super::ffi::aether_mac_announce(n.as_ptr(), port, a.as_ptr()) };
+    }
+    pub fn stop() {
+        set("", 0, "");
     }
 }
 
@@ -347,7 +363,42 @@ pub mod audio {
         }
     }
 
-    pub fn recover() {}
+    /// The output muted for this session ("Silence Speakers While Connected"); 0: none.
+    static MUTED: Mutex<u32> = Mutex::new(0);
+
+    fn muted_file() -> std::path::PathBuf {
+        crate::paths::data_dir().join("speakers-muted.txt")
+    }
+
+    fn silence() {
+        let mut m = MUTED.lock().unwrap();
+        // Written first: after a crash the next start turns the sound back on.
+        if *m != 0 || std::fs::write(muted_file(), "").is_err() {
+            return;
+        }
+        *m = unsafe { super::ffi::aether_mac_speakers_mute() };
+        let _ = if *m == 0 { std::fs::remove_file(muted_file()) } else { std::fs::write(muted_file(), m.to_string()) };
+        if *m != 0 {
+            println!("  audio: the Mac's speakers are silent while the device is connected");
+        }
+    }
+
+    fn unsilence() {
+        let mut m = MUTED.lock().unwrap();
+        if *m != 0 && unsafe { super::ffi::aether_mac_speakers_unmute(*m) } {
+            let _ = std::fs::remove_file(muted_file());
+        }
+        *m = 0;
+    }
+
+    /// Turn the speakers back on after a session that never ended (crash, power).
+    pub fn recover() {
+        let Ok(id) = std::fs::read_to_string(muted_file()) else { return };
+        if let Ok(id) = id.trim().parse::<u32>() {
+            unsafe { super::ffi::aether_mac_speakers_unmute(id) };
+        }
+        let _ = std::fs::remove_file(muted_file());
+    }
 
     pub struct AudioCapture {
         pub description: String,
@@ -356,6 +407,9 @@ pub mod audio {
     impl AudioCapture {
         pub fn start(sink: FrameSink) -> anyhow::Result<AudioCapture> {
             *SINK.lock().unwrap() = Some((sink, Vec::with_capacity(FRAME_LEN * 4)));
+            if crate::config::Config::load().mute_speakers {
+                silence();
+            }
             Ok(AudioCapture { description: "system audio (ScreenCaptureKit), 48 kHz stereo".into() })
         }
     }
@@ -363,6 +417,7 @@ pub mod audio {
     impl Drop for AudioCapture {
         fn drop(&mut self) {
             *SINK.lock().unwrap() = None;
+            unsilence();
         }
     }
 }
@@ -702,6 +757,12 @@ pub mod tray {
                 println!("picture: {scale}% of the display's pixels");
                 f(Action::Disconnect);
             }
+            // Silence Speakers While Connected (from the next connection).
+            6 => {
+                if let Ok(cfg) = crate::config::Config::update(|c| c.mute_speakers = !c.mute_speakers) {
+                    unsafe { super::ffi::aether_mac_tray_mute(cfg.mute_speakers) };
+                }
+            }
             // The menu is opening: who is paired.
             5 => {
                 let list: Vec<String> = crate::pairing::Allowlist::host()
@@ -750,8 +811,11 @@ pub mod tray {
         pub fn spawn(addresses: Vec<String>, _service_host: bool, on: impl Fn(Action) + Send + Sync + 'static) -> Tray {
             let _ = ON_ACTION.set(Box::new(on));
             let list = c(&addresses.join("\n"));
-            let scale = crate::config::Config::load().stream_scale;
-            unsafe { super::ffi::aether_mac_tray_create(list.as_ptr(), scale, on_action, on_remove) };
+            let cfg = crate::config::Config::load();
+            unsafe {
+                super::ffi::aether_mac_tray_create(list.as_ptr(), cfg.stream_scale, on_action, on_remove);
+                super::ffi::aether_mac_tray_mute(cfg.mute_speakers);
+            }
             Tray
         }
         pub fn set_addresses(&self, addresses: Vec<String>) {

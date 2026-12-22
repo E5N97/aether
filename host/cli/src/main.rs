@@ -550,10 +550,28 @@ impl Host {
     /// take the icon away, before the process exits.
     async fn shutdown(&self, reason: &str) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        host_platform::announce::stop();
         self.cancel_current(reason);
         let _ = tokio::time::timeout(Duration::from_secs(8), self.pipeline.lock()).await;
         tray::remove();
     }
+}
+
+/// The addresses to announce on the local network (IPv4 first), with the port unless it is the
+/// usual one. As many as fit in the announcement's 255 bytes.
+fn local_addresses(all: &[addrs::HostAddr], port: u16) -> String {
+    let mut out = String::new();
+    for a in all.iter().filter(|a| a.kind == addrs::Kind::Lan) {
+        let ip = if port == 9777 { a.ip.to_string() } else { format!("{}:{port}", addrs::display(&a.ip)) };
+        if out.len() + ip.len() + 1 > 240 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(&ip);
+    }
+    out
 }
 
 /// Bind the port, retrying for a few seconds: a host that is restarting, or that the service is
@@ -639,10 +657,22 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
     // The menu shows where devices can reach this computer: networks come and go.
     {
         let tray = host.tray.clone();
+        let open = !bind.ip().is_loopback();
         tokio::spawn(async move {
+            // Devices on the local network are told where it is, too.
+            let mut said = String::new();
+            let mut announce = move |list: &[addrs::HostAddr]| {
+                let now = local_addresses(list, bind.port());
+                if open && now != said {
+                    if now.is_empty() { host_platform::announce::stop() } else { host_platform::announce::set(&host_name(), bind.port(), &now) }
+                    said = now;
+                }
+            };
+            announce(&all);
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Ok(now) = tokio::task::spawn_blocking(addrs::list).await else { continue };
+                announce(&now);
                 if !now.is_empty() {
                     tray.set_addresses(now.iter().map(|a| a.ip.to_string()).collect());
                 }

@@ -382,10 +382,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
 nonisolated(unsafe) var current: Capture?
 let control = NSLock()
 
+private final class ResultBox<T>: @unchecked Sendable { var result: Result<T, Error>? }
+
 /// Wait for an async call from a synchronous C entry point.
 func blocking<T>(_ f: @escaping @Sendable () async throws -> T) throws -> T {
-    final class Box: @unchecked Sendable { var result: Result<T, Error>? }
-    let sem = DispatchSemaphore(value: 0), box = Box()
+    let sem = DispatchSemaphore(value: 0), box = ResultBox<T>()
     Task.detached(priority: .userInitiated) {
         do { box.result = .success(try await f()) } catch { box.result = .failure(error) }
         sem.signal()

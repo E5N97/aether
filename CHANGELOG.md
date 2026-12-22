@@ -7,6 +7,28 @@
 - When the network goes quiet the device knows within a second, and the stream is back about a second after the network is.
 - Every known address of a computer is tried when connecting, and cancelling is immediate.
 
+### iPad / iPhone app
+- Computers on your network that run Aether show up by themselves: tap Add instead of typing an address.
+- Siri and Shortcuts: "Connect to Studio PC in Aether", and wake a computer without opening the app.
+- Settings ▸ Connect When Aether Opens goes straight to the computer used last.
+- When something goes wrong the app says what happened and what to do. A dropped session reconnects after 1 second, then less often, and at once when you come back to the app.
+- A short notice while the connection is interrupted. The screen stays on during a session.
+- Held keys on a hardware keyboard repeat, and nothing stays pressed when another window takes over.
+- Waking a computer can be cancelled, and says so if it did not work. Text written for sending is kept until it is sent.
+- Touch, Pointer Speed, Share Clipboard and Renderer are in Settings, so also on iPhone.
+- The shortcut wheel is easier to pull out, and cards are easier to read and fit an iPhone held sideways.
+
+### Both hosts
+- Announce this computer on the local network (its name, system and local addresses), so the app can offer it. A new device still needs approval.
+
+### macOS host
+- Asks for Screen Recording and Accessibility when they are missing; the menu shows what is still needed.
+- Menu: paired devices (choose one to remove it), and silence the speakers while a device is connected.
+- When macOS stops the screen capture the session reconnects instead of showing a still picture.
+- Looking for the Mac from the app no longer wakes its screen. The pairing box closes when the device gives up.
+- Caps Lock and middle-button drags work, held keys repeat, and double taps are easier.
+- Copying cells or files no longer sends a picture of them.
+
 ### Windows host
 - Keeps streaming through a change of resolution, a new sound output (headphones), sleep and a display driver restart.
 - Displays turned to portrait are streamed upright.

@@ -46,6 +46,7 @@ public func aether_mac_app_run() {
     let sharp = NSMenuItem(title: "Sharp (full Retina)", action: #selector(onSharp), keyEquivalent: "")
     let balanced = NSMenuItem(title: "Balanced (75%, lower latency)", action: #selector(onBalanced), keyEquivalent: "")
     let devices = NSMenuItem(title: "Paired Devices", action: nil, keyEquivalent: "")
+    let mute = NSMenuItem(title: "Silence Speakers While Connected", action: #selector(onMute), keyEquivalent: "")
     let onAction: ActionCallback
     let onRemove: RemoveCallback
     private var addressItems: [NSMenuItem] = []
@@ -87,6 +88,8 @@ public func aether_mac_app_run() {
         picture.submenu = sub
         menu.addItem(picture)
         setScale(scale)
+        mute.target = self
+        menu.addItem(mute)
         let login = NSMenuItem(title: "Start at Login", action: #selector(onLogin(_:)), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -187,6 +190,7 @@ public func aether_mac_app_run() {
     @objc func onDisconnect() { onAction(1) }
     @objc func onSharp() { setScale(100); onAction(3) }
     @objc func onBalanced() { setScale(75); onAction(4) }
+    @objc func onMute() { onAction(6) }
     @objc func onQuit() { onAction(2) }
 }
 
@@ -201,6 +205,11 @@ public func aether_mac_tray_create(_ addresses: UnsafePointer<CChar>?, _ scale: 
         // A new install, or macOS forgot: ask now, not when a device meets a black screen.
         for p in Permission.allCases where !p.isGranted { p.ask() }
     }
+}
+
+@_cdecl("aether_mac_tray_mute")
+public func aether_mac_tray_mute(_ on: Bool) {
+    onMain { StatusMenu.shared?.mute.state = on ? .on : .off }
 }
 
 @_cdecl("aether_mac_tray_addresses")

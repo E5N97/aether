@@ -298,7 +298,7 @@ final class Injector: @unchecked Sendable {
 
 /// The Mac's Caps Lock, light included.
 enum CapsLock {
-    nonisolated(unsafe) private static let connection: io_connect_t = {
+    private static let connection: io_connect_t = {
         var c: io_connect_t = 0
         let s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
         guard s != 0 else { return 0 }
