@@ -9,12 +9,15 @@ OUT="${1:-/Applications}"
 APP="$OUT/Aether Host.app"
 BIN="../../../target/release/aether-host"
 [ -x "$BIN" ] || { echo "build aether-host first: cargo build --release -p aether-host"; exit 1; }
-ID=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')
+# SIGN_ID=- signs without an identity (make-dmg.sh): an Apple Development certificate puts its
+# owner's email address into everything it signs.
+ID="${SIGN_ID:-$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')}"
 [ -n "$ID" ] || { echo "no Apple Development certificate"; exit 1; }
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp Info.plist "$APP/Contents/Info.plist"
 cp "$BIN" "$APP/Contents/MacOS/AetherHost"
+strip -S "$APP/Contents/MacOS/AetherHost"   # debug entries: paths in the builder's home folder
 # Icons: the app's (Finder, Settings) from the app art; the menu bar's from the Windows tray icons.
 RES="$APP/Contents/Resources"
 mkdir -p "$RES"

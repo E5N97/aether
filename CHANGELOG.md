@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.13 (2026-12-22)
 
 ### iPad / iPhone app
 - On-screen keyboard, with a row of the keys it lacks: esc, tab, Ctrl/Alt/Win/Shift (⌃⌥⌘⇧ on a Mac) that wait for the next key, arrows, F1–F12. Or write or dictate a whole text first, then send it.

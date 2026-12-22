@@ -5,7 +5,11 @@ param([string]$TargetDir = 'target')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 Push-Location $root
+$flags = $env:RUSTFLAGS
 try {
+    # Panic messages name source files: leave the builder's home folder out of the published exe.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    if ($cargoHome -notmatch ' ') { $env:RUSTFLAGS = "$flags --remap-path-prefix=$cargoHome=cargo".Trim() }
     cargo build --release -p aether-host --target-dir $TargetDir
     if ($LASTEXITCODE) { throw 'building aether-host failed' }
     $env:AETHER_HOST_EXE = (Resolve-Path (Join-Path $TargetDir 'release\aether-host.exe')).Path
@@ -18,6 +22,7 @@ try {
     $mb = [math]::Round((Get-Item $out).Length / 1MB, 1)
     Write-Host "Built $out ($mb MB)"
 } finally {
+    $env:RUSTFLAGS = $flags
     Remove-Item Env:\AETHER_HOST_EXE -ErrorAction SilentlyContinue
     Pop-Location
 }
