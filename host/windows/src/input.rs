@@ -112,6 +112,13 @@ fn scancode(usage: u32) -> Option<(u16, bool)> {
         0x63 => (0x53, false),
         0x64 => (0x56, false),
         0x65 => (0x5D, true), // Menu
+        // Brazilian and Japanese keyboards.
+        0x85 => (0x7E, false), // keypad . (ABNT)
+        0x87 => (0x73, false), // / ? (ABNT), ro (Japanese)
+        0x88 => (0x70, false), // kana
+        0x89 => (0x7D, false), // yen
+        0x8A => (0x79, false), // henkan
+        0x8B => (0x7B, false), // muhenkan
         0x68..=0x73 => (F13_24[(usage - 0x68) as usize], false),
         0xE0 => (0x1D, false),
         0xE1 => (0x2A, false),

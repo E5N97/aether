@@ -127,6 +127,25 @@ fn quote(a: &str) -> String {
     if a.is_empty() || a.contains([' ', '\t', '"']) { format!("\"{}\"", a.replace('"', "\\\"")) } else { a.to_string() }
 }
 
+/// The options after `--` in the service's command line, as written there.
+fn options(cmd: &str) -> Option<String> {
+    let (_, o) = cmd.split_once(" service run -- ")?;
+    Some(o.trim().to_string())
+}
+
+/// The installed service's command line.
+fn command_line() -> Option<String> {
+    let s = open(SERVICE_QUERY_CONFIG).ok()?;
+    let mut need = 0u32;
+    unsafe {
+        let _ = QueryServiceConfigW(s.0, None, 0, &mut need);
+        let mut buf = vec![0u64; (need as usize).div_ceil(8)]; // aligned for the struct
+        let c = buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
+        QueryServiceConfigW(s.0, Some(c), need, &mut need).ok()?;
+        (*c).lpBinaryPathName.to_string().ok()
+    }
+}
+
 /// Install (or update) and start the service. `serve_args` are passed to `aether-host serve`
 /// (e.g. `--bind 127.0.0.1:9791`). Needs administrator rights.
 pub fn install(serve_args: &[String]) -> Result<(), String> {
@@ -147,6 +166,12 @@ pub fn install(serve_args: &[String]) -> Result<(), String> {
         let _ = crate::config::Config::update(|c| c.installed_from = Some(src.to_string_lossy().into_owned()));
     }
     let mut cmd = format!("\"{}\" service run", dst.display());
+    // An update (the installer passes no options) keeps the ones the service was set up with.
+    let kept = if serve_args.is_empty() { command_line().as_deref().and_then(options).unwrap_or_default() } else { String::new() };
+    if !kept.is_empty() {
+        cmd.push_str(" -- ");
+        cmd.push_str(&kept);
+    }
     if !serve_args.is_empty() {
         cmd.push_str(" --");
         for a in serve_args {

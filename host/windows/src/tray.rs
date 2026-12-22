@@ -126,6 +126,15 @@ impl Tray {
         i.dirty = true;
     }
 
+    /// The addresses changed: another network, Tailscale turned on or off.
+    pub fn set_addresses(&self, addresses: Vec<String>) {
+        let mut i = self.0.inner.lock().unwrap();
+        if i.addresses != addresses {
+            i.addresses = addresses;
+            i.dirty = true;
+        }
+    }
+
     /// A notification balloon (for example a device asking to pair).
     pub fn toast(&self, title: &str, body: &str) {
         let mut i = self.0.inner.lock().unwrap();
@@ -666,14 +675,78 @@ pub fn log_to_file(path: &std::path::Path) -> bool {
     }
     let _ = std::fs::rename(path, path.with_extension("prev.log"));
     let Ok(file) = std::fs::File::create(path) else { return false };
+    // Through a pipe: `println!` ends the whole host when it can't write, so a full disk must
+    // only cost log lines. It also keeps the log from growing without end.
+    let Ok((reader, writer)) = std::io::pipe() else { return false };
+    let own = path.to_path_buf();
+    let spawned = std::thread::Builder::new().name("aether-log".into()).spawn(move || keep_log(reader, file, &own, LOG_LIMIT));
+    if spawned.is_err() {
+        return false;
+    }
     unsafe {
         let _ = FreeConsole();
-        let h = HANDLE(file.as_raw_handle());
+        let h = HANDLE(writer.as_raw_handle());
         let _ = SetStdHandle(STD_OUTPUT_HANDLE, h);
         let _ = SetStdHandle(STD_ERROR_HANDLE, h);
     }
-    std::mem::forget(file); // the std handles now own it for the life of the process
+    std::mem::forget(writer); // the std handles now own it for the life of the process
+    // A crash ends the process before the pipe is read: write that one straight to the file.
+    let crash = path.to_path_buf();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&crash) {
+            let _ = writeln!(f, "{info}\n{}", std::backtrace::Backtrace::force_capture());
+        }
+    }));
     true
+}
+
+const LOG_LIMIT: u64 = 16 << 20;
+
+/// Copy what the host prints into its log, starting a new one at `limit` (the full one is kept as
+/// `.prev.log`). Never stops reading: a pipe nobody empties would block whoever prints.
+fn keep_log(mut from: impl std::io::Read, mut file: std::fs::File, path: &std::path::Path, limit: u64) {
+    use std::io::Write;
+    let mut buf = [0u8; 8192];
+    let mut size = 0u64;
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        if size + n as u64 > limit {
+            let _ = file.flush();
+            // Windows renames an open file that was opened with sharing, as std does.
+            let _ = std::fs::rename(path, path.with_extension("prev.log"));
+            if let Ok(f) = std::fs::File::create(path) {
+                file = f;
+            }
+            size = 0;
+        }
+        if file.write_all(&buf[..n]).is_ok() {
+            size += n as u64;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_log_starts_again_when_full() {
+        let dir = std::env::temp_dir().join(format!("aether-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("host.log");
+        let file = std::fs::File::create(&path).unwrap();
+        let text: Vec<u8> = (0..5000).flat_map(|i| format!("line {i:05}\n").into_bytes()).collect();
+        super::keep_log(&text[..], file, &path, 20_000);
+        let now = std::fs::read(&path).unwrap();
+        let prev = std::fs::read(path.with_extension("prev.log")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(now.len() <= 20_000 && prev.len() <= 20_000 && !now.is_empty(), "{} and {}", now.len(), prev.len());
+        assert!(text.ends_with(&[prev, now].concat()), "lines were lost or mixed up at the change");
+    }
 }
 
 /// Error dialog for tray mode, where there is no console to print to.

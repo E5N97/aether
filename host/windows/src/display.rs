@@ -93,6 +93,11 @@ pub fn list() -> Result<Vec<DisplayInfo>> {
     Ok(out)
 }
 
+/// The same as [`list`] (on the Mac this one does not wake a sleeping screen).
+pub fn peek() -> Result<Vec<DisplayInfo>> {
+    list()
+}
+
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,

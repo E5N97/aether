@@ -337,11 +337,12 @@ impl VirtualDisplay {
 
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
-        if let Err(e) = self.saved.apply(false) {
-            eprintln!("restoring displays: {e:#}");
-            extend_all();
-        }
+        let restored = self.saved.apply(false);
         let _ = self.driver.command("DESTROYMONITOR");
+        if let Err(e) = restored {
+            eprintln!("restoring displays: {e:#}");
+            settle(Some(&self.saved));
+        }
         if let Some(n) = self.naming.take() {
             n.restore(&self.driver);
         }
@@ -485,6 +486,24 @@ fn name_monitor(driver: &mut Driver, device: &str, width: u32, height: u32) -> R
     Ok(naming)
 }
 
+/// The saved layout would not go back on (a monitor was unplugged meanwhile, say). With the virtual
+/// display gone Windows usually brings the desktop back by itself, as the user had it; turning every
+/// monitor on, even ones they keep off, is only for when that leaves no picture at all.
+fn settle(saved: Option<&Layout>) {
+    std::thread::sleep(Duration::from_millis(500));
+    if saved.is_some_and(|l| l.apply(false).is_ok()) {
+        return;
+    }
+    for _ in 0..10 {
+        if display::list().is_ok_and(|l| !l.is_empty()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    eprintln!("no display is on: turning them all on");
+    extend_all();
+}
+
 fn extend_all() {
     unsafe {
         let _ = SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
@@ -507,7 +526,7 @@ pub fn recover() {
     }
     match Layout::from_bytes(&bytes) {
         Some(l) if l.apply(false).is_ok() => {}
-        _ => extend_all(),
+        l => settle(l.as_ref()),
     }
     let _ = std::fs::remove_file(f);
     recover_naming();

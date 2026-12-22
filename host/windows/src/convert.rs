@@ -23,6 +23,8 @@ pub struct Converter {
     height: u32,
     /// Size of the desktop image now: a game or the user can change the display's mode mid-session.
     source: (u32, u32),
+    /// How the display is turned (Windows hands over the picture as the panel scans it).
+    rotation: DXGI_MODE_ROTATION,
 }
 
 impl Converter {
@@ -93,8 +95,27 @@ impl Converter {
                 width,
                 height,
                 source: (width, height),
+                rotation: DXGI_MODE_ROTATION_IDENTITY,
             })
         }
+    }
+
+    /// Turn the picture upright for a portrait or upside-down display. Does nothing (and costs
+    /// nothing) while the display is the ordinary way up.
+    pub fn set_rotation(&mut self, r: DXGI_MODE_ROTATION) {
+        let r = if r == DXGI_MODE_ROTATION_UNSPECIFIED { DXGI_MODE_ROTATION_IDENTITY } else { r };
+        if r == self.rotation {
+            return;
+        }
+        self.rotation = r;
+        let turn = match r {
+            DXGI_MODE_ROTATION_ROTATE90 => D3D11_VIDEO_PROCESSOR_ROTATION_90,
+            DXGI_MODE_ROTATION_ROTATE180 => D3D11_VIDEO_PROCESSOR_ROTATION_180,
+            DXGI_MODE_ROTATION_ROTATE270 => D3D11_VIDEO_PROCESSOR_ROTATION_270,
+            _ => D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY,
+        };
+        eprintln!("capture: the display is turned {}°", turn.0 * 90);
+        unsafe { self.vctx.VideoProcessorSetStreamRotation(&self.vp, 0, turn != D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, turn) };
     }
 
     fn input_view(&self, tex: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
@@ -174,5 +195,66 @@ impl Converter {
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+
+    /// One frame through the GPU: a 256×128 picture whose top-left quarter is white must come out
+    /// 128×256 with the white where a panel turned a quarter clockwise shows it, the top right.
+    #[test]
+    fn a_turned_display_comes_out_upright() {
+        unsafe {
+            let (mut device, mut ctx) = (None, None);
+            let made = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx));
+            if made.is_err() {
+                eprintln!("no GPU here: not tested");
+                return;
+            }
+            let (device, ctx): (ID3D11Device, ID3D11DeviceContext) = (device.unwrap(), ctx.unwrap());
+            let (w, h) = (256usize, 128usize);
+            let mut px = vec![0xFF00_0000u32; w * h];
+            for y in 0..h / 2 {
+                px[y * w..y * w + w / 2].fill(0xFFFF_FFFF);
+            }
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w as u32,
+                Height: h as u32,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let init = D3D11_SUBRESOURCE_DATA { pSysMem: px.as_ptr() as *const _, SysMemPitch: (w * 4) as u32, SysMemSlicePitch: 0 };
+            let mut src = None;
+            device.CreateTexture2D(&desc, Some(&init), Some(&mut src)).unwrap();
+            let mut c = Converter::new(&device, &ctx, h as u32, w as u32, 60, 1).unwrap();
+            c.set_rotation(DXGI_MODE_ROTATION_ROTATE90);
+            let out = c.convert(&src.unwrap()).unwrap();
+
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            out.GetDesc(&mut d);
+            d.Usage = D3D11_USAGE_STAGING;
+            d.BindFlags = 0;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut read = None;
+            device.CreateTexture2D(&d, None, Some(&mut read)).unwrap();
+            let read = read.unwrap();
+            ctx.CopyResource(&read, &out);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            let y = |x: usize, y: usize| *(m.pData as *const u8).add(y * m.RowPitch as usize + x);
+            let got = [y(32, 64), y(96, 64), y(32, 192), y(96, 192)];
+            ctx.Unmap(&read, 0);
+            assert!(got[1] > 200 && [got[0], got[2], got[3]].iter().all(|&v| v < 40), "brightness top left, top right, bottom left, bottom right: {got:?}");
+        }
     }
 }

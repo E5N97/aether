@@ -135,6 +135,11 @@ pub mod display {
         }
         Ok(v)
     }
+
+    /// The same as [`list`]: for devices only looking whether this Mac is there.
+    pub fn peek() -> anyhow::Result<Vec<DisplayInfo>> {
+        list()
+    }
 }
 
 pub mod pipeline {
@@ -606,7 +611,7 @@ pub mod service {
     pub fn install(_serve_args: &[String]) -> Result<(), String> {
         Err("no service on the Mac".into())
     }
-    pub fn uninstall() -> Result<(), String> {
+    pub fn uninstall(_keep_exe: bool) -> Result<(), String> {
         Err("no service on the Mac".into())
     }
     pub fn run_dispatcher(_child_args: Vec<String>) -> Result<(), String> {
@@ -698,6 +703,8 @@ pub mod tray {
             let t = c(&text);
             unsafe { super::ffi::aether_mac_tray_status(t.as_ptr(), on) };
         }
+        /// Shown in the menu from the next start.
+        pub fn set_addresses(&self, _addresses: Vec<String>) {}
         pub fn toast(&self, title: &str, body: &str) {
             println!("{title}: {body}");
         }

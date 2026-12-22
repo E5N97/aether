@@ -635,6 +635,19 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
             let _ = act_tx.send(tray::Action::Quit);
         });
     }
+    // The menu shows where devices can reach this computer: networks come and go.
+    {
+        let tray = host.tray.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Ok(now) = tokio::task::spawn_blocking(addrs::list).await else { continue };
+                if !now.is_empty() {
+                    tray.set_addresses(now.iter().map(|a| a.ip.to_string()).collect());
+                }
+            }
+        });
+    }
     // Every connection gets its own task, so online checks are answered even mid-stream.
     loop {
         tokio::select! {
@@ -660,17 +673,17 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
 async fn tray_action(host: &Arc<Host>, a: tray::Action) {
     use tray::Action;
     match a {
-        Action::Disconnect => host.cancel_current("disconnected from the PC's tray menu"),
+        Action::Disconnect => host.cancel_current(&format!("disconnected from the {COMPUTER}'s menu")),
         Action::Unpaired(fp) => {
             if let Some(c) = host.current.lock().unwrap().as_ref() {
                 if c.device.is_some_and(|d| transport::fingerprint_hex(&d) == fp) {
-                    c.cancel("this device was removed from the PC's paired devices");
+                    c.cancel(&format!("this device was removed from the {COMPUTER}'s paired devices"));
                 }
             }
         }
         Action::Quit => {
             println!("quitting");
-            host.shutdown("the PC host is restarting (update or restart): reconnect in a few seconds").await;
+            host.shutdown("the host is restarting (update or restart): reconnect in a few seconds").await;
             std::process::exit(if host.service_host { service::EXIT_QUIT as i32 } else { 0 });
         }
         Action::Restart => {
@@ -1605,8 +1618,12 @@ fn host_name() -> String {
 
 #[cfg(windows)]
 const HOST_OS: &str = "Windows";
+#[cfg(windows)]
+const COMPUTER: &str = "PC";
 #[cfg(target_os = "macos")]
 const HOST_OS: &str = "macOS";
+#[cfg(target_os = "macos")]
+const COMPUTER: &str = "Mac";
 
 /// How long a denied device waits before it may ask again (no prompt spam).
 const DENIED_COOLDOWN: Duration = Duration::from_secs(30);
@@ -1721,7 +1738,7 @@ fn host_info() -> pb::HostInfo {
             .into_iter()
             .map(|a| pb::HostAddress { ip: a.ip.to_string(), kind: a.kind.as_str().into(), interface: a.interface, mac: a.mac.unwrap_or_default() })
             .collect(),
-        displays: display::list()
+        displays: display::peek()
             .unwrap_or_default()
             .into_iter()
             .map(|d| pb::Display { id: d.index as u32, name: d.device_name, width: d.width, height: d.height, refresh_hz: d.refresh_hz, primary: d.x == 0 && d.y == 0, is_virtual: false })

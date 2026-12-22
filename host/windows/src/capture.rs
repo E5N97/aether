@@ -20,6 +20,7 @@ pub struct Capture {
     shape_buf: Vec<u8>,
     /// A failed desktop switch was logged (log once per episode).
     desktop_error: bool,
+    rotation: windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION,
 }
 
 /// Cursor news from one acquire.
@@ -43,7 +44,7 @@ pub enum Next {
 
 impl Capture {
     pub fn new(device: &ID3D11Device, output: &IDXGIOutput1) -> Result<Self> {
-        let mut c = Capture { dup: None, output: output.clone(), device: device.clone(), holding: false, shape_buf: Vec::new(), desktop_error: false };
+        let mut c = Capture { dup: None, output: output.clone(), device: device.clone(), holding: false, shape_buf: Vec::new(), desktop_error: false, rotation: Default::default() };
         c.duplicate()?;
         Ok(c)
     }
@@ -66,8 +67,15 @@ impl Capture {
             }
             Err(_) => {}
         }
-        self.dup = Some(unsafe { self.output.DuplicateOutput(&self.device)? });
+        let dup = unsafe { self.output.DuplicateOutput(&self.device)? };
+        self.rotation = unsafe { dup.GetDesc() }.Rotation;
+        self.dup = Some(dup);
         Ok(())
+    }
+
+    /// How the display is turned: the captured picture is not, so the converter does it.
+    pub fn rotation(&self) -> windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION {
+        self.rotation
     }
 
     pub fn next(&mut self, timeout_ms: u32) -> Result<Next> {

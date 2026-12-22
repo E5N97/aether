@@ -415,6 +415,7 @@ impl Pipeline {
                         Ok(capture::Next::Frame { texture, present_qpc, pointer, accumulated }) => {
                             df.fetch_add(accumulated.max(1) as u64, Ordering::Relaxed);
                             dm.fetch_add(accumulated.saturating_sub(1) as u64, Ordering::Relaxed);
+                            conv.set_rotation(cap.rotation());
                             let t = match overlay.as_mut() {
                                 Some(ov) => {
                                     apply(&pointer, ov);
