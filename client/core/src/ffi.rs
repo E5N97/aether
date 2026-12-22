@@ -34,6 +34,9 @@ pub const AETHER_EVENT_TEXT_FOCUS: i32 = 10; // "1": a text field has the focus 
 pub const AETHER_EVENT_STALLED: i32 = 11; // "1": nothing arrives from the host any more; "0": it is back
 pub const AETHER_EVENT_POINTER_TOP_EDGE: i32 = 9; // the captured pointer was pushed past the top of the PC screen: release it
 
+/// Files were copied on the computer. text: the offer's number, then a line "size<tab>modified<tab>name" for each.
+pub const AETHER_EVENT_FILES_OFFER: i32 = 12;
+
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
 pub type EventCb = extern "C" fn(ctx: *mut c_void, kind: i32, text: *const c_char, stats: *const Stats);
 /// `pcm` holds `frames` × 2 interleaved s16 samples (stereo, 48 kHz).
@@ -145,6 +148,13 @@ impl Handler for FfiHandler {
             Event::Pairing { code } => self.emit(AETHER_EVENT_PAIRING, &code, &self.last.clone()),
             Event::WindowsCursor(on) => self.emit(AETHER_EVENT_WINDOWS_CURSOR, if on { "1" } else { "0" }, &self.last.clone()),
             Event::TextFocus(on) => self.emit(AETHER_EVENT_TEXT_FOCUS, if on { "1" } else { "0" }, &self.last.clone()),
+            Event::FilesOffer(o) => {
+                let mut t = o.seq.to_string();
+                for i in &o.items {
+                    t.push_str(&format!("\n{}\t{}\t{}", i.size, i.modified, i.name.replace(|c: char| c.is_control(), "_")));
+                }
+                self.emit(AETHER_EVENT_FILES_OFFER, &t, &self.last.clone());
+            }
             Event::Stalled(on) => self.emit(AETHER_EVENT_STALLED, if on { "1" } else { "0" }, &self.last.clone()),
             Event::PointerTopEdge => self.emit(AETHER_EVENT_POINTER_TOP_EDGE, "", &self.last.clone()),
             Event::Closed { host_key_changed: Some(seen), .. } => {
@@ -672,6 +682,88 @@ pub unsafe extern "C" fn aether_end_session(addr: *const c_char, host_pin: *cons
             -1
         }
     }
+}
+
+// ---- files ----
+
+/// State: 1 running, 2 waiting for the connection, 3 done (text: the name on the computer, or the
+/// path of a fetched file), 4 failed (text: why), 5 cancelled. Runs on a network thread.
+pub type FilesCb = extern "C" fn(ctx: *mut c_void, id: u64, state: i32, done: u64, total: u64, text: *const c_char);
+
+/// Opaque: transfers with one computer.
+pub struct AetherFiles(crate::files::Files);
+
+struct FilesCtx(*mut c_void);
+// The caller promises the context outlives the transfers and takes calls from any thread.
+unsafe impl Send for FilesCtx {}
+unsafe impl Sync for FilesCtx {}
+
+/// Transfers with the computer at `addr`, reported through `cb`. Connects only when there is
+/// something to move. NULL if `addr` or `cb` is, or nothing could be started.
+///
+/// # Safety
+/// Strings NUL-terminated (`host_pin` and `device_name` may be NULL); `ctx` valid until
+/// `aether_files_close` returns.
+#[no_mangle]
+pub unsafe extern "C" fn aether_files_open(addr: *const c_char, host_pin: *const c_char, device_name: *const c_char, ctx: *mut c_void, cb: Option<FilesCb>) -> *mut AetherFiles {
+    let (Some(addr), Some(cb)) = (str_arg(addr), cb) else { return std::ptr::null_mut() };
+    let cfg = crate::files::Config { addr, device_name: str_arg(device_name).unwrap_or_else(|| "iPad".into()), identity: identity(), pin: pin_arg(host_pin) };
+    let ctx = FilesCtx(ctx);
+    let files = crate::files::Files::new(cfg, move |u| {
+        let ctx = &ctx;
+        let text = CString::new(u.text.replace('\0', " ")).unwrap_or_default();
+        cb(ctx.0, u.id, u.state as i32, u.done, u.total, text.as_ptr());
+    });
+    files.map_or(std::ptr::null_mut(), |f| Box::into_raw(Box::new(AetherFiles(f))))
+}
+
+/// Send the file at `path` to the computer's Downloads folder as `name`. `id` names it in `cb`.
+///
+/// # Safety
+/// `f` from `aether_files_open`; strings NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn aether_files_send(f: *mut AetherFiles, id: u64, path: *const c_char, name: *const c_char) {
+    if let (Some(f), Some(path), Some(name)) = (f.as_ref(), str_arg(path), str_arg(name)) {
+        f.0.start(id, crate::files::Job::Send { path: path.into(), name });
+    }
+}
+
+/// Fetch file `index` of offer `offer` (AETHER_EVENT_FILES_OFFER, with its size, date and name)
+/// into the folder `dir`.
+///
+/// # Safety
+/// `f` from `aether_files_open`; strings NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn aether_files_fetch(f: *mut AetherFiles, id: u64, offer: u64, index: u32, size: u64, modified: i64, name: *const c_char, dir: *const c_char) {
+    if let (Some(f), Some(name), Some(dir)) = (f.as_ref(), str_arg(name), str_arg(dir)) {
+        f.0.start(id, crate::files::Job::Fetch { offer, index, item: pb::FileItem { name, size, modified }, dir: dir.into() });
+    }
+}
+
+/// Stop a transfer and delete what has arrived of it. The callback says so.
+///
+/// # Safety
+/// `f` from `aether_files_open`.
+#[no_mangle]
+pub unsafe extern "C" fn aether_files_cancel(f: *mut AetherFiles, id: u64) {
+    if let Some(f) = f.as_ref() {
+        f.0.cancel(id);
+    }
+}
+
+/// Stop everything; no callback runs after it returns. Not from a callback.
+///
+/// # Safety
+/// `f` from `aether_files_open` (or NULL), not used again.
+#[no_mangle]
+pub unsafe extern "C" fn aether_files_close(f: *mut AetherFiles) {
+    if !f.is_null() {
+        drop(Box::from_raw(f));
+    }
+}
+
+unsafe fn str_arg(p: *const c_char) -> Option<String> {
+    (!p.is_null()).then(|| CStr::from_ptr(p).to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

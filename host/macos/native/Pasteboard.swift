@@ -13,6 +13,25 @@ public func aether_mac_clip_read(_ ctx: UnsafeMutableRawPointer?, _ cb: ClipItem
     autoreleasepool { readClipboard(ctx, cb) }   // called from a plain thread, which has no pool
 }
 
+/// The paths of the files copied in Finder, one by one through `cb`.
+@_cdecl("aether_mac_clip_files")
+public func aether_mac_clip_files(_ ctx: UnsafeMutableRawPointer?, _ cb: ClipItemCallback) {
+    autoreleasepool {
+        let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        for u in urls {
+            let path = Array(u.path.utf8)
+            path.withUnsafeBufferPointer { p in "file".withCString { cb(ctx, $0, p.baseAddress, p.count) } }
+        }
+    }
+}
+
+/// The Downloads stack in the Dock bounces for a finished download.
+@_cdecl("aether_mac_file_received")
+public func aether_mac_file_received(_ path: UnsafePointer<CChar>?) {
+    guard let path else { return }
+    DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: String(cString: path))
+}
+
 private func readClipboard(_ ctx: UnsafeMutableRawPointer?, _ cb: ClipItemCallback) {
     let pb = NSPasteboard.general
     func emit(_ mime: String, _ data: Data) {

@@ -37,6 +37,7 @@ const CMD_RESTART: usize = 9;
 const CMD_ABOUT: usize = 10;
 const CMD_MUTE: usize = 11;
 const CMD_LOCK: usize = 12;
+const CMD_FILES: usize = 13;
 /// Bitrate: Auto = CMD_BITRATE, BITRATES[i] = CMD_BITRATE + 1 + i.
 const CMD_BITRATE: usize = 20;
 /// Copy address i = CMD_ADDR + i.
@@ -449,6 +450,7 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
     }
     item(checked(cfg.virtual_display), CMD_VIRTUAL_DISPLAY, w!("Virtual display at the device's resolution"));
     item(checked(cfg.mute_speakers), CMD_MUTE, w!("Silence this PC's speakers while a device is connected"));
+    item(checked(cfg.file_transfer), CMD_FILES, w!("File transfer with paired devices"));
     if service_host {
         item(checked(cfg.lock_on_disconnect), CMD_LOCK, w!("Lock this PC when a device disconnects"));
     } else {
@@ -517,6 +519,7 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         }
         CMD_VIRTUAL_DISPLAY => save(|cfg| cfg.virtual_display = !cfg.virtual_display),
         CMD_MUTE => save(|cfg| cfg.mute_speakers = !cfg.mute_speakers),
+        CMD_FILES => save(|cfg| cfg.file_transfer = !cfg.file_transfer),
         CMD_LOCK => save(|cfg| cfg.lock_on_disconnect = !cfg.lock_on_disconnect),
         CMD_SESSION_LOGS => {
             if let Err(e) = crate::sys::open_folder(&crate::paths::sessions_dir()) {

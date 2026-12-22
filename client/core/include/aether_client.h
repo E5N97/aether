@@ -48,6 +48,9 @@ enum {
     AETHER_EVENT_HOST_CHANGED = 7, // text: fingerprint the host presented, not the pinned one (final event)
     AETHER_EVENT_WINDOWS_CURSOR = 8, // text: "1" while Windows paints the cursor into the video (window drag), "0" after
     AETHER_EVENT_TEXT_FOCUS = 10,      // answer to aether_ask_text_focus: "1" a text field has the focus
+    // Files were copied on the computer. text: the offer's number, then a line per file:
+    // "size<tab>modified (Unix seconds)<tab>name". Fetch them with aether_files_fetch.
+    AETHER_EVENT_FILES_OFFER = 12,
     AETHER_EVENT_STALLED = 11,         // "1": nothing arrives from the host any more (it may recover); "0": it is back
     AETHER_EVENT_POINTER_TOP_EDGE = 9, // the captured pointer was pushed past the top of the PC screen: release it
 };
@@ -157,6 +160,21 @@ int64_t aether_probe(const char *addr, const char *host_pin, uint32_t timeout_ms
 // come back. This device must be paired. Blocking. 0: `out` holds the host's answer ("session
 // ended", "no session was running"); -1: `out` holds the error.
 int32_t aether_end_session(const char *addr, const char *host_pin, const char *device_name, uint32_t timeout_ms, char *out, size_t out_len);
+
+// Files, on a connection of their own that gives way to the stream. A lost connection only makes a
+// transfer wait. State: 1 running, 2 waiting for the connection, 3 done (text: the name on the
+// computer, or the path of a fetched file), 4 failed (text: why), 5 cancelled.
+typedef struct AetherFiles AetherFiles;
+typedef void (*AetherFilesCallback)(void *ctx, uint64_t id, int32_t state, uint64_t done, uint64_t total, const char *text);
+AetherFiles *aether_files_open(const char *addr, const char *host_pin, const char *device_name, void *ctx, AetherFilesCallback cb);
+// Into the computer's Downloads folder, as `name`.
+void aether_files_send(AetherFiles *files, uint64_t id, const char *path, const char *name);
+// File `index` of an offer (AETHER_EVENT_FILES_OFFER), into the folder `dir`.
+void aether_files_fetch(AetherFiles *files, uint64_t id, uint64_t offer, uint32_t index, uint64_t size, int64_t modified,
+                        const char *name, const char *dir);
+void aether_files_cancel(AetherFiles *files, uint64_t id);
+// No callback runs after it returns. Not from a callback.
+void aether_files_close(AetherFiles *files);
 #ifdef __cplusplus
 }
 #endif

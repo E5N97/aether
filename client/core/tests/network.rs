@@ -505,3 +505,75 @@ async fn a_name_whose_first_address_is_dead_still_connects() {
     wait("the first picture", Duration::from_secs(5), || seen.lock().unwrap().screen == 1).await;
     tokio::task::spawn_blocking(move || session.stop()).await.unwrap();
 }
+
+// ---- files beside a stream ---------------------------------------------------------------------
+
+struct Downloads(std::path::PathBuf);
+
+impl aether_host_core::files::FileHost for Downloads {
+    fn inbox(&self) -> anyhow::Result<aether_host_core::files::Inbox> {
+        Ok(aether_host_core::files::Inbox { dir: self.0.clone(), run: aether_host_core::files::as_self })
+    }
+    fn offered(&self, _: u64, _: u32) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn run(&self) -> aether_host_core::files::AsUser {
+        aether_host_core::files::as_self
+    }
+}
+
+/// Send a file over a 60 Mbit/s link with a deep queue. Returns the share of the link used and
+/// how long packets waited in the queue (median and 95th percentile, ms).
+async fn file_over_a_slow_link(live: bool) -> (f64, f64, f64) {
+    use aether_host_core::files;
+    const MBPS: f64 = 60.0;
+    let dir = std::env::temp_dir().join(format!("aether-net-files-{}-{live}", std::process::id()));
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let file = dir.join("video.mov");
+    std::fs::write(&file, vec![7u8; 60 << 20]).unwrap();
+    let id = transport::Identity::from_pkcs8(&transport::Identity::generate_key().unwrap(), "host").unwrap();
+    let srv = transport::server("127.0.0.1:0".parse().unwrap(), &id).unwrap();
+    let net = relay(srv.endpoint.local_addr().unwrap(), Link { delay_ms: 5, mbps: MBPS, ..Default::default() }).await;
+    let inbox = dir.join("in");
+    tokio::spawn(async move {
+        let conn = srv.endpoint.accept().await.unwrap().await.unwrap();
+        let (send, mut recv) = conn.accept_bi().await.unwrap();
+        ctl::read(&mut recv).await.unwrap();
+        let Msg::FilesOpen(open) = ctl::read(&mut recv).await.unwrap() else { panic!() };
+        files::serve(conn, send, recv, open, Arc::new(Downloads(inbox))).await;
+    });
+    let client = transport::file_client(None, None).unwrap();
+    let conn = client.endpoint.connect(net.addr, "aether").unwrap().await.unwrap();
+    let _control = files::open(&conn, "test", live).await.unwrap();
+    let (at, stop) = (AtomicU64::new(0), tokio::sync::Notify::new());
+    let progress = |n: u64, _| at.store(n, SeqCst);
+    let put = files::put(&conn, &[1; 16], &file, "video.mov", &stop, &progress);
+    let watch = async {
+        tokio::time::sleep(Duration::from_secs(2)).await; // past the start
+        let (from, t) = (at.load(SeqCst), Instant::now());
+        let mut waits = vec![];
+        while t.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            waits.push(conn.rtt().as_secs_f64() * 1000.0 - 10.0);
+        }
+        waits.sort_by(f64::total_cmp);
+        let used = (at.load(SeqCst) - from) as f64 * 8e-6 / t.elapsed().as_secs_f64() / MBPS;
+        (used, waits[waits.len() / 2], waits[waits.len() * 95 / 100])
+    };
+    let r = tokio::select! {
+        r = put => panic!("over too soon: {r:?}"),
+        w = watch => w,
+    };
+    let _ = std::fs::remove_dir_all(dir);
+    r
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_beside_a_stream_does_not_fill_the_queue() {
+    let (free, beside) = tokio::join!(file_over_a_slow_link(false), file_over_a_slow_link(true));
+    println!("alone: {:.0}% of the link, waits {:.0} / {:.0} ms", free.0 * 100.0, free.1, free.2);
+    println!("beside a stream: {:.0}% of the link, waits {:.0} / {:.0} ms", beside.0 * 100.0, beside.1, beside.2);
+    assert!(free.0 > 0.8, "alone it should use the link");
+    assert!(beside.0 > 0.5, "it should still get somewhere");
+    assert!(beside.1 < 12.0 && beside.2 < 25.0, "the picture would wait");
+}

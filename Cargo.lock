@@ -48,6 +48,7 @@ dependencies = [
  "libc",
  "mac_address",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "ring",
  "rustls",

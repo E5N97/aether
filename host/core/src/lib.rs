@@ -5,6 +5,8 @@ pub mod adapt;
 pub mod addrs;
 pub mod clipboard;
 pub mod control;
+pub mod files;
+pub mod pace;
 pub mod sender;
 pub mod stats;
 pub mod transport;

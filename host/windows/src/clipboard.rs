@@ -15,6 +15,7 @@
 
 use aether_host_core::clipboard::{self as clip, ChangeListener, ClipItem, HostClipboard};
 use anyhow::{anyhow, bail, Context, Result};
+use std::path::PathBuf;
 use std::cell::{Cell, OnceCell};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostMessageW, RegisterClassW, SetTimer,
     HWND_MESSAGE, MSG, WINDOW_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_TIMER, WNDCLASSW,
@@ -34,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 const CF_DIBV5: u32 = 17;
 const WM_REQUEST: u32 = WM_APP + 7;
 const DEBOUNCE_TIMER: usize = 1;
@@ -43,6 +46,7 @@ const DEBOUNCE_MS: u32 = 60;
 enum Req {
     Read(mpsc::SyncSender<Result<Vec<ClipItem>>>),
     Write(Vec<ClipItem>, mpsc::SyncSender<Result<()>>),
+    Files(mpsc::SyncSender<Result<Vec<PathBuf>>>),
 }
 
 #[derive(Default)]
@@ -91,6 +95,13 @@ impl HostClipboard for WinClipboard {
     fn write(&self, items: &[ClipItem]) -> Result<()> {
         let items = items.to_vec();
         self.call(move |tx| Req::Write(items, tx))
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
+            return Vec::new();
+        }
+        self.call(Req::Files).unwrap_or_default()
     }
 
     fn set_listener(&self, listener: Option<ChangeListener>) {
@@ -184,6 +195,9 @@ unsafe fn serve_requests(hwnd: HWND) {
             Some(Req::Write(items, reply)) => {
                 let _ = reply.send(write_now(hwnd, &items));
             }
+            Some(Req::Files(reply)) => {
+                let _ = reply.send(files_now(hwnd));
+            }
             None => break,
         }
     }
@@ -265,6 +279,22 @@ unsafe fn read_now(hwnd: HWND) -> Result<Vec<ClipItem>> {
         None => {}
     }
     Ok(items)
+}
+
+/// The files copied in Explorer.
+unsafe fn files_now(hwnd: HWND) -> Result<Vec<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    let _open = Open::new(hwnd)?;
+    let drop = HDROP(GetClipboardData(CF_HDROP)?.0);
+    let mut paths = Vec::new();
+    for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+        let mut name = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+        let n = DragQueryFileW(drop, i, Some(&mut name)) as usize;
+        if n > 0 {
+            paths.push(std::ffi::OsString::from_wide(&name[..n]).into());
+        }
+    }
+    Ok(paths)
 }
 
 unsafe fn global(bytes: &[u8]) -> Result<HGLOBAL> {

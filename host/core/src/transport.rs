@@ -32,11 +32,15 @@ pub fn transport_config() -> Arc<TransportConfig> {
     t.initial_rtt(Duration::from_millis(5));
     let mut bbr = quinn::congestion::BbrConfig::default();
     bbr.initial_window(4 << 20);
-    t.congestion_controller_factory(Arc::new(bbr));
+    t.congestion_controller_factory(Arc::new(crate::pace::PacedConfig::new(bbr)));
+    // Room for one file at full speed over a long distance (1.25 MB would cap it at 330 Mbit/s
+    // with a 30 ms round trip), with a limit on what one connection can make us hold.
+    t.stream_receive_window((16u32 << 20).into());
+    t.receive_window((48u32 << 20).into());
     Arc::new(t)
 }
 
-fn udp_socket(bind: SocketAddr) -> Result<UdpSocket> {
+fn udp_socket(bind: SocketAddr, live: bool) -> Result<UdpSocket> {
     let domain = if bind.is_ipv6() { socket2::Domain::IPV6 } else { socket2::Domain::IPV4 };
     let s = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
     if bind.is_ipv6() {
@@ -45,7 +49,9 @@ fn udp_socket(bind: SocketAddr) -> Result<UdpSocket> {
     }
     let _ = s.set_send_buffer_size(SOCKET_BUFFER);
     let _ = s.set_recv_buffer_size(SOCKET_BUFFER);
-    real_time(&s);
+    if live {
+        real_time(&s);
+    }
     s.bind(&bind.into())?;
     Ok(s.into())
 }
@@ -75,8 +81,8 @@ fn real_time(s: &socket2::Socket) {
     let _ = s.set_tos(46 << 2);
 }
 
-fn endpoint(bind: SocketAddr, server: Option<ServerConfig>) -> Result<Endpoint> {
-    let socket = udp_socket(bind).with_context(|| format!("bind {bind}"))?;
+fn endpoint(bind: SocketAddr, server: Option<ServerConfig>, live: bool) -> Result<Endpoint> {
+    let socket = udp_socket(bind, live).with_context(|| format!("bind {bind}"))?;
     Ok(Endpoint::new(EndpointConfig::default(), server, socket, Arc::new(quinn::TokioRuntime))?)
 }
 
@@ -209,7 +215,7 @@ pub fn server(bind: SocketAddr, identity: &Identity) -> Result<Server> {
     tls.alpn_protocols = vec![aether_protocol::ALPN.to_vec()];
     let mut cfg = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     cfg.transport_config(transport_config());
-    Ok(Server { endpoint: endpoint(bind, Some(cfg))?, cert_fingerprint: identity.fingerprint })
+    Ok(Server { endpoint: endpoint(bind, Some(cfg), true)?, cert_fingerprint: identity.fingerprint })
 }
 
 /// The fingerprint of the certificate the device presented, if any. The TLS handshake has
@@ -365,6 +371,16 @@ pub struct Client {
 /// Client endpoint. `identity`: this device's key, presented to the host (no identity: the host
 /// treats the device as unpaired). `pin`: the host's fingerprint saved at pairing.
 pub fn client(identity: Option<&Identity>, pin: Option<[u8; 32]>) -> Result<Client> {
+    client_for(identity, pin, true)
+}
+
+/// A client endpoint for files: ordinary traffic, not marked as real-time, so the Wi-Fi puts the
+/// picture first.
+pub fn file_client(identity: Option<&Identity>, pin: Option<[u8; 32]>) -> Result<Client> {
+    client_for(identity, pin, false)
+}
+
+fn client_for(identity: Option<&Identity>, pin: Option<[u8; 32]>, live: bool) -> Result<Client> {
     let verifier = Arc::new(HostVerifier::new(pin));
     let builder = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -379,7 +395,7 @@ pub fn client(identity: Option<&Identity>, pin: Option<[u8; 32]>) -> Result<Clie
     cfg.transport_config(transport_config());
     // Dual-stack, so the same client reaches Tailscale/LAN hosts over IPv4 or IPv6. Fall back
     // to IPv4-only where IPv6 is disabled.
-    let mut ep = endpoint("[::]:0".parse().unwrap(), None).or_else(|_| endpoint("0.0.0.0:0".parse().unwrap(), None))?;
+    let mut ep = endpoint("[::]:0".parse().unwrap(), None, live).or_else(|_| endpoint("0.0.0.0:0".parse().unwrap(), None, live))?;
     ep.set_default_client_config(cfg);
     Ok(Client { endpoint: ep, verifier })
 }

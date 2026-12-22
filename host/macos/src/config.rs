@@ -22,13 +22,15 @@ pub struct Config {
     pub stream_scale: u32,
     /// While a device is connected the Mac's own speakers are silent.
     pub mute_speakers: bool,
+    /// Paired devices may send files here and fetch what was copied.
+    pub file_transfer: bool,
     /// Lock the Mac once a device has disconnected.
     pub lock_on_disconnect: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bitrate_mbps: None, virtual_display: true, installed_from: None, stream_scale: 100, mute_speakers: false, lock_on_disconnect: false }
+        Config { bitrate_mbps: None, virtual_display: true, installed_from: None, stream_scale: 100, mute_speakers: false, file_transfer: true, lock_on_disconnect: false }
     }
 }
 

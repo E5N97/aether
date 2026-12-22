@@ -8,6 +8,7 @@
 //! the socket and the decoder.
 
 pub mod ffi;
+pub mod files;
 mod sim;
 
 pub use aether_protocol::Codec;
@@ -115,6 +116,8 @@ pub enum Event<'a> {
     Stalled(bool),
     /// Answer to a text-focus question: the focus is (not) in a text field.
     TextFocus(bool),
+    /// Files were copied on the computer (clipboard sharing on): [`files::Files`] can fetch them.
+    FilesOffer(pb::FilesOffer),
 }
 
 pub trait Handler: Send + 'static {
@@ -147,6 +150,7 @@ enum Incoming {
     WindowsCursor(bool),
     TopEdge,
     TextFocus(bool),
+    Files(pb::FilesOffer),
 }
 
 pub struct Session {
@@ -197,7 +201,7 @@ impl Session {
     /// Share the clipboard with the host (also announces that this client understands it).
     /// Until this is called with `true`, the host sends no clipboard.
     pub fn set_clipboard_enabled(&self, enabled: bool) {
-        self.send(Msg::ClipboardMode(pb::ClipboardMode { enabled }));
+        self.send(Msg::ClipboardMode(pb::ClipboardMode { enabled, files: enabled }));
     }
 
     /// Send clipboard content on its own stream (never delays input). Content over
@@ -423,6 +427,7 @@ async fn begin(cfg: &Config, client: &transport::Client, h: &mut impl Handler) -
 }
 
 async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedReceiver<Cmd>, stats: &mut Stats) -> Result<()> {
+    let _live = aether_host_core::pace::Live::new(); // file transfers give way
     let client = transport::client(cfg.identity.as_deref(), cfg.pin)?;
     // What the app asked for before the stream started (clipboard sharing on, say), in order.
     let mut early = std::collections::VecDeque::new();
@@ -470,6 +475,9 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 }
                 Ok(Msg::TextFocus(t)) => {
                     let _ = tx.send(Incoming::TextFocus(t.editable));
+                }
+                Ok(Msg::FilesOffer(o)) => {
+                    let _ = tx.send(Incoming::Files(o));
                 }
                 Ok(Msg::Clipboard(c)) => {
                     let _ = tx.send(Incoming::Clipboard(c));
@@ -598,6 +606,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 });
             }
             Some(i) = incoming.recv() => match i {
+                Incoming::Files(o) => h.event(Event::FilesOffer(o)),
                 Incoming::Ack(seq, ok) => h.clipboard_ack(seq, ok),
                 Incoming::WindowsCursor(on) => h.event(Event::WindowsCursor(on)),
                 Incoming::TopEdge => h.event(Event::PointerTopEdge),

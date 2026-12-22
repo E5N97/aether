@@ -7,6 +7,7 @@
 //!   aether-host service install          run as a Windows service (UAC prompts work remotely)
 //!   aether-host sessions                 performance of recent sessions
 
+mod files;
 mod sessions;
 
 use aether_host_core::control as ctl;
@@ -187,6 +188,19 @@ enum Cmd {
         /// Check the shared clipboard both ways against this PC's clipboard (restored afterwards).
         #[arg(long, hide = true)]
         test_clipboard: bool,
+        /// Send this file while streaming (may be given several times).
+        #[arg(long, hide = true)]
+        send: Vec<PathBuf>,
+        /// Fetch files copied on the host while streaming into this folder.
+        #[arg(long, hide = true)]
+        fetch: Option<PathBuf>,
+    },
+    /// Send files to a host's Downloads folder, as a paired device does.
+    Send {
+        addr: SocketAddr,
+        files: Vec<PathBuf>,
+        #[command(flatten)]
+        device: DeviceArgs,
     },
 }
 
@@ -405,15 +419,16 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Serve { enc, bind, fec, fec_min, service } => serve(enc, bind, fec, fec_min, service).await,
-        Cmd::Recv { addr, device, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out, test_clipboard } => {
+        Cmd::Recv { addr, device, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out, test_clipboard, send, fetch } => {
             let mut mode = aether_client::Mode::default();
             if let Some(v) = virtual_display {
                 let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
                 let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
                 mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only };
             }
-            recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out, test_clipboard)
+            recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out, test_clipboard, send, fetch)
         }
+        Cmd::Send { addr, files, device } => send_files(addr, device, files),
     }
 }
 
@@ -519,6 +534,8 @@ struct Host {
     pipeline: tokio::sync::Mutex<()>,
     /// The PC clipboard (shared with clients that turn it on); None if it could not be watched.
     clipboard: Option<Arc<dyn HostClipboard>>,
+    /// Files to and from paired devices.
+    files: Arc<files::Files>,
     /// Quitting / restarting: refuse new sessions.
     shutting_down: AtomicBool,
     /// This host's key fingerprint (what paired devices pin).
@@ -629,13 +646,15 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
     println!("Waiting for a device to connect...");
     let (act_tx, mut actions) = tokio::sync::mpsc::unbounded_channel::<tray::Action>();
     let tx = act_tx.clone();
+    let tray = tray::Tray::spawn(shown, service_host, move |a| {
+        let _ = tx.send(a);
+    });
     let host = Arc::new(Host {
         enc,
         fec,
         fec_min,
-        tray: tray::Tray::spawn(shown, service_host, move |a| {
-            let _ = tx.send(a);
-        }),
+        files: files::Files::new(tray.clone()),
+        tray,
         service_host,
         current: Default::default(),
         pipeline: Default::default(),
@@ -706,6 +725,7 @@ async fn tray_action(host: &Arc<Host>, a: tray::Action) {
     match a {
         Action::Disconnect => host.cancel_current(&format!("disconnected from the {COMPUTER}'s menu")),
         Action::Unpaired(fp) => {
+            host.files.unpaired(&fp);
             if let Some(c) = host.current.lock().unwrap().as_ref() {
                 if c.device.is_some_and(|d| transport::fingerprint_hex(&d) == fp) {
                     c.cancel(&format!("this device was removed from the {COMPUTER}'s paired devices"));
@@ -811,6 +831,16 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     }
     let start = match tokio::time::timeout(Duration::from_secs(5), ctl::read_max(&mut recv, 64 * 1024)).await {
         Ok(Ok(Msg::SessionStart(s))) => s,
+        // Files, on a connection of their own beside any session.
+        Ok(Ok(Msg::FilesOpen(open))) => {
+            let Some(fp) = device.filter(|_| paired.is_some()) else {
+                return files::Files::refuse(&conn, send, format!("Connect to this {COMPUTER} once to pair, then send files")).await;
+            };
+            if host.shutting_down.load(Ordering::SeqCst) {
+                return conn.close(0u32.into(), b"host shutting down");
+            }
+            return host.files.serve(conn, send, recv, open, fp).await;
+        }
         // "End session" from a paired device's library, instead of starting one: stop whatever is
         // streaming, so the PC's own displays come back.
         Ok(Ok(Msg::Disconnect(_))) if paired.is_some() => {
@@ -1005,6 +1035,7 @@ async fn session(
     name: &str,
     cancel: Arc<Cancel>,
 ) -> Result<String> {
+    let _live = aether_host_core::pace::Live::new(); // files give way from here on
     let settings = Config::load();
     let (enc, fec, fec_min) = (host.enc, host.fec, host.fec_min);
     let mut cfg = pipeline_cfg(enc, 0);
@@ -1139,7 +1170,7 @@ async fn session(
         let _ = send.finish();
     });
     let (clip_tx, clip_rx) = tokio::sync::mpsc::unbounded_channel::<ClipEvent>();
-    let clipboard = host.clipboard.clone().map(|cb| tokio::spawn(clipboard_sync(cb, conn.clone(), out_tx.clone(), clip_tx.clone(), clip_rx)));
+    let clipboard = host.clipboard.clone().map(|cb| tokio::spawn(clipboard_sync(cb, host.files.clone(), cancel.device, conn.clone(), out_tx.clone(), clip_tx.clone(), clip_rx)));
     let uni_conn = conn.clone();
     let uni_tx = clip_tx.clone();
     let uni = tokio::spawn(async move {
@@ -1250,7 +1281,7 @@ async fn session(
                     let _ = ev_tx.send(ControlEvent::Stats(r));
                 }
                 Ok(Msg::ClipboardMode(m)) => {
-                    let _ = clip_tx.send(ClipEvent::Mode(m.enabled));
+                    let _ = clip_tx.send(ClipEvent::Mode { on: m.enabled, files: m.files });
                 }
                 Ok(Msg::Clipboard(c)) => {
                     let _ = clip_tx.send(ClipEvent::Remote(c));
@@ -1533,7 +1564,7 @@ fn start_clipboard() -> Option<Arc<dyn HostClipboard>> {
 /// Clipboard traffic for one session.
 enum ClipEvent {
     /// The device turned sharing on or off (`ClipboardMode`).
-    Mode(bool),
+    Mode { on: bool, files: bool },
     /// Another app on the PC changed the clipboard (empty: to something we cannot share).
     Local(Vec<ClipItem>),
     /// The device's clipboard.
@@ -1544,6 +1575,8 @@ enum ClipEvent {
 /// writes run on the clipboard thread (via blocking tasks), never on the media or input paths.
 async fn clipboard_sync(
     cb: Arc<dyn HostClipboard>,
+    files: Arc<files::Files>,
+    device: Option<[u8; 32]>,
     conn: aether_host_core::quinn::Connection,
     out: tokio::sync::mpsc::UnboundedSender<Msg>,
     tx: tokio::sync::mpsc::UnboundedSender<ClipEvent>,
@@ -1551,6 +1584,7 @@ async fn clipboard_sync(
 ) {
     let mut guard = EchoGuard::default();
     let mut enabled = false;
+    let mut wants_files = false;
     let mut seq = 0u64;
     let mut newest_remote = 0u64;
     let send = |items: Vec<ClipItem>, seq: &mut u64| {
@@ -1570,8 +1604,9 @@ async fn clipboard_sync(
     };
     while let Some(ev) = rx.recv().await {
         match ev {
-            ClipEvent::Mode(on) if on == enabled => {}
-            ClipEvent::Mode(on) => {
+            ClipEvent::Mode { on, files } if on == enabled => wants_files = files,
+            ClipEvent::Mode { on, files } => {
+                wants_files = files;
                 enabled = on;
                 guard.forget();
                 if !on {
@@ -1595,8 +1630,19 @@ async fn clipboard_sync(
                 }
             }
             ClipEvent::Local(items) if !enabled => drop(items),
-            ClipEvent::Local(items) if items.is_empty() => guard.forget(), // something unshareable
             ClipEvent::Local(items) => {
+                // Files are only offered: the device fetches those its owner wants.
+                if let Some(device) = device.filter(|_| wants_files) {
+                    let (cb, files) = (cb.clone(), files.clone());
+                    if let Ok(Some(o)) = tokio::task::spawn_blocking(move || files.copied(device, &cb.files())).await {
+                        println!("  {} copied file(s) offered to the device", o.items.len());
+                        let _ = out.send(Msg::FilesOffer(o));
+                    }
+                }
+                if items.is_empty() {
+                    guard.forget(); // something unshareable
+                    continue;
+                }
                 if guard.should_send(&items) {
                     send(items, &mut seq);
                 }
@@ -1796,6 +1842,7 @@ fn host_info() -> pb::HostInfo {
             .collect(),
         text_input: true,
         text_focus: true,
+        files: true,
         virtual_display: vdd::available(),
         paired: false,
         session_device: String::new(),
@@ -1805,6 +1852,7 @@ fn host_info() -> pb::HostInfo {
 /// Test receiver state, filled on the client core's network thread.
 #[derive(Default)]
 struct RecvState {
+    offer: Option<pb::FilesOffer>,
     file: Option<std::io::BufWriter<std::fs::File>>,
     enc: Stage,
     net: Stage,
@@ -1951,6 +1999,10 @@ impl aether_client::Handler for RecvHandler {
             aether_client::Event::WindowsCursor(on) => {
                 if !s.quiet { println!("windows draws the cursor: {on}"); }
             }
+            aether_client::Event::FilesOffer(o) => {
+                println!("{} file(s) copied on the host", o.items.len());
+                s.offer = Some(o);
+            }
             aether_client::Event::Stalled(on) => println!("{}", if on { "nothing arrives from the host any more" } else { "the host is back" }),
             aether_client::Event::PointerTopEdge => {
                 if !s.quiet { println!("pointer pushed past the top edge"); }
@@ -1973,7 +2025,8 @@ impl aether_client::Handler for RecvHandler {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>, test_clipboard: bool) -> Result<()> {
+fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>, test_clipboard: bool, send: Vec<PathBuf>, fetch: Option<PathBuf>) -> Result<()> {
+    let transfers = if send.is_empty() && fetch.is_none() { None } else { Some(open_files(addr, &device)?) };
     let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
     let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, audio: RecvAudio { keep: audio_out.is_some(), ..Default::default() }, ..Default::default() }));
     let cfg = aether_client::Config {
@@ -2044,6 +2097,27 @@ fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: O
         if test_clipboard {
             clip_result = Some(test_clipboard_both_ways(&session, &state));
         }
+        if let Some((files, updates)) = &transfers {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_secs(3)); // the stream first
+                start_sending(files, &send);
+                let mut left = send.len();
+                while !stop_reports.load(Ordering::Relaxed) {
+                    if let (Some(dir), Some(o)) = (&fetch, state.lock().unwrap().offer.take()) {
+                        for (i, item) in o.items.into_iter().enumerate() {
+                            left += 1;
+                            files.start(1000 + i as u64, aether_client::files::Job::Fetch { offer: o.seq, index: i as u32, item, dir: dir.clone() });
+                        }
+                    }
+                    if let Ok(u) = updates.lock().unwrap().recv_timeout(Duration::from_millis(100)) {
+                        left -= file_update(&u) as usize;
+                    }
+                    if left == 0 && fetch.is_none() {
+                        break;
+                    }
+                }
+            });
+        }
         recv_body(&session, &state, seconds, test_input);
         stop_reports.store(true, Ordering::Relaxed);
         Ok(())
@@ -2054,6 +2128,52 @@ fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: O
         Some(Err(e)) => bail!("clipboard test failed: {e:#}"),
         Some(Ok(())) => println!("CLIPBOARD ok"),
         None => {}
+    }
+    Ok(())
+}
+
+type FileUpdates = Mutex<std::sync::mpsc::Receiver<aether_client::files::Update>>;
+
+fn open_files(addr: SocketAddr, device: &DeviceArgs) -> Result<(aether_client::files::Files, FileUpdates)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cfg = aether_client::files::Config { addr: addr.to_string(), device_name: "aether-recv".into(), identity: device.identity()?, pin: device.pin()? };
+    let files = aether_client::files::Files::new(cfg, move |u| {
+        let _ = tx.send(u);
+    })?;
+    Ok((files, Mutex::new(rx)))
+}
+
+fn start_sending(files: &aether_client::files::Files, paths: &[PathBuf]) {
+    for (i, p) in paths.iter().enumerate() {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        files.start(i as u64, aether_client::files::Job::Send { path: p.clone(), name });
+    }
+}
+
+/// Print it; true if that transfer is over.
+fn file_update(u: &aether_client::files::Update) -> bool {
+    use aether_client::files::State;
+    static START: Mutex<Option<std::collections::HashMap<u64, Instant>>> = Mutex::new(None);
+    let since = START.lock().unwrap().get_or_insert_default().entry(u.id).or_insert_with(Instant::now).elapsed().as_secs_f64();
+    match u.state {
+        State::Running => return false,
+        State::Waiting => {
+            println!("file {}: waiting at {} of {}: {}", u.id, u.done, u.total, u.text);
+            return false;
+        }
+        State::Done => println!("file {}: done in {since:.2} s, {:.0} Mbit/s: {}", u.id, u.total as f64 * 8e-6 / since.max(1e-6), u.text),
+        State::Failed => println!("file {}: FAILED at {} of {}: {}", u.id, u.done, u.total, u.text),
+        State::Cancelled => println!("file {}: cancelled", u.id),
+    }
+    true
+}
+
+fn send_files(addr: SocketAddr, device: DeviceArgs, paths: Vec<PathBuf>) -> Result<()> {
+    let (files, updates) = open_files(addr, &device)?;
+    start_sending(&files, &paths);
+    let (mut left, updates) = (paths.len(), updates.into_inner().unwrap());
+    while left > 0 {
+        left -= file_update(&updates.recv()?) as usize;
     }
     Ok(())
 }

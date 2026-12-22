@@ -46,6 +46,8 @@ mod ffi {
         pub fn aether_mac_speakers_mute() -> u32;
         pub fn aether_mac_speakers_unmute(id: u32) -> bool;
         pub fn aether_mac_tray_mute(on: bool);
+        pub fn aether_mac_tray_files(on: bool);
+        pub fn aether_mac_file_received(path: *const c_char);
         pub fn aether_mac_app_run();
         pub fn aether_mac_tray_create(addresses: *const c_char, scale: u32, on_action: extern "C" fn(i32), on_remove: extern "C" fn(*const c_char));
         pub fn aether_mac_tray_addresses(text: *const c_char);
@@ -550,6 +552,7 @@ pub mod clipboard {
     type ItemCb = extern "C" fn(*mut c_void, *const c_char, *const u8, usize);
     extern "C" {
         fn aether_mac_clip_change_count() -> isize;
+        fn aether_mac_clip_files(ctx: *mut c_void, cb: ItemCb);
         fn aether_mac_clip_read(ctx: *mut c_void, cb: ItemCb);
         fn aether_mac_clip_write(text: *const u8, text_len: usize, png: *const u8, png_len: usize) -> isize;
     }
@@ -606,6 +609,12 @@ pub mod clipboard {
         fn read(&self) -> anyhow::Result<Vec<ClipItem>> {
             Ok(read_now())
         }
+        fn files(&self) -> Vec<std::path::PathBuf> {
+            let mut items: Vec<ClipItem> = Vec::new();
+            unsafe { aether_mac_clip_files(&mut items as *mut _ as *mut c_void, collect) };
+            use std::os::unix::ffi::OsStringExt;
+            items.into_iter().map(|i| std::ffi::OsString::from_vec(i.data).into()).collect()
+        }
         fn write(&self, items: &[ClipItem]) -> anyhow::Result<()> {
             let text = items.iter().find(|i| i.mime == MIME_TEXT);
             let png = items.iter().find(|i| i.mime == MIME_PNG);
@@ -632,6 +641,24 @@ pub mod clipboard {
     }
     pub fn decode_png(_data: &[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> {
         anyhow::bail!("not on the Mac")
+    }
+}
+
+/// File work as the person whose Mac this is: the host is their own app.
+pub mod user_files {
+    use std::path::{Path, PathBuf};
+    pub use aether_host_core::files::as_self as as_user;
+
+    pub fn downloads() -> anyhow::Result<PathBuf> {
+        let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("no home folder"))?;
+        Ok(PathBuf::from(home).join("Downloads"))
+    }
+
+    /// The Downloads stack in the Dock bounces, as after any download.
+    pub fn received(path: &Path) {
+        if let Ok(p) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {
+            unsafe { super::ffi::aether_mac_file_received(p.as_ptr()) };
+        }
     }
 }
 
@@ -763,6 +790,12 @@ pub mod tray {
                     unsafe { super::ffi::aether_mac_tray_mute(cfg.mute_speakers) };
                 }
             }
+            // File Transfer with paired devices.
+            7 => {
+                if let Ok(cfg) = crate::config::Config::update(|c| c.file_transfer = !c.file_transfer) {
+                    unsafe { super::ffi::aether_mac_tray_files(cfg.file_transfer) };
+                }
+            }
             // The menu is opening: who is paired.
             5 => {
                 let list: Vec<String> = crate::pairing::Allowlist::host()
@@ -815,6 +848,7 @@ pub mod tray {
             unsafe {
                 super::ffi::aether_mac_tray_create(list.as_ptr(), cfg.stream_scale, on_action, on_remove);
                 super::ffi::aether_mac_tray_mute(cfg.mute_speakers);
+                super::ffi::aether_mac_tray_files(cfg.file_transfer);
             }
             Tray
         }

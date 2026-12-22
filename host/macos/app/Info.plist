@@ -14,6 +14,11 @@
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSLocalNetworkUsageDescription</key><string>Aether streams this Mac to your iPad and iPhone on your local network.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>Files you send from your iPad or iPhone are saved in Downloads.</string>
+	<key>NSDesktopFolderUsageDescription</key><string>So you can save files you copied on the Desktop to your iPad or iPhone.</string>
+	<key>NSDocumentsFolderUsageDescription</key><string>So you can save files you copied in Documents to your iPad or iPhone.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>So you can save files you copied from a drive to your iPad or iPhone.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>So you can save files you copied from a network folder to your iPad or iPhone.</string>
 	<key>NSBonjourServices</key><array><string>_aether._udp</string></array>
 </dict>
 </plist>

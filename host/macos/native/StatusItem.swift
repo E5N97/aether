@@ -47,6 +47,7 @@ public func aether_mac_app_run() {
     let balanced = NSMenuItem(title: "Balanced (75%, lower latency)", action: #selector(onBalanced), keyEquivalent: "")
     let devices = NSMenuItem(title: "Paired Devices", action: nil, keyEquivalent: "")
     let mute = NSMenuItem(title: "Silence Speakers While Connected", action: #selector(onMute), keyEquivalent: "")
+    let files = NSMenuItem(title: "File Transfer with Paired Devices", action: #selector(onFiles), keyEquivalent: "")
     let onAction: ActionCallback
     let onRemove: RemoveCallback
     private var addressItems: [NSMenuItem] = []
@@ -90,6 +91,8 @@ public func aether_mac_app_run() {
         setScale(scale)
         mute.target = self
         menu.addItem(mute)
+        files.target = self
+        menu.addItem(files)
         let login = NSMenuItem(title: "Start at Login", action: #selector(onLogin(_:)), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -191,6 +194,7 @@ public func aether_mac_app_run() {
     @objc func onSharp() { setScale(100); onAction(3) }
     @objc func onBalanced() { setScale(75); onAction(4) }
     @objc func onMute() { onAction(6) }
+    @objc func onFiles() { onAction(7) }
     @objc func onQuit() { onAction(2) }
 }
 
@@ -210,6 +214,11 @@ public func aether_mac_tray_create(_ addresses: UnsafePointer<CChar>?, _ scale: 
 @_cdecl("aether_mac_tray_mute")
 public func aether_mac_tray_mute(_ on: Bool) {
     onMain { StatusMenu.shared?.mute.state = on ? .on : .off }
+}
+
+@_cdecl("aether_mac_tray_files")
+public func aether_mac_tray_files(_ on: Bool) {
+    onMain { StatusMenu.shared?.files.state = on ? .on : .off }
 }
 
 @_cdecl("aether_mac_tray_addresses")

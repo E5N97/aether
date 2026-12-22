@@ -23,6 +23,11 @@ pub trait HostClipboard: Send + Sync {
     /// through the change listener. Blocking, but short.
     fn write(&self, items: &[ClipItem]) -> anyhow::Result<()>;
 
+    /// The files copied in Explorer or Finder, if that is what the clipboard holds.
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
     /// Watch for changes by other apps (`None` stops). Only one listener at a time: the
     /// session that is streaming.
     fn set_listener(&self, listener: Option<ChangeListener>);

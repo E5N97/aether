@@ -24,6 +24,13 @@ message Envelope {
     SecureAttention secure_attention = 25;
     PointerEdge pointer_edge = 26;    // host → client
     TextFocus text_focus = 27;
+    FilesOpen files_open = 28;
+    FilesReady files_ready = 29;
+    FilesOffer files_offer = 30;      // host → client, on the session
+    FilePut file_put = 31;
+    FileGet file_get = 32;
+    FileStatus file_status = 33;
+    FileEnd file_end = 34;
   }
 }
 
@@ -56,6 +63,7 @@ message HostInfo {
   string session_device = 7;
   bool text_input = 8;           // Key.text is typed as characters (on-screen keyboard, dictation)
   bool text_focus = 9;           // answers TextFocus
+  bool files = 10;               // takes and gives files (FilesOpen)
 }
 
 message HostAddress {
@@ -215,7 +223,25 @@ message ClipboardAck { uint64 seq = 1; bool ok = 2; }
 // Client → host on the control stream: share the clipboard or not (sent at session start and
 // when the setting changes). The host sends nothing until it has seen enabled = true, and then
 // sends its current clipboard at once, so the first paste on the device works.
-message ClipboardMode { bool enabled = 1; }
+message ClipboardMode {
+  bool enabled = 1;
+  bool files = 2;               // understands FilesOffer
+}
+
+// Files travel on a connection of their own: Hello, FilesOpen, then one bidirectional stream per
+// file, opened by the client (host/core/src/files.rs).
+// Client → host. Sent again whenever `live` changes.
+message FilesOpen { bool live = 1; }   // the client is streaming: give way to it
+message FilesReady { bool ok = 1; string reason = 2; }
+message FileItem { string name = 1; uint64 size = 2; int64 modified = 3; } // Unix seconds
+// Someone copied files on the computer: the device may fetch them.
+message FilesOffer { uint64 seq = 1; repeated FileItem items = 2; uint32 folders = 3; }
+// The sender's file. `id`: the same for every try, so the receiver can go on where it stopped.
+message FilePut { bytes id = 1; string name = 2; uint64 size = 3; int64 modified = 4; }
+// `size` and `modified`: what the first `offset` bytes the client has were part of.
+message FileGet { uint64 offer = 1; uint32 index = 2; uint64 offset = 3; uint64 size = 4; int64 modified = 5; }
+message FileStatus { uint64 offset = 1; bool done = 2; string name = 3; string error = 4; }
+message FileEnd { bytes sha256 = 1; }  // of the whole file, after its bytes
 
 message AudioConfig { uint32 sample_rate = 1; uint32 channels = 2; uint32 frame_ms = 3; }
 
