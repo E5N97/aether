@@ -7,6 +7,8 @@ pub mod clipboard;
 pub mod control;
 pub mod files;
 pub mod pace;
+pub mod pads;
+pub mod pen;
 pub mod sender;
 pub mod stats;
 pub mod transport;

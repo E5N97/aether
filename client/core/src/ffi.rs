@@ -36,6 +36,7 @@ pub const AETHER_EVENT_POINTER_TOP_EDGE: i32 = 9; // the captured pointer was pu
 
 /// Files were copied on the computer. text: the offer's number, then a line "size<tab>modified<tab>name" for each.
 pub const AETHER_EVENT_FILES_OFFER: i32 = 12;
+pub const AETHER_EVENT_RUMBLE: i32 = 13; // "index strong weak": a game shakes a controller (motors 0..1)
 
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
 pub type EventCb = extern "C" fn(ctx: *mut c_void, kind: i32, text: *const c_char, stats: *const Stats);
@@ -148,6 +149,7 @@ impl Handler for FfiHandler {
             Event::Pairing { code } => self.emit(AETHER_EVENT_PAIRING, &code, &self.last.clone()),
             Event::WindowsCursor(on) => self.emit(AETHER_EVENT_WINDOWS_CURSOR, if on { "1" } else { "0" }, &self.last.clone()),
             Event::TextFocus(on) => self.emit(AETHER_EVENT_TEXT_FOCUS, if on { "1" } else { "0" }, &self.last.clone()),
+            Event::Rumble(i, strong, weak) => self.emit(AETHER_EVENT_RUMBLE, &format!("{i} {strong} {weak}"), &self.last.clone()),
             Event::FilesOffer(o) => {
                 let mut t = o.seq.to_string();
                 for i in &o.items {
@@ -507,6 +509,26 @@ pub unsafe extern "C" fn aether_send_scroll_momentum(s: *mut AetherSession, dx: 
     input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: true, precise: true }));
 }
 
+/// One sample of a pencil (hosts whose info says `pen`). Phase: 0 begin, 1 move, 2 end, 3 cancel;
+/// position 0..1 of the streamed display, pressure 0..1, angles in radians.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_pencil(s: *mut AetherSession, phase: i32, hovering: bool, x: f32, y: f32, pressure: f32, altitude: f32, azimuth: f32, roll: f32, hover_z: f32) {
+    input(s, pb::input_event::Event::Pencil(pb::Pencil { phase, hovering, x, y, pressure, altitude, azimuth, roll, hover_z }));
+}
+
+/// The whole state of controller `index` (hosts whose info has `gamepads`): buttons as XInput's
+/// bits, sticks -1..1 (up and right positive), triggers 0..1; `gone`: it was disconnected.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_gamepad(s: *mut AetherSession, index: u32, buttons: u32, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, gone: bool) {
+    input(s, pb::input_event::Event::Gamepad(pb::Gamepad { index, buttons, lx, ly, rx, ry, lt, rt, gone }));
+}
+
 /// Disconnect and free the session. Blocks until the network thread has exited; after it returns
 /// no callback will run. Do not call it from inside a callback.
 ///
@@ -638,13 +660,15 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
             i.paired,
             i.text_input,
             i.text_focus,
+            i.pen,
+            i.gamepads,
             json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),
             addrs.join(",")

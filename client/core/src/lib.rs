@@ -116,6 +116,8 @@ pub enum Event<'a> {
     Stalled(bool),
     /// Answer to a text-focus question: the focus is (not) in a text field.
     TextFocus(bool),
+    /// A game shakes a controller: its number, heavy motor, light motor (0..1).
+    Rumble(u32, f32, f32),
     /// Files were copied on the computer (clipboard sharing on): [`files::Files`] can fetch them.
     FilesOffer(pb::FilesOffer),
 }
@@ -150,6 +152,7 @@ enum Incoming {
     WindowsCursor(bool),
     TopEdge,
     TextFocus(bool),
+    Rumble(pb::GamepadRumble),
     Files(pb::FilesOffer),
 }
 
@@ -476,6 +479,9 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Ok(Msg::TextFocus(t)) => {
                     let _ = tx.send(Incoming::TextFocus(t.editable));
                 }
+                Ok(Msg::GamepadRumble(r)) => {
+                    let _ = tx.send(Incoming::Rumble(r));
+                }
                 Ok(Msg::FilesOffer(o)) => {
                     let _ = tx.send(Incoming::Files(o));
                 }
@@ -606,6 +612,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 });
             }
             Some(i) = incoming.recv() => match i {
+                Incoming::Rumble(r) => h.event(Event::Rumble(r.index, r.strong, r.weak)),
                 Incoming::Files(o) => h.event(Event::FilesOffer(o)),
                 Incoming::Ack(seq, ok) => h.clipboard_ack(seq, ok),
                 Incoming::WindowsCursor(on) => h.event(Event::WindowsCursor(on)),

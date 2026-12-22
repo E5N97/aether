@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.16 (unreleased)
+
+### Apple Pencil
+- The Pencil is a real pen on the computer: drawing apps get how hard you press, how you tilt it, and where it hovers (on an iPad and Pencil that support hover). Turning a Pencil Pro turns the brush in apps that support it.
+- Works with Windows Ink, and as a graphics tablet on the Mac. No extra driver.
+- The hand resting on the screen no longer clicks or drags while you use the Pencil.
+
+### Game controllers
+- Controllers connected to the iPad or iPhone work in games on Windows, up to four, as Xbox 360 controllers with vibration.
+- The PC needs the ViGEmBus driver, which Sunshine also uses; the app says so when it is missing. macOS doesn't let other apps add controllers.
+- Buttons are let go by themselves if the connection is lost.
+
+Both the app and the host need this version.
+
 ## 1.0.15 (2026-12-22)
 
 ### Files and photos

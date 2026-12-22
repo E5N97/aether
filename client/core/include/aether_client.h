@@ -51,6 +51,7 @@ enum {
     // Files were copied on the computer. text: the offer's number, then a line per file:
     // "size<tab>modified (Unix seconds)<tab>name". Fetch them with aether_files_fetch.
     AETHER_EVENT_FILES_OFFER = 12,
+    AETHER_EVENT_RUMBLE = 13,          // "index strong weak": a game shakes a controller (motors 0..1)
     AETHER_EVENT_STALLED = 11,         // "1": nothing arrives from the host any more (it may recover); "0": it is back
     AETHER_EVENT_POINTER_TOP_EDGE = 9, // the captured pointer was pushed past the top of the PC screen: release it
 };
@@ -146,6 +147,12 @@ void aether_send_pointer_delta(AetherSession *session, float dx, float dy);  // 
 void aether_send_button(AetherSession *session, uint32_t button, bool down);  // 0 L 1 R 2 M 3 back 4 fwd
 void aether_send_scroll(AetherSession *session, float dx, float dy, bool precise);  // points
 void aether_send_scroll_momentum(AetherSession *session, float dx, float dy);       // points, after lift-off
+// A pencil sample (hosts whose info says "pen"). phase: 0 begin, 1 move, 2 end, 3 cancel; angles in radians.
+void aether_send_pencil(AetherSession *session, int32_t phase, bool hovering, float x, float y, float pressure,
+                        float altitude, float azimuth, float roll, float hover_z);
+// A controller's whole state (hosts whose info has "gamepads"): XInput's button bits, sticks -1..1, triggers 0..1.
+void aether_send_gamepad(AetherSession *session, uint32_t index, uint32_t buttons, float lx, float ly, float rx, float ry,
+                         float lt, float rt, bool gone);
 
 // Blocks until the network thread exits; no callbacks after it returns. Not from a callback.
 void aether_disconnect(AetherSession *session);

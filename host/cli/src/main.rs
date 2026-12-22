@@ -182,6 +182,9 @@ enum Cmd {
         /// Move the host pointer to the centre of the stream (input path check).
         #[arg(long, hide = true)]
         test_input: bool,
+        /// Draw strokes with a pen that presses harder and harder, and move a controller's stick.
+        #[arg(long, hide = true)]
+        test_pen: bool,
         /// Write the received audio to this WAV file (48 kHz stereo s16), and report its level.
         #[arg(long, hide = true)]
         audio_out: Option<PathBuf>,
@@ -419,14 +422,14 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Serve { enc, bind, fec, fec_min, service } => serve(enc, bind, fec, fec_min, service).await,
-        Cmd::Recv { addr, device, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, audio_out, test_clipboard, send, fetch } => {
+        Cmd::Recv { addr, device, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, test_pen, audio_out, test_clipboard, send, fetch } => {
             let mut mode = aether_client::Mode::default();
             if let Some(v) = virtual_display {
                 let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
                 let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
                 mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only };
             }
-            recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, test_input, audio_out, test_clipboard, send, fetch)
+            recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, (test_input, test_pen), audio_out, test_clipboard, send, fetch)
         }
         Cmd::Send { addr, files, device } => send_files(addr, device, files),
     }
@@ -1216,6 +1219,12 @@ async fn session(
     let control = tokio::spawn(async move {
         // Injection runs on its own thread, which follows the input desktop (UAC prompts).
         let input = input::InputThread::spawn(rect);
+        let shake = edge_out.clone();
+        input.run(move |inj| {
+            inj.on_rumble(move |index, strong, weak| {
+                let _ = shake.send(Msg::GamepadRumble(pb::GamepadRumble { index, strong, weak }));
+            })
+        });
         let mut last_host_draws = None;
         // The newest text-focus question; older ones still being worked on give up.
         let focus_asked = Arc::new(AtomicU64::new(0));
@@ -1692,7 +1701,9 @@ fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
         E::Scroll(s) => inj.scroll_points(s.dx, s.dy, s.momentum),
         #[cfg(not(target_os = "macos"))]
         E::Scroll(s) => inj.scroll((s.dx * 3.0).round() as i32, (s.dy * 3.0).round() as i32),
-        _ => {}
+        E::Pencil(p) => inj.pen(&p),
+        E::Gamepad(g) => inj.gamepad(g),
+        E::Touch(_) => {}
     }
 }
 
@@ -1843,6 +1854,8 @@ fn host_info() -> pb::HostInfo {
         text_input: true,
         text_focus: true,
         files: true,
+        pen: true,
+        gamepads: if host_platform::pads::available() { aether_host_core::pads::MOST } else { 0 },
         virtual_display: vdd::available(),
         paired: false,
         session_device: String::new(),
@@ -1996,6 +2009,7 @@ impl aether_client::Handler for RecvHandler {
                 }
                 s.enc.clear(); s.net.clear(); s.total.clear();
             }
+            aether_client::Event::Rumble(i, strong, weak) => println!("controller {} shakes: {strong:.2} {weak:.2}", i + 1),
             aether_client::Event::WindowsCursor(on) => {
                 if !s.quiet { println!("windows draws the cursor: {on}"); }
             }
@@ -2025,7 +2039,7 @@ impl aether_client::Handler for RecvHandler {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: bool, audio_out: Option<PathBuf>, test_clipboard: bool, send: Vec<PathBuf>, fetch: Option<PathBuf>) -> Result<()> {
+fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: (bool, bool), audio_out: Option<PathBuf>, test_clipboard: bool, send: Vec<PathBuf>, fetch: Option<PathBuf>) -> Result<()> {
     let transfers = if send.is_empty() && fetch.is_none() { None } else { Some(open_files(addr, &device)?) };
     let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
     let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, audio: RecvAudio { keep: audio_out.is_some(), ..Default::default() }, ..Default::default() }));
@@ -2292,7 +2306,28 @@ fn test_clipboard_both_ways(session: &aether_client::Session, state: &Arc<Mutex<
 }
 
 /// Optional input test, then wait out the session (or until it fails).
-fn recv_body(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>, seconds: u64, test_input: bool) {
+fn recv_body(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>, seconds: u64, (test_input, test_pen): (bool, bool)) {
+    if test_pen {
+        use aether_protocol::control::pb::input_event::Event as E;
+        let send = |e| {
+            session.send(Msg::Input(pb::InputEvent { client_ts_us: 0, event: Some(e) }));
+            std::thread::sleep(Duration::from_millis(4));
+        };
+        std::thread::sleep(Duration::from_secs(2));
+        for stroke in 0..3 {
+            for i in 0..=250 {
+                let t = i as f32 / 250.0;
+                // A quarter of the way hovering, then drawing, leaning further and further right.
+                let hovering = i < 50;
+                let phase = if i == 50 { 0 } else if i == 250 { 2 } else { 1 };
+                send(E::Pencil(pb::Pencil { phase, hovering, x: 0.4 + 0.2 * t, y: 0.4 + 0.1 * stroke as f32, pressure: if hovering { 0.0 } else { t }, altitude: 1.5 - t, azimuth: 0.0, roll: t, hover_z: 0.5 }));
+                if i % 10 == 0 {
+                    send(E::Gamepad(pb::Gamepad { buttons: 0x1000, lx: t, rt: t, ..Default::default() }));
+                }
+            }
+        }
+        send(E::Gamepad(pb::Gamepad { gone: true, ..Default::default() }));
+    }
     if test_input {
         std::thread::sleep(Duration::from_secs(2));
         use aether_protocol::control::pb::input_event::Event as E;

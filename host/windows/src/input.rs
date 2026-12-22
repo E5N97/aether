@@ -5,7 +5,9 @@
 //! the streamed display (the iPad draws the cursor locally and sends where it is), buttons and
 //! high-resolution wheel deltas are passed through. Everything held is released on drop.
 
+use aether_host_core::pen::{self, Sample, Step, Tracker};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
 
@@ -34,6 +36,16 @@ pub struct Injector {
     last_abs: Option<(f32, f32)>,
     /// Last answer of [`game_has_mouse`], for logging changes.
     game_logged: bool,
+    pen: Option<crate::pen::Device>,
+    pen_steps: Tracker,
+    /// When the pen was last sent.
+    pen_sent: Option<Instant>,
+    /// Windows refused to make a pen: not asked again for every sample.
+    pen_refused: Option<Instant>,
+    /// Windows took no pen: this stroke is made with the mouse.
+    pen_is_mouse: bool,
+    pads: Option<crate::pads::Pads>,
+    rumble: Option<crate::pads::Rumble>,
 }
 
 /// An app (a game, in mouse-look) has hidden the Windows cursor and reads the mouse itself.
@@ -171,15 +183,18 @@ impl InputThread {
             .name("aether-input".into())
             .spawn(move || {
                 let _ = crate::desktop::follow_input_desktop();
-                let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false, last_abs: None, game_logged: false };
+                let mut inj = Injector::default();
+                inj.rect = rect;
                 let mut checked = std::time::Instant::now();
                 let mut placed = std::time::Instant::now();
                 loop {
-                    match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                    let wait = if inj.pen_steps.near() { 20 } else { 250 };
+                    match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
                         Ok(f) => f(&mut inj),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     }
+                    inj.pen_tick();
                     // The streamed display moved or changed its mode: aim where it is now.
                     if placed.elapsed() >= std::time::Duration::from_secs(1) {
                         placed = std::time::Instant::now();
@@ -286,7 +301,9 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
 
 impl Injector {
     pub fn new(rect: Rect) -> Self {
-        Injector { rect: Some(rect), keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false, last_abs: None, game_logged: false }
+        let mut i = Injector::default();
+        i.rect = Some(rect);
+        i
     }
 
     pub fn set_rect(&mut self, rect: Rect) {
@@ -367,6 +384,90 @@ impl Injector {
         let nx = ((px - vx as f32) * 65535.0 / (vw - 1) as f32).round() as i32;
         let ny = ((py - vy as f32) * 65535.0 / (vh - 1) as f32).round() as i32;
         send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny, 0)]);
+    }
+
+    /// The device's pencil, as a pen of this PC.
+    pub fn pen(&mut self, p: &pen::Message) {
+        for (step, s) in self.pen_steps.event(p, Instant::now()) {
+            self.pen_step(step, &s);
+        }
+    }
+
+    /// Windows lets go of a pen it hears nothing of for a while, even one that is held still.
+    fn pen_tick(&mut self) {
+        if let Some((step, s)) = self.pen_steps.tick(Instant::now()) {
+            self.pen_step(step, &s);
+        } else if self.pen_steps.near() && !self.pen_is_mouse && self.pen_sent.is_some_and(|t| t.elapsed() > Duration::from_millis(40)) {
+            let (step, s) = self.pen_steps.last();
+            self.pen_step(step, &s);
+        }
+    }
+
+    fn pen_step(&mut self, step: Step, s: &Sample) {
+        let Some(r) = self.rect else { return };
+        let at = windows::Win32::Foundation::POINT {
+            x: r.x + (s.x * (r.width - 1) as f32).round() as i32,
+            y: r.y + (s.y * (r.height - 1) as f32).round() as i32,
+        };
+        self.pen_sent = Some(Instant::now());
+        if !self.pen_is_mouse {
+            if self.pen_try(step, s, at) {
+                return;
+            }
+            // Another desktop (a UAC prompt, the lock screen): a new pen there, or the mouse.
+            self.pen = None;
+            if let Ok(Some(name)) = crate::desktop::follow_input_desktop() {
+                eprintln!("input: now on the {name} desktop");
+            }
+            if matches!(step, Step::Hover | Step::Down) && self.pen_try(Step::Hover, s, at) && (step == Step::Hover || self.pen_try(step, s, at)) {
+                return;
+            }
+        }
+        match step {
+            Step::Hover => {
+                self.pen_is_mouse = false; // try the pen again with the next stroke
+                self.move_abs(s.x, s.y);
+            }
+            Step::Down => {
+                self.pen_is_mouse = true;
+                self.move_abs(s.x, s.y);
+                self.button(0, true);
+            }
+            Step::Move => self.move_abs(s.x, s.y),
+            Step::Up | Step::Leave => {
+                if self.buttons.contains(&0) && self.pen_is_mouse {
+                    self.button(0, false);
+                }
+                self.pen_is_mouse = false;
+            }
+        }
+    }
+
+    fn pen_try(&mut self, step: Step, s: &Sample, at: windows::Win32::Foundation::POINT) -> bool {
+        if self.pen.is_none() {
+            if self.pen_refused.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                return false;
+            }
+            match crate::pen::Device::new() {
+                Ok(d) => self.pen = Some(d),
+                Err(e) => {
+                    eprintln!("input: no pen: {e}");
+                    self.pen_refused = Some(Instant::now());
+                    return false;
+                }
+            }
+        }
+        self.pen.as_ref().is_some_and(|d| d.send(step, s, at).is_ok())
+    }
+
+    /// Who to tell when a game shakes a controller.
+    pub fn on_rumble(&mut self, f: impl Fn(u32, f32, f32) + Send + Sync + 'static) {
+        self.rumble = Some(std::sync::Arc::new(f));
+    }
+
+    pub fn gamepad(&mut self, g: aether_host_core::pads::Message) {
+        let rumble = &self.rumble;
+        self.pads.get_or_insert_with(|| crate::pads::Pads::new(rumble.clone())).send(g);
     }
 
     pub fn move_rel(&mut self, dx: f32, dy: f32) {
@@ -459,6 +560,10 @@ impl Injector {
 
     /// Release everything still held (session ended mid-press).
     pub fn release_all(&mut self) {
+        for (step, s) in self.pen_steps.lift() {
+            self.pen_step(step, &s);
+        }
+        self.pads = None;
         for k in self.keys.clone() {
             self.key(k, false);
         }

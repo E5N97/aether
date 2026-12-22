@@ -33,6 +33,7 @@ mod ffi {
         pub fn aether_mac_move_abs(x: f32, y: f32);
         pub fn aether_mac_move_rel(dx: f32, dy: f32);
         pub fn aether_mac_button(b: u32, down: bool);
+        pub fn aether_mac_pen(step: u32, x: f32, y: f32, pressure: f32, tilt_x: f32, tilt_y: f32, rotation: f32);
         pub fn aether_mac_scroll(dx: i32, dy: i32);
         pub fn aether_mac_scroll_points(dx: f32, dy: f32, momentum: bool);
         pub fn aether_mac_key(usage: u32, down: bool);
@@ -424,9 +425,18 @@ pub mod audio {
     }
 }
 
+pub mod pads {
+    /// macOS only lets apps with a special permission from Apple make a virtual controller.
+    pub fn available() -> bool {
+        false
+    }
+}
+
 pub mod input {
     use super::ffi;
-    use std::sync::mpsc::{channel, Sender};
+    use aether_host_core::pen::{self, Sample, Step, Tracker};
+    use std::time::{Duration, Instant};
+    use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
     use std::thread::JoinHandle;
 
     #[derive(Clone, Copy, Debug)]
@@ -440,7 +450,7 @@ pub mod input {
     /// CGEvent injection into the display being streamed (set when the pipeline starts).
     #[derive(Default)]
     pub struct Injector {
-        _private: (),
+        pen: Tracker,
     }
 
     impl Injector {
@@ -465,6 +475,29 @@ pub mod input {
                 unsafe { ffi::aether_mac_move_rel(dx.clamp(-1e5, 1e5), dy.clamp(-1e5, 1e5)) }
             }
         }
+        /// The device's pencil, as a tablet's pen.
+        pub fn pen(&mut self, p: &pen::Message) {
+            for (step, s) in self.pen.event(p, Instant::now()) {
+                Self::pen_step(step, &s);
+            }
+        }
+        fn pen_tick(&mut self) {
+            if let Some((step, s)) = self.pen.tick(Instant::now()) {
+                Self::pen_step(step, &s);
+            }
+        }
+        fn pen_step(step: Step, s: &Sample) {
+            let step = match step {
+                Step::Hover => 0,
+                Step::Down => 1,
+                Step::Move => 2,
+                Step::Up => 3,
+                Step::Leave => 4,
+            };
+            unsafe { ffi::aether_mac_pen(step, s.x, s.y, s.pressure, s.tilt_x, s.tilt_y, s.rotation) }
+        }
+        pub fn on_rumble(&mut self, _: impl Fn(u32, f32, f32) + Send + Sync + 'static) {}
+        pub fn gamepad(&mut self, _: aether_host_core::pads::Message) {}
         pub fn take_top_edge(&mut self) -> bool {
             false
         }
@@ -481,6 +514,9 @@ pub mod input {
             }
         }
         pub fn release_all(&mut self) {
+            for (step, s) in self.pen.lift() {
+                Self::pen_step(step, &s);
+            }
             unsafe { ffi::aether_mac_release_all() }
         }
     }
@@ -508,8 +544,14 @@ pub mod input {
                 .name("aether-input".into())
                 .spawn(move || {
                     let mut inj = Injector::default();
-                    for job in rx {
-                        job(&mut inj);
+                    loop {
+                        let wait = Duration::from_millis(if inj.pen.near() { 50 } else { 60_000 });
+                        match rx.recv_timeout(wait) {
+                            Ok(job) => job(&mut inj),
+                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                        inj.pen_tick();
                     }
                 })
                 .ok();

@@ -19,6 +19,8 @@ final class Injector: @unchecked Sendable {
     var frac = CGPoint.zero
     var speed: CGFloat = 0          // smoothed pointer speed, points per ms
     var lastRel: TimeInterval = 0
+    /// While an event of the pen is made: how it is held.
+    private var stylus: Stylus?
     /// The pointer was last put somewhere (a finger, or an unlocked pointer), not moved from where it was.
     var placed = false
 
@@ -32,6 +34,7 @@ final class Injector: @unchecked Sendable {
 
     private func post(_ e: CGEvent?, extra: CGEventFlags = []) {
         guard let e else { return }
+        if let s = stylus { s.mark(e) }
         e.flags = flags.union(extra).union(CapsLock.isOn ? .maskAlphaShift : [])
         e.post(tap: .cghidEventTap)
     }
@@ -68,6 +71,31 @@ final class Injector: @unchecked Sendable {
         e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(d.y.rounded()))
         post(e)
     }
+
+    /// The device's pencil, as a graphics tablet's pen: mouse events that say how it is held, and
+    /// one as it comes near and leaves (apps switch to their brush with it).
+    /// Steps: 0 hover, 1 down, 2 move, 3 up, 4 leave.
+    func pen(_ step: UInt32, _ x: Float, _ y: Float, _ s: Stylus) {
+        stylus = s
+        defer { stylus = nil }
+        if step == 4 || !penNear {
+            penNear = step != 4
+            let e = CGEvent(source: source)
+            e?.type = .tabletProximity
+            e?.location = cursor
+            Stylus.proximity(e, entering: penNear)
+            post(e)
+            if !penNear { return }
+        }
+        switch step {
+        case 1:
+            moveAbs(x, y)
+            button(0, true)
+        case 3: button(0, false)
+        default: moveAbs(x, y)
+        }
+    }
+    private var penNear = false
 
     /// Raw counts from a locked pointer, as pixels; the cursor moves in points.
     func moveRel(_ dx: Float, _ dy: Float) {
@@ -296,6 +324,41 @@ final class Injector: @unchecked Sendable {
     }
 }
 
+/// How a pen is held, in the terms of a tablet's events.
+struct Stylus {
+    var pressure: Float     // 0..1
+    var tiltX: Float        // degrees from upright, right positive
+    var tiltY: Float        // towards the user positive
+    var rotation: Float     // degrees
+    private static let device: Int64 = 0xAE
+
+    func mark(_ e: CGEvent) {
+        guard e.type != .tabletProximity else { return }
+        e.setIntegerValueField(.mouseEventSubtype, value: Int64(CGEventMouseSubtype.tabletPoint.rawValue))
+        e.setDoubleValueField(.mouseEventPressure, value: Double(pressure))
+        e.setDoubleValueField(.tabletEventPointPressure, value: Double(pressure))
+        // -1..1; up is positive here.
+        e.setDoubleValueField(.tabletEventTiltX, value: Double(tiltX / 90))
+        e.setDoubleValueField(.tabletEventTiltY, value: Double(-tiltY / 90))
+        e.setDoubleValueField(.tabletEventRotation, value: Double(rotation))
+        e.setIntegerValueField(.tabletEventPointButtons, value: pressure > 0 ? 1 : 0)
+        e.setIntegerValueField(.tabletEventDeviceID, value: Self.device)
+    }
+
+    static func proximity(_ e: CGEvent?, entering: Bool) {
+        e?.setIntegerValueField(.tabletProximityEventEnterProximity, value: entering ? 1 : 0)
+        e?.setIntegerValueField(.tabletProximityEventPointerType, value: Int64(NSEvent.PointingDeviceType.pen.rawValue))
+        e?.setIntegerValueField(.tabletProximityEventDeviceID, value: device)
+        e?.setIntegerValueField(.tabletProximityEventPointerID, value: 1)
+        e?.setIntegerValueField(.tabletProximityEventSystemTabletID, value: 1)
+        e?.setIntegerValueField(.tabletProximityEventTabletID, value: 1)
+        e?.setIntegerValueField(.tabletProximityEventVendorPointerType, value: 0x802)      // a general stylus
+        e?.setIntegerValueField(.tabletProximityEventVendorUniqueID, value: device)
+        // Buttons, tilt x and y, position, pressure, rotation.
+        e?.setIntegerValueField(.tabletProximityEventCapabilityMask, value: 0x0001 | 0x0002 | 0x0004 | 0x0040 | 0x0080 | 0x0100 | 0x0400 | 0x2000)
+    }
+}
+
 /// The Mac's Caps Lock, light included.
 enum CapsLock {
     private static let connection: io_connect_t = {
@@ -411,6 +474,11 @@ public func aether_mac_move_abs(_ x: Float, _ y: Float) { injectLock.withLock { 
 
 @_cdecl("aether_mac_move_rel")
 public func aether_mac_move_rel(_ dx: Float, _ dy: Float) { injectLock.withLock { injector.moveRel(dx, dy) } }
+
+@_cdecl("aether_mac_pen")
+public func aether_mac_pen(_ step: UInt32, _ x: Float, _ y: Float, _ pressure: Float, _ tiltX: Float, _ tiltY: Float, _ rotation: Float) {
+    injectLock.withLock { injector.pen(step, x, y, Stylus(pressure: pressure, tiltX: tiltX, tiltY: tiltY, rotation: rotation)) }
+}
 
 @_cdecl("aether_mac_button")
 public func aether_mac_button(_ b: UInt32, _ down: Bool) { injectLock.withLock { injector.button(b, down) } }

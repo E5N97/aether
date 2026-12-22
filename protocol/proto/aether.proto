@@ -31,6 +31,7 @@ message Envelope {
     FileGet file_get = 32;
     FileStatus file_status = 33;
     FileEnd file_end = 34;
+    GamepadRumble gamepad_rumble = 35; // host → client, only to one that has sent a Gamepad
   }
 }
 
@@ -64,6 +65,8 @@ message HostInfo {
   bool text_input = 8;           // Key.text is typed as characters (on-screen keyboard, dictation)
   bool text_focus = 9;           // answers TextFocus
   bool files = 10;               // takes and gives files (FilesOpen)
+  bool pen = 11;                 // InputEvent.pencil is a real pen: pressure, tilt, hover
+  uint32 gamepads = 12;          // how many controllers it can plug in (0: none)
 }
 
 message HostAddress {
@@ -201,10 +204,22 @@ message Pencil {
   float hover_z = 9;      // normalized hover distance
 }
 
+// The whole state of one controller, sent when it changes and, while anything is held, every
+// 250 ms: the host lets go of everything when that stops.
 message Gamepad {
   uint32 index = 1;
+  // As XInput: up 1, down 2, left 4, right 8, menu 0x10, view 0x20, stick clicks 0x40 0x80,
+  // shoulders 0x100 0x200, guide 0x400, A 0x1000, B 0x2000, X 0x4000, Y 0x8000.
   uint32 buttons = 2;
+  // Sticks -1..1 (up and right positive), triggers 0..1.
   float lx = 3; float ly = 4; float rx = 5; float ry = 6; float lt = 7; float rt = 8;
+  bool gone = 9;                 // unplugged
+}
+
+message GamepadRumble {
+  uint32 index = 1;
+  float strong = 2;              // the heavy motor, 0..1
+  float weak = 3;
 }
 
 // Two-way clipboard. Either side sends its clipboard when it changes. The content travels on a
