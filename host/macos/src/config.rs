@@ -20,11 +20,13 @@ pub struct Config {
     /// The picture sent, as a percentage of the display's pixels (100 Sharp, 75 Balanced): the Mac
     /// keeps its layout, the frames are scaled down before encoding (less to encode, less latency).
     pub stream_scale: u32,
+    /// Lock the Mac once a device has disconnected.
+    pub lock_on_disconnect: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bitrate_mbps: None, virtual_display: true, installed_from: None, stream_scale: 100 }
+        Config { bitrate_mbps: None, virtual_display: true, installed_from: None, stream_scale: 100, lock_on_disconnect: false }
     }
 }
 

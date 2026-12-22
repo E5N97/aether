@@ -34,6 +34,11 @@ pub fn is_system() -> bool {
 }
 
 /// The Windows session this process runs in (1+ for a signed-in console, 0 for services).
+/// Lock Windows, as Win+L does. Only from a host in the signed-in session.
+pub fn lock() -> Result<(), String> {
+    unsafe { windows::Win32::System::Shutdown::LockWorkStation() }.map_err(|e| e.to_string())
+}
+
 pub fn session_id() -> u32 {
     let mut id = 0;
     unsafe {

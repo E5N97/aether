@@ -24,6 +24,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
@@ -249,6 +250,64 @@ struct Stream {
     conv: Converter,
     /// The output it listens to.
     id: String,
+    _quiet: Option<Quiet>,
+}
+
+/// This PC's speakers muted while a device plays the sound ("Silence this PC's speakers"). Loopback
+/// listens before the output's own volume, so the device still hears everything.
+struct Quiet(IAudioEndpointVolume);
+
+impl Quiet {
+    /// `None` if they were muted already: then that is how they stay afterwards.
+    unsafe fn new(dev: &windows::Win32::Media::Audio::IMMDevice, id: &str) -> Option<Quiet> {
+        let v: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
+        if v.GetMute().ok()?.as_bool() {
+            return None;
+        }
+        // Written first: after a crash the next start turns the sound back on.
+        if let Err(e) = std::fs::write(muted_file(), id) {
+            eprintln!("  audio: the speakers stay on (no note could be left to turn them back on: {e})");
+            return None;
+        }
+        v.SetMute(true, std::ptr::null()).ok()?;
+        eprintln!("  audio: this PC's speakers are silent while the device is connected");
+        Some(Quiet(v))
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        if unsafe { self.0.SetMute(false, std::ptr::null()) }.is_ok() {
+            let _ = std::fs::remove_file(muted_file());
+        }
+    }
+}
+
+fn muted_file() -> std::path::PathBuf {
+    crate::paths::data_dir().join("speakers-muted.txt")
+}
+
+/// Turn the speakers back on after a session that never ended (crash, power).
+pub fn recover() {
+    let Ok(id) = std::fs::read_to_string(muted_file()) else { return };
+    // Its own thread: COM is set up and taken down with it.
+    let _ = std::thread::spawn(move || unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return;
+        }
+        let r = (|| -> windows::core::Result<()> {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let v: IAudioEndpointVolume = en.GetDevice(&windows::core::HSTRING::from(id.trim()))?.Activate(CLSCTX_ALL, None)?;
+            v.SetMute(false, std::ptr::null())
+        })();
+        match r {
+            Ok(()) => eprintln!("speakers: turned back on after an interrupted session"),
+            Err(e) => eprintln!("speakers: could not be turned back on after an interrupted session: {e}"),
+        }
+        CoUninitialize();
+    })
+    .join();
+    let _ = std::fs::remove_file(muted_file());
 }
 
 /// Frees a `GetMixFormat` allocation.
@@ -291,12 +350,15 @@ impl Stream {
                 (c, None)
             }
         };
+        let id = device_id(&dev).unwrap_or_default();
+        let quiet = if crate::config::Config::load().mute_speakers { Quiet::new(&dev, &id) } else { None };
         let s = Stream {
             capture: client.GetService::<IAudioCaptureClient>().context("IAudioCaptureClient")?,
             client,
             event,
             conv: Converter::new(format),
-            id: device_id(&dev).unwrap_or_default(),
+            id,
+            _quiet: quiet,
         };
         s.client.Start().context("IAudioClient::Start")?;
         Ok(s)
@@ -589,6 +651,35 @@ mod tests {
         let out = Arc::new(Mutex::new(Vec::new()));
         let o = out.clone();
         (out, Box::new(move |ts, pcm: &[i16]| o.lock().unwrap().push((ts, pcm.to_vec()))))
+    }
+
+    #[test]
+    #[ignore = "plays a second of sound with this PC's speakers silent: run with AETHER_DATA_DIR set to a scratch folder"]
+    fn silent_speakers_still_reach_the_device() {
+        assert!(std::env::var_os("AETHER_DATA_DIR").is_some());
+        crate::config::Config::update(|c| c.mute_speakers = true).unwrap();
+        let muted = || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let v: IAudioEndpointVolume = en.GetDefaultAudioEndpoint(eRender, eConsole).unwrap().Activate(CLSCTX_ALL, None).unwrap();
+            v.GetMute().unwrap().as_bool()
+        };
+        let before = muted();
+        let (out, sink) = collect();
+        let cap = AudioCapture::start(sink).unwrap();
+        let during = muted();
+        let play = "$m=New-Object IO.MemoryStream;$w=New-Object IO.BinaryWriter $m;$n=48000;\
+            $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF'));$w.Write(36+$n*2);$w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '));\
+            $w.Write(16);$w.Write([int16]1);$w.Write([int16]1);$w.Write(48000);$w.Write(96000);$w.Write([int16]2);$w.Write([int16]16);\
+            $w.Write([Text.Encoding]::ASCII.GetBytes('data'));$w.Write($n*2);\
+            for($i=0;$i -lt $n;$i++){$w.Write([int16](8000*[Math]::Sin($i*0.0576)))};$m.Position=0;(New-Object Media.SoundPlayer $m).PlaySync()";
+        assert!(std::process::Command::new("powershell").args(["-NoProfile", "-Command", play]).status().unwrap().success());
+        drop(cap);
+        let after = muted();
+        let peak = out.lock().unwrap().iter().flat_map(|(_, p)| p.iter()).map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        eprintln!("muted before {before}, during {during}, after {after}; loudest sample sent {peak}");
+        assert!(during && after == before && peak > 1000);
+        assert!(!muted_file().exists());
     }
 
     #[test]

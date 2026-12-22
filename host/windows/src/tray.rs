@@ -35,6 +35,8 @@ const CMD_SESSION_LOGS: usize = 7;
 const CMD_HOST_LOG: usize = 8;
 const CMD_RESTART: usize = 9;
 const CMD_ABOUT: usize = 10;
+const CMD_MUTE: usize = 11;
+const CMD_LOCK: usize = 12;
 /// Bitrate: Auto = CMD_BITRATE, BITRATES[i] = CMD_BITRATE + 1 + i.
 const CMD_BITRATE: usize = 20;
 /// Copy address i = CMD_ADDR + i.
@@ -446,6 +448,12 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         item(MF_STRING | MF_POPUP, sub.0 as usize, l.add(&label));
     }
     item(checked(cfg.virtual_display), CMD_VIRTUAL_DISPLAY, w!("Virtual display at the device's resolution"));
+    item(checked(cfg.mute_speakers), CMD_MUTE, w!("Silence this PC's speakers while a device is connected"));
+    if service_host {
+        item(checked(cfg.lock_on_disconnect), CMD_LOCK, w!("Lock this PC when a device disconnects"));
+    } else {
+        item(MF_STRING | MF_GRAYED, CMD_LOCK, w!("Lock this PC when a device disconnects (needs the service)"));
+    }
     let devices = crate::pairing::Allowlist::host().list();
     if let Ok(sub) = CreatePopupMenu() {
         if devices.is_empty() {
@@ -508,6 +516,8 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
             save(|cfg| cfg.bitrate_mbps = b);
         }
         CMD_VIRTUAL_DISPLAY => save(|cfg| cfg.virtual_display = !cfg.virtual_display),
+        CMD_MUTE => save(|cfg| cfg.mute_speakers = !cfg.mute_speakers),
+        CMD_LOCK => save(|cfg| cfg.lock_on_disconnect = !cfg.lock_on_disconnect),
         CMD_SESSION_LOGS => {
             if let Err(e) = crate::sys::open_folder(&crate::paths::sessions_dir()) {
                 error_box(&format!("Could not open the session logs:\n\n{e}"));

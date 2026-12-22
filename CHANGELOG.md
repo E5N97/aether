@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.14 (not released yet)
+
+### Connection
+- A picture damaged by a bad network repairs itself in every case: a lost repair request, or the last frame before a still screen, could leave it broken until something moved.
+- When the network goes quiet the device knows within a second, and the stream is back about a second after the network is.
+- Every known address of a computer is tried when connecting, and cancelling is immediate.
+
+### Windows host
+- Keeps streaming through a change of resolution, a new sound output (headphones), sleep and a display driver restart.
+- Displays turned to portrait are streamed upright.
+- The PC stays awake while a device is connected.
+- New in the menu: silence this PC's speakers while a device is connected, and (service only) lock the PC when it disconnects.
+- Caps Lock on the PC no longer changes what is typed from the on-screen keyboard. Brazilian and Japanese keys work.
+- A full disk no longer stops the host, and its log stays under 16 MB.
+- If your monitors can't be put back exactly as they were, only what Windows shows is used; monitors you keep off stay off.
+- The menu's addresses follow network changes, and updating the service keeps its options.
+
+
 ## 1.0.13 (2026-12-22)
 
 ### iPad / iPhone app

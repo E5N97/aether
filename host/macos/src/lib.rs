@@ -327,6 +327,8 @@ pub mod audio {
         }
     }
 
+    pub fn recover() {}
+
     pub struct AudioCapture {
         pub description: String,
     }
@@ -554,6 +556,10 @@ pub mod clipboard {
 pub mod sys {
     pub fn is_elevated() -> bool {
         true // nothing to elevate for on the Mac
+    }
+    /// Not offered on the Mac yet.
+    pub fn lock() -> Result<(), String> {
+        Err("not on the Mac yet".into())
     }
     pub fn session_id() -> u32 {
         0

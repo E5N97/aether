@@ -14,6 +14,10 @@ pub struct Config {
     pub bitrate_mbps: Option<u32>,
     /// Create a virtual display at the device's resolution when the device asks for one.
     pub virtual_display: bool,
+    /// While a device is connected this PC's own speakers are silent: the sound plays there only.
+    pub mute_speakers: bool,
+    /// Lock Windows once a device has disconnected (service only: nothing else can unlock it remotely).
+    pub lock_on_disconnect: bool,
     /// Where `aether-host service install` was run from (the user's copy), so turning the
     /// service off from the tray can start that copy again.
     pub installed_from: Option<String>,
@@ -21,7 +25,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bitrate_mbps: None, virtual_display: true, installed_from: None }
+        Config { bitrate_mbps: None, virtual_display: true, mute_speakers: false, lock_on_disconnect: false, installed_from: None }
     }
 }
 

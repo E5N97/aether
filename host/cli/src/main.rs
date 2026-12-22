@@ -581,6 +581,7 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
     // Monitors left off by a session that crashed. Only once the port is ours: a second copy
     // started by mistake must not pull the display out from under a live session.
     vdd::recover();
+    host_platform::audio::recover();
     let all = addrs::list();
     let mut shown: Vec<String> = all.iter().map(|a| a.ip.to_string()).collect();
     if shown.is_empty() {
@@ -849,7 +850,27 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     if cur.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
         *cur = None;
         host.tray.set_status(tray::Status::Waiting);
+        drop(cur);
+        lock_when_gone(host.clone());
     }
+}
+
+/// "Lock when a device disconnects": not at once, as a device that lost its network comes back by
+/// itself within seconds and should find the desktop as it left it.
+fn lock_when_gone(host: Arc<Host>) {
+    if !(host.service_host || cfg!(target_os = "macos")) || host.shutting_down.load(Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let away = host.current.lock().unwrap().is_none() && !host.shutting_down.load(Ordering::SeqCst);
+        if away && host_platform::config::Config::load().lock_on_disconnect {
+            match host_platform::sys::lock() {
+                Ok(()) => println!("locked: the device has disconnected"),
+                Err(e) => eprintln!("could not lock after the device disconnected: {e}"),
+            }
+        }
+    });
 }
 
 /// What the control stream tells the session loop.
