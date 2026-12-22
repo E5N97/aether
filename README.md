@@ -14,7 +14,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 [![Version 1.0.13](https://img.shields.io/badge/version-1.0.13-ec4899)](https://github.com/E5N97/aether/releases/latest)
 [![Host: Windows 10/11 · macOS](https://img.shields.io/badge/host-Windows%2010%20%7C%2011%20%C2%B7%20macOS-3b82f6)](#install)
 [![Client: iPadOS & iOS](https://img.shields.io/badge/client-iPadOS%20%26%20iOS-8b5cf6)](#install)
-[![GPUs: AMD · NVIDIA · Intel](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel-f97316)](#gpu-support)
+[![GPUs: AMD · NVIDIA · Intel · Apple silicon](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel%20%C2%B7%20Apple%20silicon-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
 **[⬇︎ Download Aether-Setup-1.0.13.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/latest)** ·
@@ -199,8 +199,9 @@ M3 MacBook Air.
 | AMD Radeon | AMF HEVC (ultra-low-latency usage, speed preset, one-frame VBV) | ✅ Tested (RX 6800 XT) |
 | NVIDIA GeForce / RTX | NVENC, direct (P1, ultra-low-latency tuning) | ✅ Tested (RTX 3070 laptop) |
 | Intel | Quick Sync through Media Foundation | 🟡 Supported, untested |
+| Apple silicon (M-series Macs) | VideoToolbox HEVC on the media engine (low-latency rate control) | ✅ Tested (M3 MacBook Air), Mac host in preview |
 
-The encoder follows the GPU that drives the streamed display, with the GPU's Media Foundation encoder as
+On Windows, the encoder follows the GPU that drives the streamed display, with the GPU's Media Foundation encoder as
 the fallback. `AETHER_ENCODER=amf`, `nvenc` or `mf` forces one. On a laptop with two GPUs, set it to its
 discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 
@@ -260,7 +261,7 @@ Hold ⌘ alone for the list. (⌘⎋ belongs to iPadOS Game Mode.)
 | Stage | How | Time (LAN) |
 |---|---|---|
 | Capture | DXGI Desktop Duplication, GPU NV12 conversion, host-drawn cursor | |
-| Encode | AMF / NVENC / Media Foundation HEVC, CBR, infinite GOP, IDR on request | 7 ms with capture |
+| Encode | AMF / NVENC / Media Foundation HEVC (VideoToolbox on a Mac), CBR, infinite GOP, IDR on request | 7 ms with capture |
 | Network | QUIC (Quinn) datagrams + FEC; LAN preferred, Tailscale otherwise | 2-3 ms |
 | Decode | VideoToolbox | about 3 ms |
 | Display | Air Protocol (`AVSampleBufferDisplayLayer` overlay) or Metal | about 8.5 ms |
