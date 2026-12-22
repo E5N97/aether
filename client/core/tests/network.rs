@@ -29,6 +29,26 @@ struct Link {
     jitter_ms: u64,
     /// 0: unlimited. A slow link queues up to 150 ms, then drops, as a router does.
     mbps: f64,
+    /// Hands packets over only this often, as Wi-Fi with power saving does. 0: at once.
+    every_ms: u64,
+}
+
+/// The clock the times of these links are measured from.
+fn origin() -> Instant {
+    static T: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        // Windows lets a program sleep in steps of 16 ms unless it asks for better: links would be
+        // slower than they say.
+        #[cfg(windows)]
+        {
+            #[link(name = "winmm")]
+            extern "system" {
+                fn timeBeginPeriod(ms: u32) -> u32;
+            }
+            unsafe { timeBeginPeriod(1) };
+        }
+        Instant::now()
+    })
 }
 
 /// The relay itself must not lose packets: a keyframe burst overflows a default-sized buffer.
@@ -99,7 +119,12 @@ impl Path {
             at = self.free_at;
         }
         let jitter = (self.random() * (self.link.jitter_ms + 1) as f64) as u64;
-        Some(at + Duration::from_millis(self.link.delay_ms + jitter))
+        at += Duration::from_millis(self.link.delay_ms + jitter);
+        if self.link.every_ms > 0 {
+            let (t, every) = ((at - origin()).as_micros() as u64, self.link.every_ms * 1000);
+            at = origin() + Duration::from_micros(t.div_ceil(every) * every);
+        }
+        Some(at)
     }
 }
 
@@ -121,6 +146,7 @@ fn courier() -> tokio::sync::mpsc::UnboundedSender<Parcel> {
 }
 
 async fn relay(host: SocketAddr, link: Link) -> Relay {
+    origin();
     let front = Arc::new(socket());
     let addr = front.local_addr().unwrap();
     let (down, moves) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
@@ -396,7 +422,7 @@ impl Rig {
     }
 }
 
-const WIFI: Link = Link { loss_pct: 0.0, burst: 1.0, delay_ms: 2, jitter_ms: 1, mbps: 0.0 };
+const WIFI: Link = Link { loss_pct: 0.0, burst: 1.0, delay_ms: 2, jitter_ms: 1, mbps: 0.0, every_ms: 0 };
 
 #[tokio::test(flavor = "multi_thread")]
 async fn typing_over_bad_wifi_always_ends_on_the_right_picture() {
@@ -524,16 +550,16 @@ impl aether_host_core::files::FileHost for Downloads {
 
 /// Send a file over a 60 Mbit/s link with a deep queue. Returns the share of the link used and
 /// how long packets waited in the queue (median and 95th percentile, ms).
-async fn file_over_a_slow_link(live: bool) -> (f64, f64, f64) {
+async fn file_over_a_slow_link(live: bool, every_ms: u64) -> (f64, f64, f64) {
     use aether_host_core::files;
     const MBPS: f64 = 60.0;
-    let dir = std::env::temp_dir().join(format!("aether-net-files-{}-{live}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("aether-net-files-{}-{live}-{every_ms}", std::process::id()));
     std::fs::create_dir_all(dir.join("in")).unwrap();
     let file = dir.join("video.mov");
     std::fs::write(&file, vec![7u8; 60 << 20]).unwrap();
     let id = transport::Identity::from_pkcs8(&transport::Identity::generate_key().unwrap(), "host").unwrap();
     let srv = transport::server("127.0.0.1:0".parse().unwrap(), &id).unwrap();
-    let net = relay(srv.endpoint.local_addr().unwrap(), Link { delay_ms: 5, mbps: MBPS, ..Default::default() }).await;
+    let net = relay(srv.endpoint.local_addr().unwrap(), Link { delay_ms: 5, mbps: MBPS, every_ms, ..Default::default() }).await;
     let inbox = dir.join("in");
     tokio::spawn(async move {
         let conn = srv.endpoint.accept().await.unwrap().await.unwrap();
@@ -570,10 +596,20 @@ async fn file_over_a_slow_link(live: bool) -> (f64, f64, f64) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_beside_a_stream_does_not_fill_the_queue() {
-    let (free, beside) = tokio::join!(file_over_a_slow_link(false), file_over_a_slow_link(true));
+    let (free, beside) = tokio::join!(file_over_a_slow_link(false, 0), file_over_a_slow_link(true, 0));
     println!("alone: {:.0}% of the link, waits {:.0} / {:.0} ms", free.0 * 100.0, free.1, free.2);
     println!("beside a stream: {:.0}% of the link, waits {:.0} / {:.0} ms", beside.0 * 100.0, beside.1, beside.2);
     assert!(free.0 > 0.8, "alone it should use the link");
     assert!(beside.0 > 0.5, "it should still get somewhere");
     assert!(beside.1 < 12.0 && beside.2 < 25.0, "the picture would wait");
+}
+
+/// Wi-Fi that delivers in bursts makes packets wait by itself: the file must not take that for a
+/// queue and stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_beside_a_stream_gets_through_bursty_wifi() {
+    let (used, median, late) = file_over_a_slow_link(true, 12).await;
+    println!("in bursts: {:.0}% of the link, waits {median:.0} / {late:.0} ms", used * 100.0);
+    assert!(used > 0.4, "it should still get somewhere");
+    assert!(median < 35.0 && late < 50.0, "the picture would wait");
 }

@@ -5,6 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 export IPHONEOS_DEPLOYMENT_TARGET=26.0
+# No paths from the builder's home folder in the app.
+export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo"
 for t in aarch64-apple-ios aarch64-apple-ios-sim; do
   cargo build -q -p aether-client --release --target "$t"
 done

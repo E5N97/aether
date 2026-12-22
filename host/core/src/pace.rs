@@ -142,82 +142,123 @@ impl Controller for Paced {
 }
 
 /// A window that keeps the wait it causes near [`Polite::WAIT`] (the idea of LEDBAT++).
+///
+/// The wait is measured against how long packets take when this connection is all but silent, not
+/// against the fastest one ever: on Wi-Fi that delivers in bursts most packets take 10 ms longer
+/// than the luckiest, whatever is sent, and giving way to that would stop the file altogether.
 #[derive(Clone)]
 struct Polite {
     mtu: u64,
     window: f64,
-    /// The shortest round trip of these ten seconds and of the ten before.
-    base: (Duration, Duration),
-    base_since: Instant,
+    /// The round trip when next to nothing is sent, and how much it varies by itself (seconds).
+    idle: Option<(f64, f64)>,
     /// The shortest since the last adjustment: a Wi-Fi stall holds up single packets, a queue all.
     shortest: Duration,
+    /// The same, of packets sent after going quiet: the queue was gone when they left.
+    quiet: Duration,
+    quiet_since: Option<Instant>,
+    /// `shortest` averaged: below `idle`, the network has become faster.
+    usual: f64,
     adjusted: Instant,
     /// No wait seen yet: grow quickly.
     starting: bool,
-    /// Now and then stand back for a moment, so the queue empties and `base` stays honest.
+    /// Now and then stand back for a moment to measure `idle` again.
     rest_at: Instant,
-    resting: bool,
+    /// Quiet measurements still to take.
+    resting: u32,
     lost_at: Instant,
 }
 
 impl Polite {
     const WAIT: f64 = 0.005;
-    const START: f64 = 16.0 * 1024.0;
     const REST_EVERY: Duration = Duration::from_secs(8);
+    /// Measurements at the start, and at every rest.
+    const FIRST: u32 = 5;
+    const REST: u32 = 2;
 
     fn new(now: Instant, mtu: u16) -> Polite {
         Polite {
             mtu: mtu as u64,
-            window: Self::START,
-            base: (Duration::MAX, Duration::MAX),
-            base_since: now,
+            window: 0.0,
+            idle: None,
             shortest: Duration::MAX,
+            quiet: Duration::MAX,
+            quiet_since: None,
+            usual: 0.0,
             adjusted: now,
             starting: true,
-            rest_at: now + Duration::from_secs(1),
-            resting: false,
+            rest_at: now + Self::REST_EVERY,
+            resting: Self::FIRST,
             lost_at: now,
         }
     }
 
+    fn floor(&self) -> f64 {
+        4.0 * self.mtu as f64
+    }
+
     fn window(&self) -> u64 {
-        let w = if self.resting { self.window / 8.0 } else { self.window };
-        (w as u64).max(4 * self.mtu)
+        let w = if self.resting > 0 { 0.0 } else { self.window };
+        w.max(self.floor()) as u64
+    }
+
+    /// The round trip took `t` seconds with next to nothing sent.
+    fn measured(&mut self, t: f64) {
+        self.idle = Some(match self.idle {
+            None => (t, 0.0),
+            // One stall must not count for much.
+            Some((idle, varies)) => {
+                let off = (t - idle).clamp(-0.1, 0.01);
+                (idle + off * 0.3, varies + (off.abs() - varies) * 0.3)
+            }
+        });
     }
 
     fn on_ack(&mut self, now: Instant, trip: Duration, app_limited: bool, active: bool) {
-        if now - self.base_since > Duration::from_secs(10) {
-            self.base = (trip, self.base.0);
-            self.base_since = now;
+        if !active {
+            // Start gently whenever a stream begins.
+            if self.idle.is_some() || self.window > 0.0 {
+                *self = Polite::new(now, self.mtu as u16);
+            }
+            self.adjusted = now;
+            return;
         }
-        self.base.0 = self.base.0.min(trip);
+        if self.resting > 0 {
+            let since = *self.quiet_since.get_or_insert(now);
+            if now.checked_sub(trip).is_some_and(|sent| sent >= since) {
+                self.quiet = self.quiet.min(trip);
+            }
+        } else {
+            self.quiet_since = None;
+            self.quiet = Duration::MAX;
+        }
         self.shortest = self.shortest.min(trip);
-        let base = self.base.0.min(self.base.1);
-        let tick = base.clamp(Duration::from_millis(20), Duration::from_millis(200));
+        let tick = self.shortest.clamp(Duration::from_millis(20), Duration::from_millis(200));
         if now - self.adjusted < tick {
             return;
         }
-        let wait = self.shortest.saturating_sub(base).as_secs_f64();
+        let shortest = self.shortest.as_secs_f64();
+        let quiet = std::mem::replace(&mut self.quiet, Duration::MAX);
         self.adjusted = now;
         self.shortest = Duration::MAX;
-        if !active {
-            // Start gently whenever a stream begins.
-            self.window = Self::START;
-            self.starting = true;
-            self.rest_at = now + Duration::from_secs(1);
-            self.resting = false;
-            return;
-        }
-        if self.resting {
-            self.resting = false; // one tick is enough
+        if self.resting > 0 {
+            if quiet < Duration::MAX {
+                self.measured(quiet.as_secs_f64());
+                self.resting -= 1;
+                self.usual = shortest;
+            }
             return;
         }
         if now >= self.rest_at {
             self.rest_at = now + Self::REST_EVERY;
-            self.resting = true;
+            self.resting = Self::REST;
             return;
         }
-        let room = ((Self::WAIT - wait) / Self::WAIT).clamp(-1.0, 1.0);
+        let Some((idle, varies)) = &mut self.idle else { return };
+        self.usual += (shortest - self.usual) * 0.1;
+        *idle = idle.min(self.usual);
+        let allowed = Self::WAIT + (2.0 * *varies).min(0.015);
+        let room = ((allowed - (shortest - *idle)) / allowed).clamp(-1.0, 1.0);
         if room < 0.5 {
             self.starting = false;
         }
@@ -225,7 +266,14 @@ impl Polite {
             return; // the window isn't what holds it back
         }
         let step = if self.starting { 0.5 } else if room > 0.0 { 0.08 } else { 0.25 };
-        self.window = (self.window * (1.0 + step * room)).clamp(4.0 * self.mtu as f64, 64e6);
+        self.window = (self.window.max(self.floor()) * (1.0 + step * room)).clamp(self.floor(), 64e6);
+        if room < 0.0 && self.window <= self.floor() {
+            // Next to nothing sent and still a wait: it is not its own. The way has changed.
+            self.idle = None;
+            self.resting = Self::FIRST;
+            self.rest_at = now + Self::REST_EVERY;
+            self.starting = true;
+        }
     }
 
     fn on_loss(&mut self, sent: Instant, now: Instant) {
@@ -241,30 +289,55 @@ impl Polite {
 mod tests {
     use super::*;
 
-    /// A link of `mbps` with 10 ms round trip: does the window settle where the wait is short and
-    /// the link still busy?
+    /// 30 s on a link of `mbps` with 10 ms round trip that hands packets over every `batch` ms.
+    /// Returns the wait this connection causes (median and 99th percentile, ms) and the share of
+    /// the link it uses, after the first 5 s.
+    fn run(mbps: f64, batch: f64, extra: impl Fn(f64) -> f64) -> (f64, f64, f64) {
+        let t0 = Instant::now();
+        let mut p = Polite::new(t0, 1200);
+        let (mut ms, mut waits, mut used) = (0.0, vec![], vec![]);
+        while ms < 30_000.0 {
+            let bdp = mbps * 1e6 / 8.0 * 0.010;
+            let w = p.window() as f64;
+            let wait = ((w - bdp) / (mbps * 1e6 / 8.0)).max(0.0) * 1000.0;
+            // Sent at any moment, handed over at the next batch.
+            let sent = ms - (ms * 7.3) % 5.0;
+            let there = sent + 10.0 + wait + extra(ms);
+            let there = if batch > 0.0 { (there / batch).ceil() * batch } else { there };
+            p.on_ack(t0 + Duration::from_secs_f64((ms + 100.0) / 1000.0), Duration::from_secs_f64((there - sent) / 1000.0), false, true);
+            if ms > 5_000.0 {
+                waits.push(wait);
+                used.push((w / bdp).min(1.0));
+            }
+            ms += 1.0;
+        }
+        waits.sort_by(f64::total_cmp);
+        (waits[waits.len() / 2], waits[waits.len() * 99 / 100], used.iter().sum::<f64>() / used.len() as f64)
+    }
+
+    /// Does the window settle where the wait is short and the link still busy?
     #[test]
     fn takes_what_is_left_and_no_more() {
         for mbps in [20.0, 200.0, 1000.0] {
-            let t0 = Instant::now();
-            let mut p = Polite::new(t0, 1200);
-            let (mut now, mut waits, mut used) = (t0, vec![], vec![]);
-            while now - t0 < Duration::from_secs(30) {
-                let bdp = mbps * 1e6 / 8.0 * 0.010;
-                let w = p.window() as f64;
-                let wait = ((w - bdp) / (mbps * 1e6 / 8.0)).max(0.0);
-                p.on_ack(now, Duration::from_secs_f64(0.010 + wait), false, true);
-                if now - t0 > Duration::from_secs(5) {
-                    waits.push(wait * 1000.0);
-                    used.push((w / bdp).min(1.0));
-                }
-                now += Duration::from_millis(1);
-            }
-            waits.sort_by(f64::total_cmp);
-            let (median, worst) = (waits[waits.len() / 2], waits[waits.len() * 99 / 100]);
-            let busy = used.iter().sum::<f64>() / used.len() as f64;
-            assert!(median < 6.0 && worst < 9.0, "{mbps} Mbit/s: waits {median:.1} / {worst:.1} ms");
+            let (median, worst, busy) = run(mbps, 0.0, |_| 0.0);
+            assert!(median < 6.0 && worst < 10.0, "{mbps} Mbit/s: waits {median:.1} / {worst:.1} ms");
             assert!(busy > 0.9, "{mbps} Mbit/s: only {busy:.2} used");
         }
+    }
+
+    #[test]
+    fn bursts_are_not_a_queue() {
+        for batch in [4.0, 8.0, 16.0] {
+            let (median, worst, busy) = run(200.0, batch, |_| 0.0);
+            assert!(busy > 0.7, "every {batch} ms: only {busy:.2} used");
+            assert!(median < batch + 6.0 && worst < batch * 2.0 + 12.0, "every {batch} ms: waits {median:.1} / {worst:.1} ms");
+        }
+    }
+
+    /// The way becomes 40 ms longer after 12 s, and short again after 20 s.
+    #[test]
+    fn a_new_way_is_learned() {
+        let (median, worst, busy) = run(200.0, 0.0, |ms| if (12_000.0..20_000.0).contains(&ms) { 40.0 } else { 0.0 });
+        assert!(busy > 0.75 && median < 7.0 && worst < 45.0, "{busy:.2} used, waits {median:.1} / {worst:.1} ms");
     }
 }
