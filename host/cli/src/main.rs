@@ -613,7 +613,7 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
     }
     match &address {
         Some(ip) => println!("On the iPad or iPhone, add this host with the address  {ip}"),
-        None => println!("No Tailscale or LAN address found; devices will not be able to reach this PC."),
+        None => println!("No Tailscale or LAN address found; devices will not be able to reach this {COMPUTER}."),
     }
     for a in &all {
         println!("  {:<9} {:<40} {}", a.kind.as_str(), a.ip, a.interface);
@@ -625,7 +625,7 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
     println!("Settings and session logs: {}", paths::data_dir().display());
     let paired = pairing::Allowlist::host().list();
     println!("Host key {} (devices pin it at pairing)", transport::fingerprint_hex(&server.cert_fingerprint));
-    println!("Paired devices: {} ({}); a new device must be approved on this PC", paired.len(), pairing::Allowlist::host().path().display());
+    println!("Paired devices: {} ({}); a new device must be approved on this {COMPUTER}", paired.len(), pairing::Allowlist::host().path().display());
     println!("Waiting for a device to connect...");
     let (act_tx, mut actions) = tokio::sync::mpsc::unbounded_channel::<tray::Action>();
     let tx = act_tx.clone();
@@ -1206,7 +1206,7 @@ async fn session(
                     if last_host_draws != Some(m.host_draws) {
                         last_host_draws = Some(m.host_draws);
                         if m.host_draws {
-                            eprintln!("cursor: the device locked its pointer; the PC draws the cursor");
+                            eprintln!("cursor: the device locked its pointer; the {COMPUTER} draws the cursor");
                         } else {
                             eprintln!("cursor: the device released its pointer lock; it draws its own pointer");
                         }
@@ -1730,7 +1730,7 @@ async fn pair(
         }
     }
     if host.pairing.swap(true, Ordering::SeqCst) {
-        return Err("Another device is waiting for approval on the PC. Try again in a moment.".into());
+        return Err(format!("Another device is waiting for approval on the {COMPUTER}. Try again in a moment."));
     }
     struct Busy<'a>(&'a AtomicBool);
     impl Drop for Busy<'_> {
@@ -1749,7 +1749,7 @@ async fn pair(
     );
     let pending = pb::PairResponse { pending: true, host_spki_sha256: host.fingerprint.to_vec(), ..Default::default() };
     ctl::write(send, Msg::PairResponse(pending)).await.map_err(|e| e.to_string())?;
-    host.tray.toast(&format!("{name} wants to connect"), &format!("Pairing code {code}. Approve or deny it on this PC."));
+    host.tray.toast(&format!("{name} wants to connect"), &format!("Pairing code {code}. Approve or deny it on this {COMPUTER}."));
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     let from = conn.remote_address().ip().to_canonical().to_string();
@@ -1766,7 +1766,7 @@ async fn pair(
         _ = tokio::time::sleep(APPROVAL_TIMEOUT) => {
             prompt.close();
             host.pair_strike();
-            return Err("Nobody approved this device on the PC in time.".into());
+            return Err(format!("Nobody approved this device on the {COMPUTER} in time."));
         }
     };
     if !approved {
@@ -1959,7 +1959,7 @@ impl aether_client::Handler for RecvHandler {
                 if !s.quiet { println!("text field focused: {on}"); }
             }
             aether_client::Event::Pairing { code } => {
-                println!("not paired yet: the PC is asking for approval. Pairing code {code}");
+                println!("not paired yet: the computer is asking for approval. Pairing code {code}");
             }
             aether_client::Event::Closed { host_key_changed: Some(seen), reason, .. } => {
                 println!("HOST KEY CHANGED: {}", transport::fingerprint_hex(&seen));
