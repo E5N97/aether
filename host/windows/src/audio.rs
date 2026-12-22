@@ -104,16 +104,20 @@ fn run(sink: FrameSink, stop: Arc<AtomicBool>, ready: mpsc::SyncSender<Result<St
 }
 
 unsafe fn capture_loop(mut sink: FrameSink, stop: &AtomicBool, ready: mpsc::SyncSender<Result<String>>) {
+    // No output now (none connected, or a monitor's speakers going away as it is switched off):
+    // silence until there is one.
     let mut stream = match Stream::open() {
         Ok(s) => {
             let _ = ready.send(Ok(s.describe()));
             Some(s)
         }
         Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
+            let _ = ready.send(Ok(format!("silence until this PC has an output ({e:#})")));
+            None
         }
     };
+    let devices: Option<IMMDeviceEnumerator> = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+    let mut checked = Instant::now();
     drop(ready);
 
     let mut framer = Framer::default();
@@ -168,12 +172,29 @@ unsafe fn capture_loop(mut sink: FrameSink, stop: &AtomicBool, ready: mpsc::Sync
             }
         }
 
+        // Sound now goes to another output (headphones chosen in the taskbar): follow it. The old
+        // one stays valid and silent, so nothing else would tell.
+        if checked.elapsed() >= Duration::from_secs(1) {
+            checked = Instant::now();
+            if let (Some(s), Some(now)) = (&stream, devices.as_ref().and_then(|d| default_output(d))) {
+                if s.id != now {
+                    eprintln!("  audio: the default output changed; following it");
+                    stream = None;
+                    retry_at = Instant::now();
+                }
+            }
+        }
+
         // Nothing playing (or no device): keep the stream clocked with silence.
         let idle = last_data.elapsed();
         if idle > Duration::from_millis(20) {
             let now = clock::now_us();
             // Start where the real audio ended, so the client sees no hole in the stream.
             let next = synth_next.get_or_insert(now.saturating_sub(idle.as_micros() as u64));
+            // The PC slept: don't send hours of silence at once.
+            if now.saturating_sub(*next) > 1_000_000 {
+                *next = now;
+            }
             while *next + FRAME_US <= now {
                 framer.push_silence(FRAME_SAMPLES, *next, &mut sink);
                 *next += FRAME_US;
@@ -208,12 +229,26 @@ impl Drop for Ticker {
     }
 }
 
+/// The id of the output Windows plays through now.
+unsafe fn default_output(en: &IMMDeviceEnumerator) -> Option<String> {
+    device_id(&en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?)
+}
+
+unsafe fn device_id(dev: &windows::Win32::Media::Audio::IMMDevice) -> Option<String> {
+    let p = dev.GetId().ok()?;
+    let id = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as *const _));
+    id
+}
+
 /// One open loopback stream on the current default render device.
 struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     event: Option<HANDLE>,
     conv: Converter,
+    /// The output it listens to.
+    id: String,
 }
 
 /// Frees a `GetMixFormat` allocation.
@@ -261,6 +296,7 @@ impl Stream {
             client,
             event,
             conv: Converter::new(format),
+            id: device_id(&dev).unwrap_or_default(),
         };
         s.client.Start().context("IAudioClient::Start")?;
         Ok(s)

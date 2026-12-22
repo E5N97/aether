@@ -39,9 +39,13 @@ pub struct Injector {
 /// An app (a game, in mouse-look) has hidden the Windows cursor and reads the mouse itself.
 /// False when Windows can't tell.
 fn game_has_mouse() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING, CURSOR_SUPPRESSED};
     let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
     if unsafe { GetCursorInfo(&mut ci) }.is_err() {
+        return false;
+    }
+    // Suppressed: Windows itself hides it on a PC with no mouse, or after touch. No game there.
+    if ci.flags.0 & CURSOR_SUPPRESSED.0 != 0 {
         return false;
     }
     ci.flags.0 & CURSOR_SHOWING.0 == 0 || ci.hCursor.is_invalid()
@@ -162,11 +166,23 @@ impl InputThread {
                 let _ = crate::desktop::follow_input_desktop();
                 let mut inj = Injector { rect, keys: HashSet::new(), buttons: HashSet::new(), frac: (0.0, 0.0), edge_push: 0.0, top_edge: false, last_abs: None, game_logged: false };
                 let mut checked = std::time::Instant::now();
+                let mut placed = std::time::Instant::now();
                 loop {
                     match rx.recv_timeout(std::time::Duration::from_millis(250)) {
                         Ok(f) => f(&mut inj),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    // The streamed display moved or changed its mode: aim where it is now.
+                    if placed.elapsed() >= std::time::Duration::from_secs(1) {
+                        placed = std::time::Instant::now();
+                        let name = crate::display::STREAMED.lock().unwrap().clone();
+                        if let (Some((x, y, width, height)), Some(old)) = (name.and_then(|n| crate::display::rect_of(&n)), inj.rect) {
+                            if (x, y, width, height) != (old.x, old.y, old.width, old.height) {
+                                eprintln!("input: the streamed display is now {width}×{height} at ({x}, {y})");
+                                inj.rect = Some(Rect { x, y, width, height });
+                            }
+                        }
                     }
                     // Cheap periodic check, so the first event after a desktop switch is not lost.
                     if checked.elapsed() >= std::time::Duration::from_millis(250) {
@@ -224,6 +240,11 @@ fn plain_key(c: char, layout: HKL) -> Option<(u16, bool)> {
     }
     let sc = unsafe { MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, Some(layout)) } as u16;
     (sc != 0).then_some((sc, state == 1))
+}
+
+fn caps_lock() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
+    unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
 }
 
 fn push_key(out: &mut Vec<INPUT>, sc: u16, shift: bool) {
@@ -296,10 +317,12 @@ impl Injector {
                 None,
             ))
         };
+        // Caps Lock on at the PC would turn every letter's case around.
+        let caps = caps_lock();
         let mut out = Vec::new();
         for c in text.chars().filter(|c| !c.is_control()).take(MAX_TEXT) {
             match plain_key(c, layout) {
-                Some((sc, shift)) => push_key(&mut out, sc, shift),
+                Some((sc, shift)) => push_key(&mut out, sc, shift != (caps && c.is_ascii_alphabetic())),
                 None => push_unicode(&mut out, c),
             }
         }

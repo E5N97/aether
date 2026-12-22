@@ -140,7 +140,10 @@ pub fn install(serve_args: &[String]) -> Result<(), String> {
     }
     if !same_file(&src, &dst) {
         std::fs::create_dir_all(dst.parent().unwrap()).map_err(|e| format!("create {}: {e}", dst.parent().unwrap().display()))?;
-        std::fs::copy(&src, &dst).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+        // Beside the old one first: a copy that fails half way must not leave this PC without a host.
+        let new = dst.with_extension("new.exe");
+        std::fs::copy(&src, &new).map_err(|e| format!("copy to {}: {e}", new.display()))?;
+        std::fs::rename(&new, &dst).map_err(|e| format!("replace {}: {e}", dst.display()))?;
         let _ = crate::config::Config::update(|c| c.installed_from = Some(src.to_string_lossy().into_owned()));
     }
     let mut cmd = format!("\"{}\" service run", dst.display());
@@ -231,8 +234,9 @@ fn firewall(program: Option<&std::path::Path>) {
     }
 }
 
-/// Stop and delete the service and its copy of the exe. Needs administrator rights.
-pub fn uninstall() -> Result<(), String> {
+/// Stop and delete the service, and (unless `keep_exe`) its copy of the exe. Needs administrator
+/// rights.
+pub fn uninstall(keep_exe: bool) -> Result<(), String> {
     if !is_elevated() {
         return Err("removing the service needs administrator rights".into());
     }
@@ -244,11 +248,14 @@ pub fn uninstall() -> Result<(), String> {
         unsafe { DeleteService(s.0) }.map_err(|e| format!("delete service: {e}"))?;
     }
     let exe = installed_exe();
-    if exe.exists() {
+    if !keep_exe && exe.exists() {
         // Still running (this very process, or the host shutting down): delete at next boot.
         if std::fs::remove_file(&exe).is_err() {
             use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
-            let p = wstr(&exe.to_string_lossy());
+            // Under another name, so a host installed again before then is not deleted with it.
+            let old = exe.with_extension(format!("old-{}.exe", std::process::id()));
+            let doomed = if std::fs::rename(&exe, &old).is_ok() { &old } else { &exe };
+            let p = wstr(&doomed.to_string_lossy());
             unsafe {
                 let _ = MoveFileExW(PCWSTR(p.as_ptr()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
             }

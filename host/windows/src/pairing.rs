@@ -95,7 +95,16 @@ impl Allowlist {
     /// Every paired device, oldest first. A missing file is an empty list; an unreadable one
     /// too (logged), so a damaged file locks devices out rather than letting anyone in.
     pub fn list(&self) -> Vec<Device> {
-        match std::fs::read_to_string(&self.path) {
+        self.try_list().unwrap_or_else(|e| {
+            eprintln!("paired devices {}: {e}", self.path.display());
+            vec![]
+        })
+    }
+
+    /// Fails if there is a list that can't be read just now: changing it then would lose the
+    /// devices on it.
+    fn try_list(&self) -> std::io::Result<Vec<Device>> {
+        Ok(match std::fs::read_to_string(&self.path) {
             Ok(text) => match serde_json::from_str::<DevicesFile>(&text) {
                 Ok(f) => f.devices.into_iter().filter(|d| parse_fingerprint(&d.fingerprint).is_some()).collect(),
                 Err(e) => {
@@ -103,8 +112,9 @@ impl Allowlist {
                     vec![]
                 }
             },
-            Err(_) => vec![],
-        }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(e),
+        })
     }
 
     pub fn find(&self, fingerprint: &[u8; 32]) -> Option<Device> {
@@ -116,7 +126,7 @@ impl Allowlist {
     pub fn add(&self, fingerprint: &[u8; 32], name: &str, os: &str) -> std::io::Result<Device> {
         let _g = WRITE.lock().unwrap();
         let hex = fingerprint_hex(fingerprint);
-        let mut devices = self.list();
+        let mut devices = self.try_list()?;
         let now = unix_now();
         let dev = Device { fingerprint: hex.clone(), name: name.to_string(), os: os.to_string(), paired_at: now, last_seen: now };
         match devices.iter_mut().find(|d| d.fingerprint == hex) {
@@ -130,7 +140,7 @@ impl Allowlist {
     /// Unpair. False if it was not on the list.
     pub fn remove(&self, fingerprint_hex: &str) -> std::io::Result<bool> {
         let _g = WRITE.lock().unwrap();
-        let mut devices = self.list();
+        let mut devices = self.try_list()?;
         let before = devices.len();
         devices.retain(|d| d.fingerprint != fingerprint_hex);
         if devices.len() == before {

@@ -198,10 +198,11 @@ fn opt_out_of_power_throttling() {
 /// Duplication can go on reporting the last cursor as visible after a game hides it to draw its
 /// own (SetCursor(NULL)), which put a second, stale arrow into the video.
 fn os_cursor_shown() -> Option<bool> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, CURSORINFO, CURSOR_SHOWING, CURSOR_SUPPRESSED};
     let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
     unsafe { GetCursorInfo(&mut ci) }.ok()?;
-    Some(ci.flags.0 & CURSOR_SHOWING.0 != 0 && !ci.hCursor.is_invalid())
+    // Suppressed: hidden by Windows itself on a PC without a mouse; the device still wants one.
+    Some(ci.flags.0 & (CURSOR_SHOWING.0 | CURSOR_SUPPRESSED.0) != 0 && !ci.hCursor.is_invalid())
 }
 
 /// Draw our cursor only where Windows would show one. `os_shows`: the last answer, for logging.
@@ -215,6 +216,25 @@ fn cursor_shown(draw: bool, pointer_visible: bool, os_shows: &mut bool) -> bool 
         eprintln!("cursor: {}", if os { "Windows shows the cursor again" } else { "the app hid the cursor (it draws its own); leaving ours out" });
     }
     os
+}
+
+/// While it lives, the PC neither goes to sleep for lack of input nor turns its screen off:
+/// someone may be watching a film from another room. For the thread that creates it.
+struct StayAwake;
+
+impl StayAwake {
+    fn new() -> StayAwake {
+        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+        StayAwake
+    }
+}
+
+impl Drop for StayAwake {
+    fn drop(&mut self) {
+        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS};
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+    }
 }
 
 fn boost_current_thread(pin_ccd0: bool) {
@@ -236,6 +256,7 @@ impl Pipeline {
         let displays = display::list()?;
         let d = displays.get(cfg.display).ok_or("no such display")?.clone();
         let info = VideoInfo { width: d.width & !1, height: d.height & !1, fps: d.refresh_hz.max(30) };
+        *display::STREAMED.lock().unwrap() = Some(d.device_name.clone());
         let force_idr = Arc::new(AtomicBool::new(true));
         let bitrate_bps = Arc::new(AtomicU64::new(cfg.bitrate_bps));
         let target_bps = bitrate_bps.clone();
@@ -265,6 +286,7 @@ impl Pipeline {
                     }
                 }
                 let _end_period = EndPeriod;
+                let _awake = StayAwake::new();
                 let setup = || -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
                     let gpu = display::open(&d)?;
                     let cap = capture::Capture::new(&gpu.device, &gpu.output)?;
@@ -363,6 +385,7 @@ impl Pipeline {
                 // desktop a cursor move goes out at once.
                 let mut last_desktop = Instant::now() - Duration::from_secs(1);
                 let mut last_capture_error: Option<String> = None;
+                let mut failing_since: Option<Instant> = None;
                 let mut applied_bps = cfg.bitrate_bps;
                 let mut os_shows = true;
                 while !st.load(Ordering::Relaxed) {
@@ -487,10 +510,25 @@ impl Pipeline {
                                 eprintln!("capture: {msg} (retrying)");
                                 last_capture_error = Some(msg);
                             }
+                            // Two things retrying can't mend: this end of the stream is over, and
+                            // the device's next connection starts a fresh one.
+                            if let Err(e) = unsafe { gpu.device.GetDeviceRemovedReason() } {
+                                eprintln!("capture: the graphics driver restarted ({e}); ending the stream");
+                                break;
+                            }
+                            let since = *failing_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() > Duration::from_secs(5) {
+                                failing_since = None; // look again in 5 s
+                                if display::rect_of(&d.device_name).is_none() {
+                                    eprintln!("capture: {} is gone; ending the stream", d.device_name);
+                                    break;
+                                }
+                            }
                             std::thread::sleep(Duration::from_millis(100));
                             continue;
                         }
                     };
+                    failing_since = None;
                     if last_capture_error.take().is_some() {
                         eprintln!("capture: recovered");
                     }

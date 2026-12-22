@@ -39,6 +39,20 @@ fn wstr(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+/// Position and size of a display now, by device name (cheap: asks for its current mode only).
+pub fn rect_of(device_name: &str) -> Option<(i32, i32, i32, i32)> {
+    let name: Vec<u16> = device_name.encode_utf16().chain([0]).collect();
+    let mut m = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    if !unsafe { EnumDisplaySettingsW(PCWSTR(name.as_ptr()), ENUM_CURRENT_SETTINGS, &mut m) }.as_bool() || m.dmPelsWidth == 0 {
+        return None;
+    }
+    let p = unsafe { m.Anonymous1.Anonymous2.dmPosition };
+    Some((p.x, p.y, m.dmPelsWidth as i32, m.dmPelsHeight as i32))
+}
+
+/// The display being streamed, for the input thread to follow if it moves or changes size.
+pub(crate) static STREAMED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Every desktop-attached output across all adapters, in a stable flat order.
 pub fn list() -> Result<Vec<DisplayInfo>> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };

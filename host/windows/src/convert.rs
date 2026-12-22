@@ -21,6 +21,8 @@ pub struct Converter {
     input_cache: Option<(usize, ID3D11VideoProcessorInputView)>,
     width: u32,
     height: u32,
+    /// Size of the desktop image now: a game or the user can change the display's mode mid-session.
+    source: (u32, u32),
 }
 
 impl Converter {
@@ -90,6 +92,7 @@ impl Converter {
                 input_cache: None,
                 width,
                 height,
+                source: (width, height),
             })
         }
     }
@@ -108,6 +111,19 @@ impl Converter {
     /// Queue BGRA→NV12 on the GPU. Returns the NV12 texture (from a small ring so the encoder
     /// can still be reading the previous one).
     pub fn convert(&mut self, bgra: &ID3D11Texture2D) -> Result<ID3D11Texture2D> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { bgra.GetDesc(&mut d) };
+        // The desktop's pixels, evened as the stream's size is; the video keeps its size and the
+        // whole desktop is scaled into it.
+        let source = (d.Width & !1, d.Height & !1);
+        if source != self.source {
+            eprintln!("capture: the display is now {}×{}; scaling it into the {}×{} stream", d.Width, d.Height, self.width, self.height);
+            self.source = source;
+            self.bgra_copy = None;
+            self.input_cache = None;
+            let r = RECT { left: 0, top: 0, right: source.0 as i32, bottom: source.1 as i32 };
+            unsafe { self.vctx.VideoProcessorSetStreamSourceRect(&self.vp, 0, true, Some(&r)) };
+        }
         let source = if let Some(copy) = &self.bgra_copy {
             // Copy mode (driver refused a direct view earlier): one GPU→GPU copy, no CPU.
             unsafe { self.ctx.CopyResource(copy, bgra) };

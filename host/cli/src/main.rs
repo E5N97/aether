@@ -423,10 +423,11 @@ fn service_cmd(action: ServiceCmd) -> Result<()> {
             println!("Service \"{}\" installed and running ({}).", service::SERVICE_NAME, service::installed_exe().display());
             println!("The host now runs as SYSTEM in the signed-in session; UAC prompts and the lock screen work remotely.");
         }),
-        ServiceCmd::Uninstall { relaunch_user } => service::uninstall().map(|_| {
+        ServiceCmd::Uninstall { relaunch_user } => service::uninstall(relaunch_user).map(|_| {
             println!("Service removed.");
             if relaunch_user {
                 // Turned off from the tray: start the user's own copy again, as a double-click would.
+                // Setup's own copy is gone by then: the one in Program Files (kept) does.
                 let exe = Config::load().installed_from.filter(|p| std::path::Path::new(p).exists());
                 let exe = exe.unwrap_or_else(|| std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned());
                 if let Err(e) = host_platform::sys::spawn_as_console_user(&format!("\"{exe}\"")) {
@@ -575,9 +576,11 @@ async fn bind_server(bind: SocketAddr, identity: &transport::Identity) -> Result
 }
 
 async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, service_host: bool) -> Result<()> {
-    vdd::recover(); // monitors left off by a session that crashed
     let identity = pairing::host_identity()?;
     let server = bind_server(bind, &identity).await?;
+    // Monitors left off by a session that crashed. Only once the port is ours: a second copy
+    // started by mistake must not pull the display out from under a live session.
+    vdd::recover();
     let all = addrs::list();
     let mut shown: Vec<String> = all.iter().map(|a| a.ip.to_string()).collect();
     if shown.is_empty() {
@@ -700,13 +703,10 @@ async fn tray_action(host: &Arc<Host>, a: tray::Action) {
         Action::Service(false) => {
             if host.service_host {
                 // The uninstaller stops the service, which stops this host (cleanly, via the stop
-                // event), then starts the user's own copy of the host again. Run it from that copy:
-                // the one in Program Files is about to be deleted.
-                let exe = Config::load()
-                    .installed_from
-                    .filter(|p| std::path::Path::new(p).exists())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
+                // event), then starts the user's own copy of the host again. Always this exe, from
+                // Program Files: this process is SYSTEM, and the copy the service was installed
+                // from may sit in a folder any program can write to.
+                let exe = std::env::current_exe().unwrap_or_default();
                 let mut cmd = std::process::Command::new(&exe);
                 cmd.args(["service", "uninstall", "--relaunch-user"]);
                 #[cfg(windows)]
@@ -1224,13 +1224,18 @@ async fn session(
     let mut last_client: Option<(u64, u64, u64)> = None;
     let mut last_idr_at: Option<Instant> = None;
     let mut only_fixes = 0u32; // monitors turned back off this session
+    let mut only_errors = 0u32;
     if !adaptive {
         println!("  adaptive bitrate and FEC off (AETHER_ADAPTIVE=off)");
     }
     let reason = loop {
         tokio::select! {
             f = rx.recv() => {
-                let Some((f, convert_done)) = f else { break "the encoder stopped".to_string() };
+                let Some((f, convert_done)) = f else {
+                    let reason = "the video stream on this computer stopped".to_string();
+                    let _ = out_tx.send(Msg::Disconnect(pb::Disconnect { reason: reason.clone(), keep_session: false }));
+                    break reason;
+                };
                 if overflowed.swap(false, Ordering::Relaxed) {
                     out.gate.resync();
                 }
@@ -1321,8 +1326,10 @@ async fn session(
             _ = tick.tick() => {
                 // "Only this display": a game or app that reset the display layout can bring the
                 // other monitors back. Turn them off again (a few times at most, then leave it).
-                if let Some(name) = only_display.as_deref() {
-                    match vdd::keep_only(name) {
+                if let Some(name) = only_display.clone() {
+                    // Off this task: it can take a moment, and video is waiting.
+                    let checked = tokio::task::spawn_blocking(move || vdd::keep_only(&name)).await;
+                    match checked.unwrap_or_else(|e| Err(e.into())) {
                         Ok(true) => {
                             only_fixes += 1;
                             println!("  display: another monitor came back on; turned it off again");
@@ -1331,7 +1338,8 @@ async fn session(
                                 only_display = None;
                             }
                         }
-                        Ok(false) => {}
+                        Ok(false) => only_errors = 0,
+                        Err(_) if only_errors < 3 => only_errors += 1, // mid-change, say: look again
                         Err(e) => {
                             println!("  display: couldn't check the layout ({e:#}); not checking again");
                             only_display = None;
