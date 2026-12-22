@@ -85,6 +85,9 @@ fn disk_error(c: &(dyn std::error::Error + 'static)) -> bool {
 /// The reason in a person's words.
 pub fn plain(e: &anyhow::Error) -> String {
     for c in e.chain() {
+        if let Some(r) = c.downcast_ref::<Refused>() {
+            return r.0.clone(); // written for people as it is
+        }
         if let Some(io) = c.downcast_ref::<std::io::Error>() {
             return match io.kind() {
                 std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => "the disk is full".into(),
@@ -539,7 +542,7 @@ async fn take(put: &pb::FilePut, send: &mut SendStream, recv: &mut RecvStream, h
 async fn give(get: &pb::FileGet, send: &mut SendStream, host: &Arc<dyn FileHost>) -> Result<()> {
     // Only what someone at the computer copied, never a path from the device.
     let Some(path) = host.offered(get.offer, get.index) else {
-        return refused("something else has been copied since, copy the file again");
+        return refused("that copy is no longer available, copy the file on the computer again");
     };
     let (run, p) = (host.run(), path.clone());
     let (file, meta) = tokio::task::spawn_blocking(move || {
