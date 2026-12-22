@@ -5,7 +5,7 @@
 //! The question every test asks is the user's: once the screen stops changing, does the device
 //! show what is on it?
 
-use aether_client::{Config, Event, Frame, Handler, LossSim, Mode, Session};
+use aether_client::{Config, Event, Frame, Handler, Mode, Session};
 use aether_host_core::adapt::{Adapt, Limits, PathSample};
 use aether_host_core::control as ctl;
 use aether_host_core::{sender::VideoSender, transport, video_out::VideoOut, EncodedFrame};
@@ -22,6 +22,8 @@ use tokio::net::UdpSocket;
 #[derive(Clone, Copy, Default)]
 struct Link {
     loss_pct: f64,
+    /// Mean packets lost in a row; a burst is also over after 40 ms, as interference is (counted
+    /// in packets alone, one burst would silence a quiet link for seconds).
     burst: f64,
     delay_ms: u64,
     jitter_ms: u64,
@@ -47,22 +49,44 @@ struct Relay {
     moves: Arc<AtomicU32>,
 }
 
+static SEED: AtomicU32 = AtomicU32::new(1);
+
 /// One direction: when a packet leaves the link, or None if it is lost.
 struct Path {
     link: Link,
-    loss: Option<LossSim>,
+    burst_since: Option<Instant>,
     free_at: Instant,
     rng: u64,
 }
 
 impl Path {
     fn new(link: Link) -> Path {
-        Path { link, loss: LossSim::new(link.loss_pct, link.burst), free_at: Instant::now(), rng: 7 }
+        let seed = SEED.fetch_add(0x9E37_79B9, SeqCst) as u64 ^ std::process::id() as u64;
+        Path { link, burst_since: None, free_at: Instant::now(), rng: seed | 1 }
+    }
+
+    /// 0..1
+    fn random(&mut self) -> f64 {
+        self.rng = self.rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.rng >> 33) as f64 / (1u64 << 31) as f64
+    }
+
+    fn lost(&mut self, now: Instant) -> bool {
+        let (p, burst) = (self.link.loss_pct / 100.0, self.link.burst.max(1.0));
+        if p <= 0.0 {
+            return false;
+        }
+        if self.burst_since.is_some_and(|t| now - t > Duration::from_millis(40) || self.random() < 1.0 / burst) {
+            self.burst_since = None;
+        } else if self.burst_since.is_none() && self.random() < p / (burst * (1.0 - p)) {
+            self.burst_since = Some(now);
+        }
+        self.burst_since.is_some()
     }
 
     fn out_at(&mut self, len: usize) -> Option<Instant> {
         let now = Instant::now();
-        if self.loss.as_mut().is_some_and(|l| l.drop_next()) {
+        if self.lost(now) {
             return None;
         }
         let mut at = now;
@@ -74,8 +98,7 @@ impl Path {
             self.free_at += Duration::from_secs_f64(len as f64 * 8.0 / (self.link.mbps * 1e6));
             at = self.free_at;
         }
-        self.rng = self.rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let jitter = if self.link.jitter_ms > 0 { (self.rng >> 33) % (self.link.jitter_ms + 1) } else { 0 };
+        let jitter = (self.random() * (self.link.jitter_ms + 1) as f64) as u64;
         Some(at + Duration::from_millis(self.link.delay_ms + jitter))
     }
 }
@@ -261,6 +284,8 @@ struct Seen {
     screen: u32,
     frames: u64,
     stalls: Vec<bool>,
+    /// Keyframes asked for, as of the last second.
+    asked: u64,
     closed: Option<String>,
 }
 
@@ -276,10 +301,38 @@ impl Handler for Device {
         let mut s = self.0.lock().unwrap();
         match e {
             Event::Stalled(on) => s.stalls.push(on),
+            Event::Stats(st) => s.asked = st.keyframe_requests as u64,
             Event::Closed { reason, .. } => s.closed = Some(reason),
             _ => {}
         }
     }
+}
+
+/// A PC that is asking someone to approve the device never answers: Cancel must not wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_while_waiting_for_approval_is_immediate() {
+    let id = transport::Identity::from_pkcs8(&transport::Identity::generate_key().unwrap(), "host").unwrap();
+    let srv = transport::server("127.0.0.1:0".parse().unwrap(), &id).unwrap();
+    let addr = srv.endpoint.local_addr().unwrap();
+    let (asked, hung_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (a, u) = (asked.clone(), hung_up.clone());
+    tokio::spawn(async move {
+        let conn = srv.endpoint.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        ctl::read(&mut recv).await.unwrap();
+        ctl::read(&mut recv).await.unwrap();
+        ctl::write(&mut send, Msg::PairResponse(pb::PairResponse { pending: true, ..Default::default() })).await.unwrap();
+        a.store(true, SeqCst);
+        conn.closed().await;
+        u.store(true, SeqCst);
+    });
+    let (session, seen) = connect(addr);
+    wait("the question", Duration::from_secs(4), || asked.load(SeqCst)).await;
+    let t = Instant::now();
+    tokio::task::spawn_blocking(move || session.stop()).await.unwrap();
+    assert!(t.elapsed() < Duration::from_millis(500), "stop took {:?}", t.elapsed());
+    wait("the PC noticing", Duration::from_secs(1), || hung_up.load(SeqCst)).await;
+    assert_eq!(seen.lock().unwrap().closed.as_deref(), Some("disconnected"));
 }
 
 fn connect(addr: impl ToString) -> (Session, Arc<Mutex<Seen>>) {
@@ -325,13 +378,13 @@ impl Rig {
         let (keys, t) = (self.host.keyframes.load(SeqCst), Instant::now());
         while self.seen.lock().unwrap().screen != self.host.screen.load(SeqCst) {
             if t.elapsed() > limit {
-                println!("stuck: device shows {}, screen {}, {} keyframes sent meanwhile", self.seen.lock().unwrap().screen, self.host.screen.load(SeqCst), self.host.keyframes.load(SeqCst) - keys);
+                println!("stuck: device shows {}, asked for {} keyframes in all, screen {}, {} keyframes sent meanwhile", self.seen.lock().unwrap().screen, self.seen.lock().unwrap().asked, self.host.screen.load(SeqCst), self.host.keyframes.load(SeqCst) - keys);
                 println!("{}", self.host.trace.lock().unwrap().join("\n"));
-                break;
+                panic!("the device showing the current screen: not within {limit:?}");
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        wait("the device showing the current screen", limit, || self.seen.lock().unwrap().screen == self.host.screen.load(SeqCst)).await
+        t.elapsed()
     }
 
     fn closed(&self) -> Option<String> {

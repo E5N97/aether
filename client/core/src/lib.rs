@@ -359,10 +359,18 @@ async fn resolve(addr: &str) -> Result<Vec<SocketAddr>> {
     Ok(all)
 }
 
-async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedReceiver<Cmd>, stats: &mut Stats) -> Result<()> {
+/// A session the host has agreed to.
+struct Started {
+    conn: aether_host_core::quinn::Connection,
+    send: aether_host_core::quinn::SendStream,
+    recv: aether_host_core::quinn::RecvStream,
+    vc: pb::VideoConfig,
+}
+
+/// Connect, be approved if need be, and hear what the host will stream.
+async fn begin(cfg: &Config, client: &transport::Client, h: &mut impl Handler) -> Result<Started> {
     let addrs = tokio::time::timeout(Duration::from_secs(8), resolve(&cfg.addr)).await.with_context(|| format!("no answer when looking up {}", cfg.addr))??;
-    let client = transport::client(cfg.identity.as_deref(), cfg.pin)?;
-    let conn = connect_first(&client, &addrs, Duration::from_secs(8)).await?;
+    let conn = connect_first(client, &addrs, Duration::from_secs(8)).await?;
     let host_fp = *client.verifier.seen.lock().unwrap();
     let fingerprint = host_fp.map(|f| transport::fingerprint_hex(&f)).unwrap_or_default();
     h.event(Event::Connected { fingerprint, max_datagram: conn.max_datagram_size().unwrap_or(0) });
@@ -410,6 +418,34 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
             Msg::Disconnect(d) => bail!("host refused: {}", d.reason),
             _ => bail!("unexpected first message from host"),
         }
+    };
+    Ok(Started { conn, send, recv, vc })
+}
+
+async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedReceiver<Cmd>, stats: &mut Stats) -> Result<()> {
+    let client = transport::client(cfg.identity.as_deref(), cfg.pin)?;
+    // What the app asked for before the stream started (clipboard sharing on, say), in order.
+    let mut early = std::collections::VecDeque::new();
+    let started = {
+        let begin = begin(&cfg, &client, h);
+        tokio::pin!(begin);
+        loop {
+            tokio::select! {
+                biased;
+                c = cmds.recv() => match c {
+                    Some(Cmd::Stop) | None => break None,
+                    Some(c) => early.push_back(c),
+                },
+                r = &mut begin => break Some(r?),
+            }
+        }
+    };
+    let Some(Started { conn, mut send, mut recv, vc }) = started else {
+        // Cancelled while connecting or waiting for approval: hang up at once, so the PC takes
+        // its question away.
+        client.endpoint.close(0u32.into(), b"cancelled");
+        let _ = tokio::time::timeout(Duration::from_millis(100), client.endpoint.wait_idle()).await;
+        return Ok(());
     };
     stats.width = vc.width;
     stats.height = vc.height;
@@ -480,7 +516,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
         tokio::select! {
             biased;
             // Input first: it must never wait behind a burst of video datagrams.
-            c = cmds.recv() => match c {
+            c = async { match early.pop_front() { Some(c) => Some(c), None => cmds.recv().await } } => match c {
                 Some(Cmd::Keyframe) => {
                     // The decoder failed: references are gone until the next keyframe.
                     let repeat = need_key && last_req.elapsed() < Duration::from_millis(100);
