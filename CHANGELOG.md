@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.15
+## 1.0.15 (2026-12-22)
 
 ### Files and photos
 - Send files, photos and videos to the computer: the Files button in the session, drag and drop onto the desktop, or Send in a computer's menu without starting a stream. They land in its Downloads folder.
