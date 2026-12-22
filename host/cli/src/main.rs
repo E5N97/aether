@@ -1701,7 +1701,7 @@ fn host_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
 }
 
-/// The Mac's name as Sharing settings show it ("Ehsan's MacBook Air").
+/// The Mac's name as Sharing settings show it ("Alex's MacBook Air").
 #[cfg(target_os = "macos")]
 fn host_name() -> String {
     std::process::Command::new("/usr/sbin/scutil")
