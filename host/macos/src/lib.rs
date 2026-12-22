@@ -17,12 +17,14 @@ mod ffi {
     pub type AudioCb = extern "C" fn(*mut c_void, *const f32, isize);
     extern "C" {
         pub fn aether_mac_display_count() -> u32;
+        pub fn aether_mac_display_peek(i: u32, w: *mut u32, h: *mut u32, hz: *mut u32, id: *mut u32) -> bool;
         pub fn aether_mac_display_info(i: u32, w: *mut u32, h: *mut u32, hz: *mut u32, id: *mut u32) -> bool;
         #[allow(clippy::too_many_arguments)]
         pub fn aether_mac_capture_start(index: u32, w: u32, h: u32, fps: u32, bitrate: u64, idle_ms: u64, cursor: bool,
                                         ctx: *mut c_void, on_frame: FrameCb, actx: *mut c_void, on_audio: Option<AudioCb>,
                                         err: *mut c_char, err_len: isize) -> i32;
         pub fn aether_mac_capture_stop();
+        pub fn aether_mac_capture_alive() -> bool;
         pub fn aether_mac_request_keyframe();
         pub fn aether_mac_show_cursor(on: bool);
         pub fn aether_mac_set_bitrate(bps: u64);
@@ -41,7 +43,9 @@ mod ffi {
         pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
         pub fn aether_mac_vd_destroy();
         pub fn aether_mac_app_run();
-        pub fn aether_mac_tray_create(addresses: *const c_char, scale: u32, on_action: extern "C" fn(i32));
+        pub fn aether_mac_tray_create(addresses: *const c_char, scale: u32, on_action: extern "C" fn(i32), on_remove: extern "C" fn(*const c_char));
+        pub fn aether_mac_tray_addresses(text: *const c_char);
+        pub fn aether_mac_tray_devices(text: *const c_char);
         pub fn aether_mac_tray_status(text: *const c_char, streaming: bool);
         pub fn aether_mac_tray_live(text: *const c_char);
         pub fn aether_mac_alert(title: *const c_char, text: *const c_char);
@@ -111,13 +115,22 @@ pub mod display {
 
     pub fn set_dpi_aware() {}
 
-    /// Active displays, the main one first (index 0), sizes in pixels.
+    /// Active displays, the main one first (index 0), sizes in pixels. Wakes a sleeping screen.
     pub fn list() -> anyhow::Result<Vec<DisplayInfo>> {
         let n = unsafe { super::ffi::aether_mac_display_count() };
+        Ok(collect(n, |i, w, h, hz, id| unsafe { super::ffi::aether_mac_display_info(i, w, h, hz, id) }))
+    }
+
+    /// The same, leaving a sleeping screen asleep (then there may be none).
+    pub fn peek() -> anyhow::Result<Vec<DisplayInfo>> {
+        Ok(collect(16, |i, w, h, hz, id| unsafe { super::ffi::aether_mac_display_peek(i, w, h, hz, id) }))
+    }
+
+    fn collect(n: u32, info: impl Fn(u32, &mut u32, &mut u32, &mut u32, &mut u32) -> bool) -> Vec<DisplayInfo> {
         let mut v = Vec::new();
         for i in 0..n {
             let (mut w, mut h, mut hz, mut id) = (0, 0, 0, 0);
-            if unsafe { super::ffi::aether_mac_display_info(i, &mut w, &mut h, &mut hz, &mut id) } {
+            if info(i, &mut w, &mut h, &mut hz, &mut id) {
                 v.push(DisplayInfo {
                     index: i as usize,
                     adapter_index: 0,
@@ -133,12 +146,7 @@ pub mod display {
                 });
             }
         }
-        Ok(v)
-    }
-
-    /// The same as [`list`]: for devices only looking whether this Mac is there.
-    pub fn peek() -> anyhow::Result<Vec<DisplayInfo>> {
-        list()
+        v
     }
 }
 
@@ -242,6 +250,8 @@ pub mod pipeline {
                 let (force, rate, stop, cursor) = (force_idr.clone(), bitrate_bps.clone(), stop.clone(), draw_cursor.clone());
                 let mut applied = cfg.bitrate_bps;
                 let mut shown = false;
+                let frames = sink as usize; // freed only after this thread has been joined
+                let mut turns = 0u32;
                 std::thread::Builder::new().name("aether-encoder-control".into()).spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         if force.swap(false, Ordering::AcqRel) {
@@ -256,6 +266,16 @@ pub mod pipeline {
                         if b != applied && b > 0 {
                             applied = b;
                             unsafe { ffi::aether_mac_set_bitrate(b) };
+                        }
+                        // The capture stopped by itself: let go of the session's end, so it ends
+                        // and the device reconnects, instead of watching a picture that never moves.
+                        turns = turns.wrapping_add(1);
+                        if turns % 100 == 0 && !unsafe { ffi::aether_mac_capture_alive() } {
+                            eprintln!("capture: stopped by macOS; ending the stream");
+                            if let Ok(mut s) = unsafe { &*(frames as *const Mutex<FrameSink>) }.lock() {
+                                *s = Box::new(|_| {});
+                            }
+                            break;
                         }
                         std::thread::sleep(Duration::from_millis(2));
                     }
@@ -378,10 +398,15 @@ pub mod input {
             }
         }
         pub fn move_abs(&mut self, x: f32, y: f32) {
-            unsafe { ffi::aether_mac_move_abs(x, y) }
+            // One bad number must not bring the host down (Swift traps on converting it).
+            if x.is_finite() && y.is_finite() {
+                unsafe { ffi::aether_mac_move_abs(x, y) }
+            }
         }
         pub fn move_rel(&mut self, dx: f32, dy: f32) {
-            unsafe { ffi::aether_mac_move_rel(dx, dy) }
+            if dx.is_finite() && dy.is_finite() {
+                unsafe { ffi::aether_mac_move_rel(dx.clamp(-1e5, 1e5), dy.clamp(-1e5, 1e5)) }
+            }
         }
         pub fn take_top_edge(&mut self) -> bool {
             false
@@ -394,7 +419,9 @@ pub mod input {
         }
         /// Trackpad scroll in points; `momentum` = the device's coasting after lift-off.
         pub fn scroll_points(&mut self, dx: f32, dy: f32, momentum: bool) {
-            unsafe { ffi::aether_mac_scroll_points(dx, dy, momentum) }
+            if dx.is_finite() && dy.is_finite() {
+                unsafe { ffi::aether_mac_scroll_points(dx.clamp(-1e5, 1e5), dy.clamp(-1e5, 1e5), momentum) }
+            }
         }
         pub fn release_all(&mut self) {
             unsafe { ffi::aether_mac_release_all() }
@@ -675,7 +702,33 @@ pub mod tray {
                 println!("picture: {scale}% of the display's pixels");
                 f(Action::Disconnect);
             }
+            // The menu is opening: who is paired.
+            5 => {
+                let list: Vec<String> = crate::pairing::Allowlist::host()
+                    .list()
+                    .iter()
+                    .map(|d| format!("{}\t{}", d.fingerprint, d.name.replace(['\n', '\t'], " ")))
+                    .collect();
+                let t = c(&list.join("\n"));
+                unsafe { super::ffi::aether_mac_tray_devices(t.as_ptr()) };
+            }
             _ => f(Action::Quit),
+        }
+    }
+
+    extern "C" fn on_remove(key: *const std::ffi::c_char) {
+        if key.is_null() {
+            return;
+        }
+        let key = unsafe { std::ffi::CStr::from_ptr(key) }.to_string_lossy().into_owned();
+        match crate::pairing::Allowlist::host().remove(&key) {
+            Ok(_) => {
+                println!("removed the paired device {}", &key[..key.len().min(16)]);
+                if let Some(f) = ON_ACTION.get() {
+                    f(Action::Unpaired(key));
+                }
+            }
+            Err(e) => eprintln!("could not remove the paired device: {e}"),
         }
     }
 
@@ -698,8 +751,12 @@ pub mod tray {
             let _ = ON_ACTION.set(Box::new(on));
             let list = c(&addresses.join("\n"));
             let scale = crate::config::Config::load().stream_scale;
-            unsafe { super::ffi::aether_mac_tray_create(list.as_ptr(), scale, on_action) };
+            unsafe { super::ffi::aether_mac_tray_create(list.as_ptr(), scale, on_action, on_remove) };
             Tray
+        }
+        pub fn set_addresses(&self, addresses: Vec<String>) {
+            let t = c(&addresses.join("\n"));
+            unsafe { super::ffi::aether_mac_tray_addresses(t.as_ptr()) };
         }
         pub fn set_status(&self, status: Status) {
             let (text, on) = match status {
@@ -709,8 +766,6 @@ pub mod tray {
             let t = c(&text);
             unsafe { super::ffi::aether_mac_tray_status(t.as_ptr(), on) };
         }
-        /// Shown in the menu from the next start.
-        pub fn set_addresses(&self, _addresses: Vec<String>) {}
         pub fn toast(&self, title: &str, body: &str) {
             println!("{title}: {body}");
         }

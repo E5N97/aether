@@ -4,6 +4,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import IOKit.hidsystem
 
 final class Injector: @unchecked Sendable {
     let source = CGEventSource(stateID: .hidSystemState)
@@ -18,6 +19,8 @@ final class Injector: @unchecked Sendable {
     var frac = CGPoint.zero
     var speed: CGFloat = 0          // smoothed pointer speed, points per ms
     var lastRel: TimeInterval = 0
+    /// The pointer was last put somewhere (a finger, or an unlocked pointer), not moved from where it was.
+    var placed = false
 
     init() { pos = CGEvent(source: nil)?.location ?? .zero }
 
@@ -29,7 +32,7 @@ final class Injector: @unchecked Sendable {
 
     private func post(_ e: CGEvent?, extra: CGEventFlags = []) {
         guard let e else { return }
-        e.flags = flags.union(extra)
+        e.flags = flags.union(extra).union(CapsLock.isOn ? .maskAlphaShift : [])
         e.post(tap: .cghidEventTap)
     }
 
@@ -44,14 +47,23 @@ final class Injector: @unchecked Sendable {
         switch b { case 0: .left; case 1: .right; default: .center }
     }
 
+    /// A move, or a drag with whichever button is held.
+    private func moveEvent(_ p: CGPoint) -> CGEvent? {
+        let b = held.min() ?? 0
+        let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: p, mouseButton: mouseButton(b))
+        if b > 1 { e?.setIntegerValueField(.mouseEventButtonNumber, value: Int64(b)) }
+        return e
+    }
+
     func moveAbs(_ x: Float, _ y: Float) {
+        placed = true
         let r = bounds
         let p = CGPoint(x: r.minX + CGFloat(min(max(x, 0), 1)) * (r.width - 1),
                         y: r.minY + CGFloat(min(max(y, 0), 1)) * (r.height - 1))
         let c = cursor
         let d = CGPoint(x: p.x - c.x, y: p.y - c.y)
         pos = p
-        let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: p, mouseButton: .left)
+        let e = moveEvent(p)
         e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(d.x.rounded()))
         e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(d.y.rounded()))
         post(e)
@@ -59,6 +71,7 @@ final class Injector: @unchecked Sendable {
 
     /// Raw counts from a locked pointer, as pixels; the cursor moves in points.
     func moveRel(_ dx: Float, _ dy: Float) {
+        placed = false
         // Pixels per point (2 on Retina). CGDisplayPixelsWide gives points on Apple silicon, so
         // read the mode's pixel width: dividing by 1 moved the cursor twice as far.
         let px = CGDisplayCopyDisplayMode(display).map { CGFloat($0.pixelWidth) } ?? CGFloat(CGDisplayPixelsWide(display))
@@ -82,7 +95,7 @@ final class Injector: @unchecked Sendable {
         let r = bounds
         let c = cursor
         pos = CGPoint(x: min(max(c.x + ax, r.minX), r.maxX - 1), y: min(max(c.y + ay, r.minY), r.maxY - 1))
-        let e = CGEvent(mouseEventSource: source, mouseType: moveType(), mouseCursorPosition: pos, mouseButton: .left)
+        let e = moveEvent(pos)
         // Games read the deltas, not the position.
         e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(ix))
         e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(iy))
@@ -102,7 +115,7 @@ final class Injector: @unchecked Sendable {
         }
         if down {
             let now = ProcessInfo.processInfo.systemUptime
-            if let l = lastDown, l.button == b, now - l.at < NSEvent.doubleClickInterval, hypot(l.pos.x - pos.x, l.pos.y - pos.y) < 5 {
+            if let l = lastDown, l.button == b, now - l.at < NSEvent.doubleClickInterval, hypot(l.pos.x - pos.x, l.pos.y - pos.y) < (placed ? 14 : 5) {   // two taps never land on one spot
                 clickCount += 1
             } else {
                 clickCount = 1
@@ -212,8 +225,15 @@ final class Injector: @unchecked Sendable {
 
     func key(_ usage: UInt32, _ down: Bool) {
         guard let code = keycode(usage) else { return }
+        if usage == 0x39 {   // Caps Lock is a state of the system, not something a key event changes
+            if down, !keys.contains(usage) { CapsLock.toggle() }
+            if down { keys.insert(usage) } else { keys.remove(usage) }
+            return
+        }
+        let again = down && keys.contains(usage)
         if down { keys.insert(usage) } else { keys.remove(usage) }
         if let m = modifierFlag(usage) {
+            if again { return }
             if down { flags.insert(m) } else if !otherHolds(m, except: usage) { flags.remove(m) }
             let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
             e?.type = .flagsChanged
@@ -221,6 +241,7 @@ final class Injector: @unchecked Sendable {
             return
         }
         let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+        if again { e?.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }   // held down on the device
         // Real arrow keys carry these two flags; ⌃← / ⌃→ / ⌃↑ (Spaces, Mission Control) look for them.
         post(e, extra: (0x4F...0x52).contains(usage) ? [.maskSecondaryFn, .maskNumericPad] : [])
     }
@@ -272,6 +293,30 @@ final class Injector: @unchecked Sendable {
         for b in held { button(b, false) }
         for k in keys { key(k, false) }
         flags = []
+    }
+}
+
+/// The Mac's Caps Lock, light included.
+enum CapsLock {
+    nonisolated(unsafe) private static let connection: io_connect_t = {
+        var c: io_connect_t = 0
+        let s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
+        guard s != 0 else { return 0 }
+        IOServiceOpen(s, mach_task_self_, UInt32(kIOHIDParamConnectType), &c)
+        IOObjectRelease(s)
+        return c
+    }()
+
+    static var isOn: Bool {
+        var on = false
+        guard connection != 0 else { return false }
+        IOHIDGetModifierLockState(connection, Int32(kIOHIDCapsLockState), &on)
+        return on
+    }
+
+    static func toggle() {
+        guard connection != 0 else { return }
+        IOHIDSetModifierLockState(connection, Int32(kIOHIDCapsLockState), !isOn)
     }
 }
 

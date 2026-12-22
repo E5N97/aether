@@ -98,6 +98,18 @@ func activeDisplays(waitForMode: Bool = true) -> [DisplayInfo] {
     }
 }
 
+/// The same without waking the screen, for devices only looking whether this Mac is there (every few
+/// seconds, from their home screen).
+@_cdecl("aether_mac_display_peek")
+public func aether_mac_display_peek(_ index: UInt32, _ w: UnsafeMutablePointer<UInt32>, _ h: UnsafeMutablePointer<UInt32>,
+                                    _ hz: UnsafeMutablePointer<UInt32>, _ id: UnsafeMutablePointer<UInt32>) -> Bool {
+    let d = activeDisplays(waitForMode: false)
+    guard Int(index) < d.count else { return false }
+    let x = d[Int(index)]
+    w.pointee = UInt32(x.width); h.pointee = UInt32(x.height); hz.pointee = UInt32(x.hz); id.pointee = x.id
+    return true
+}
+
 @_cdecl("aether_mac_display_count")
 public func aether_mac_display_count() -> UInt32 { UInt32(listDisplays().count) }
 
@@ -256,6 +268,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     var audioCtx: UnsafeMutableRawPointer?
     var onAudio: AudioCallback?
     var stopped = false
+    /// ScreenCaptureKit gave up (the display went away, the Mac slept): no more frames will come.
+    private let dead = NSLock()
+    private var isDead = false
+    var died: Bool { dead.withLock { isDead } }
 
     init(encoder: Encoder, fps: Int, idleRefreshMs: UInt64) {
         self.encoder = encoder
@@ -273,6 +289,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         FileHandle.standardError.write("capture stopped: \(error.localizedDescription)\n".data(using: .utf8)!)
+        // The last picture must not be sent for ever as if it were live.
+        videoQueue.async { self.stopped = true; self.last = nil }
+        dead.withLock { isDead = true }
     }
 
     private func onScreen(_ sample: CMSampleBuffer) {
@@ -365,14 +384,17 @@ let control = NSLock()
 
 /// Wait for an async call from a synchronous C entry point.
 func blocking<T>(_ f: @escaping @Sendable () async throws -> T) throws -> T {
-    let sem = DispatchSemaphore(value: 0)
-    nonisolated(unsafe) var result: Result<T, Error>!
+    final class Box: @unchecked Sendable { var result: Result<T, Error>? }
+    let sem = DispatchSemaphore(value: 0), box = Box()
     Task.detached(priority: .userInitiated) {
-        do { result = .success(try await f()) } catch { result = .failure(error) }
+        do { box.result = .success(try await f()) } catch { box.result = .failure(error) }
         sem.signal()
     }
-    sem.wait()
-    return try result.get()
+    // The capture service can hang; the host must not hang with it.
+    guard sem.wait(timeout: .now() + 10) == .success, let r = box.result else {
+        throw NSError(domain: "Aether", code: 3, userInfo: [NSLocalizedDescriptionKey: "macOS's screen capture did not answer"])
+    }
+    return try r.get()
 }
 
 /// Start capturing display `index` at `width`×`height` (scaled by the GPU if that differs from the
@@ -471,6 +493,10 @@ public func aether_mac_show_cursor(_ on: Bool) {
     cfg.showsCursor = on
     stream.updateConfiguration(cfg) { _ in }
 }
+
+/// False once the running capture has stopped by itself.
+@_cdecl("aether_mac_capture_alive")
+public func aether_mac_capture_alive() -> Bool { !(current?.died ?? false) }
 
 @_cdecl("aether_mac_request_keyframe")
 public func aether_mac_request_keyframe() {

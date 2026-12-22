@@ -4,19 +4,29 @@ import AppKit
 public typealias ClipItemCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int) -> Void
 
 @_cdecl("aether_mac_clip_change_count")
-public func aether_mac_clip_change_count() -> Int { NSPasteboard.general.changeCount }
+public func aether_mac_clip_change_count() -> Int { autoreleasepool { NSPasteboard.general.changeCount } }
 
 /// The clipboard now, item by item through `cb`: "text/plain" (UTF-8) and/or "image/png"
 /// (a TIFF or other image is converted to PNG).
 @_cdecl("aether_mac_clip_read")
 public func aether_mac_clip_read(_ ctx: UnsafeMutableRawPointer?, _ cb: ClipItemCallback) {
+    autoreleasepool { readClipboard(ctx, cb) }   // called from a plain thread, which has no pool
+}
+
+private func readClipboard(_ ctx: UnsafeMutableRawPointer?, _ cb: ClipItemCallback) {
     let pb = NSPasteboard.general
     func emit(_ mime: String, _ data: Data) {
         data.withUnsafeBytes { raw in
             mime.withCString { cb(ctx, $0, raw.bindMemory(to: UInt8.self).baseAddress, data.count) }
         }
     }
-    if let s = pb.string(forType: .string), let d = s.data(using: .utf8), !d.isEmpty { emit("text/plain", d) }
+    let types = Set(pb.types ?? [])
+    if let s = pb.string(forType: .string), let d = s.data(using: .utf8), !d.isEmpty {
+        emit("text/plain", d)
+        // Spreadsheet cells and formatted text come with a picture of themselves; it's the text that was copied.
+        if !types.isDisjoint(with: [.rtf, .rtfd, .html, .tabularText]) { return }
+    }
+    if types.contains(.fileURL) { return }   // a file: its icon is not what was copied
     if let png = pb.data(forType: .png) {
         emit("image/png", png)
     } else if let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation,

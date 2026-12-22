@@ -19,6 +19,8 @@ let virtualQueue = DispatchQueue(label: "aether.virtual-display")
 public func aether_mac_vd_create(_ width: UInt32, _ height: UInt32, _ hz: UInt32, _ only: Bool,
                                  _ err: UnsafeMutablePointer<CChar>?, _ errLen: Int) -> UInt32 {
     control.lock(); defer { control.unlock() }
+    // A sleeping screen is woken first: a display created meanwhile never came online.
+    _ = listDisplays()
     // Right after the last one went away macOS sometimes never brings a new one online: try again.
     for attempt in 0..<3 {
         removeVirtual()
