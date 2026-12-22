@@ -11,13 +11,13 @@
 Built for iPadOS from the first line: SwiftUI and Liquid Glass, Stage Manager windows, the iPad menu bar,
 Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform shell.
 
-[![Version 1.0.13](https://img.shields.io/badge/version-1.0.13-ec4899)](https://github.com/E5N97/aether/releases/latest)
+[![Version 1.0.14](https://img.shields.io/badge/version-1.0.14-ec4899)](https://github.com/E5N97/aether/releases/latest)
 [![Host: Windows 10/11 · macOS](https://img.shields.io/badge/host-Windows%2010%20%7C%2011%20%C2%B7%20macOS-3b82f6)](#install)
 [![Client: iPadOS & iOS](https://img.shields.io/badge/client-iPadOS%20%26%20iOS-8b5cf6)](#install)
 [![GPUs: AMD · NVIDIA · Intel · Apple silicon](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel%20%C2%B7%20Apple%20silicon-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-**[⬇︎ Download Aether-Setup-1.0.13.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/latest)** ·
+**[⬇︎ Download Aether-Setup-1.0.14.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/latest)** ·
 [What's new](#new-in-10) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
@@ -207,7 +207,7 @@ discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 
 ## Install
 
-**Windows host.** Download **Aether-Setup-1.0.13.exe** from
+**Windows host.** Download **Aether-Setup-1.0.14.exe** from
 [Releases](https://github.com/E5N97/aether/releases/latest) and run it. The animated installer sets up:
 
 - the Aether service and tray app;
@@ -233,7 +233,7 @@ At the end it shows the PC's addresses to type into the app.
 
 For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow.
 
-**Mac host (preview).** Download **Aether-Host-1.0.13.dmg** from
+**Mac host (preview).** Download **Aether-Host-1.0.14.dmg** from
 [Releases](https://github.com/E5N97/aether/releases/latest), drag **Aether Host** into Applications,
 open it, and allow Screen Recording and Accessibility. It isn't notarized yet: if macOS says it can't
 check the app, open System Settings ▸ Privacy & Security and choose **Open Anyway**. Pair as above,
@@ -286,7 +286,7 @@ cargo build --release
 .\target\release\aether-host.exe recv 127.0.0.1:9777   # test receiver (--loss 2 --burst 3 simulates Wi-Fi)
 .\target\release\aether-host.exe bench -d 0            # local capture+encode latency
 .\target\release\aether-host.exe sessions --last 5     # recent session performance
-host\installer\build.ps1                               # Aether-Setup-1.0.13.exe
+host\installer\build.ps1                               # Aether-Setup-1.0.14.exe
 cargo test
 ```
 Mac host (Mac, from the repo root; needs an Apple Development signing identity):

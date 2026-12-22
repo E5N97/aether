@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.14 (not released yet)
+## 1.0.14 (2026-12-22)
 
 ### Connection
 - A picture damaged by a bad network repairs itself in every case: a lost repair request, or the last frame before a still screen, could leave it broken until something moved.
