@@ -233,7 +233,12 @@ discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 - a Start menu entry and an Apps & Features uninstaller, which can also remove the virtual display
   driver Setup installed (off by default, and never what another app still uses).
 
-Run a newer installer over an older one to update; paired devices and settings stay.
+From 1.0.16 on, the host tells you about new versions and installs them from its taskbar icon. It asks GitHub once a
+day, which you can turn off in the menu. Running a newer installer over an older one works too; paired devices and
+settings stay.
+
+If devices only connect over Tailscale, Windows has probably set your network to **Public**: in **Settings ▸ Network &
+internet**, open the network and choose **Private network**.
 
 At the end it shows the PC's addresses to type into the app.
 

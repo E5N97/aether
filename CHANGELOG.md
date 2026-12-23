@@ -20,6 +20,9 @@
 - Flicking the pointer to the top of the screen no longer makes it bounce back. To reach the iPad's menu bar, let it rest at the top, then push up again.
 - Pressing next to a window's edge to resize it moves the pointer far less: by the smallest step that works, and not at all when it is on the edge already.
 - Connecting while a UAC prompt or the sign-in screen is up no longer shows an empty second screen: you see the prompt, and get the device's own display as soon as it is gone.
+- New versions: the host looks on GitHub once a day and tells you. Click the notification, or "Update to Aether" in the menu, and it downloads the installer, checks it and opens it. You can also check yourself, or turn the daily check off.
+- The menu warns when Windows has set the network to Public, where its firewall blocks local devices, and says how to fix it.
+- The menu says that the service already starts with Windows, instead of a greyed-out option.
 - If Windows refuses to turn the other monitors off, the host keeps trying instead of giving up.
 
 Both the app and the host need this version.

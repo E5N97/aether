@@ -20,6 +20,10 @@ pub struct Config {
     pub lock_on_disconnect: bool,
     /// Paired devices may send files here and fetch what was copied.
     pub file_transfer: bool,
+    /// Ask GitHub once a day for a newer version.
+    pub check_updates: bool,
+    /// The version the user was last told about.
+    pub update_told: Option<String>,
     /// Where `aether-host service install` was run from (the user's copy), so turning the
     /// service off from the tray can start that copy again.
     pub installed_from: Option<String>,
@@ -27,7 +31,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bitrate_mbps: None, virtual_display: true, mute_speakers: false, lock_on_disconnect: false, file_transfer: true, installed_from: None }
+        Config { bitrate_mbps: None, virtual_display: true, mute_speakers: false, lock_on_disconnect: false, file_transfer: true, check_updates: true, update_told: None, installed_from: None }
     }
 }
 

@@ -38,6 +38,10 @@ const CMD_ABOUT: usize = 10;
 const CMD_MUTE: usize = 11;
 const CMD_LOCK: usize = 12;
 const CMD_FILES: usize = 13;
+const CMD_PUBLIC: usize = 14;
+const CMD_UPDATE: usize = 15;
+const CMD_CHECK_NOW: usize = 16;
+const CMD_CHECK_DAILY: usize = 17;
 /// Bitrate: Auto = CMD_BITRATE, BITRATES[i] = CMD_BITRATE + 1 + i.
 const CMD_BITRATE: usize = 20;
 /// Copy address i = CMD_ADDR + i.
@@ -79,6 +83,10 @@ pub enum Action {
     Service(bool),
     /// A device was removed from the paired devices (fingerprint, hex): end its session.
     Unpaired(String),
+    /// Install the newer version that was found.
+    Update,
+    /// Look for a newer version now.
+    CheckUpdates,
 }
 
 struct Inner {
@@ -86,7 +94,13 @@ struct Inner {
     live: Option<Live>,
     /// Every address a device can use, best first.
     addresses: Vec<String>,
+    /// Adapters on a network marked Public, where the firewall keeps devices out.
+    public: Vec<String>,
+    /// A newer version is available.
+    update: Option<String>,
     toast: Option<(String, String)>,
+    /// What a click on the newest notification does.
+    on_click: Option<Action>,
     dirty: bool,
     added: bool,
 }
@@ -105,7 +119,7 @@ pub struct Tray(Arc<Shared>);
 impl Tray {
     /// Start the tray thread. `addresses`: what a device can connect to, best first.
     pub fn spawn(addresses: Vec<String>, service_host: bool, on_action: impl Fn(Action) + Send + Sync + 'static) -> Tray {
-        let inner = Inner { status: Status::Waiting, live: None, addresses, toast: None, dirty: true, added: false };
+        let inner = Inner { status: Status::Waiting, live: None, addresses, public: Vec::new(), update: None, toast: None, on_click: None, dirty: true, added: false };
         let tray = Tray(Arc::new(Shared { inner: Mutex::new(inner), on_action: Box::new(on_action), service_host }));
         let t = tray.clone();
         std::thread::Builder::new().name("aether-tray".into()).spawn(move || unsafe { run(t) }).expect("tray thread");
@@ -124,6 +138,9 @@ impl Tray {
                 Status::Waiting => None,
             },
         };
+        if i.toast.is_some() {
+            i.on_click = None;
+        }
         i.status = status;
         i.live = None;
         i.dirty = true;
@@ -138,11 +155,30 @@ impl Tray {
         }
     }
 
+    /// Local networks Windows has marked Public (adapter names): the menu warns about them.
+    pub fn set_public_networks(&self, adapters: Vec<String>) {
+        self.0.inner.lock().unwrap().public = adapters;
+    }
+
     /// A notification balloon (for example a device asking to pair).
     pub fn toast(&self, title: &str, body: &str) {
         let mut i = self.0.inner.lock().unwrap();
         i.toast = Some((title.to_string(), body.to_string()));
+        i.on_click = None;
         i.dirty = true;
+    }
+
+    /// A notification that does something when it is clicked.
+    pub fn toast_for(&self, title: &str, body: &str, click: Action) {
+        let mut i = self.0.inner.lock().unwrap();
+        i.toast = Some((title.to_string(), body.to_string()));
+        i.on_click = Some(click);
+        i.dirty = true;
+    }
+
+    /// The newer version the menu offers.
+    pub fn set_update(&self, version: Option<String>) {
+        self.0.inner.lock().unwrap().update = version;
     }
 
     /// Latest client stats (shown in the menu's status line and the tooltip).
@@ -374,11 +410,29 @@ impl Labels {
     }
 }
 
+fn public_label(adapters: &[String]) -> String {
+    // A single & would underline the next letter.
+    format!("⚠ {} set to Public: local devices may be blocked. Fix…", are(adapters)).replace('&', "&&")
+}
+
+fn are(adapters: &[String]) -> String {
+    format!("{} {}", adapters.join(" and "), if adapters.len() == 1 { "is" } else { "are" })
+}
+
+fn public_help(adapters: &[String]) -> String {
+    format!(
+        "{} set to Public in Windows, so its firewall keeps devices on this network from reaching Aether. Tailscale still works.\n\n\
+         If you trust this network (at home, not in a café or hotel), open the network's properties in Settings and choose \"Private network\". It works at once.\n\n\
+         Open Settings now?",
+        are(adapters)
+    )
+}
+
 unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
     let Some(tray) = state() else { return };
-    let (status, live, addresses) = {
+    let (status, live, addresses, public, update) = {
         let i = tray.0.inner.lock().unwrap();
-        (i.status.clone(), i.live, i.addresses.clone())
+        (i.status.clone(), i.live, i.addresses.clone(), i.public.clone(), i.update.clone())
     };
     let service_host = tray.0.service_host;
     let cfg = Config::load();
@@ -393,6 +447,11 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     };
     let checked = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
+
+    if let Some(v) = &update {
+        item(MF_STRING, CMD_UPDATE, l.add(&format!("Update to Aether {v}…")));
+        sep();
+    }
 
     // Status
     let (line1, line2) = status_lines(&status, live);
@@ -414,6 +473,9 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
     }
     for (i, a) in addresses.iter().enumerate() {
         item(MF_STRING, CMD_ADDR + i, l.add(&format!("    {a}")));
+    }
+    if !public.is_empty() {
+        item(MF_STRING, CMD_PUBLIC, l.add(&public_label(&public)));
     }
     sep();
 
@@ -479,10 +541,15 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
 
     // How the host runs
     item(checked(service_installed), CMD_SERVICE, w!("Run as service (UAC prompts work remotely)"));
-    let startup_flags = if service_installed { MF_STRING | MF_GRAYED } else { checked(startup) };
-    item(startup_flags, CMD_STARTUP, w!("Start with Windows (at sign-in)"));
+    if service_installed {
+        item(MF_STRING | MF_GRAYED | MF_CHECKED, CMD_STARTUP, w!("Starts with Windows (the service does, before sign-in)"));
+    } else {
+        item(checked(startup), CMD_STARTUP, w!("Start with Windows (at sign-in)"));
+    }
     item(MF_STRING, CMD_RESTART, w!("Restart host"));
     sep();
+    item(checked(cfg.check_updates), CMD_CHECK_DAILY, w!("Check for updates every day"));
+    item(MF_STRING, CMD_CHECK_NOW, w!("Check for updates now"));
     item(MF_STRING, CMD_ABOUT, l.add(&format!("About Aether host {VERSION}")));
     item(MF_STRING, CMD_QUIT, w!("Quit Aether host"));
 
@@ -521,6 +588,16 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
         CMD_MUTE => save(|cfg| cfg.mute_speakers = !cfg.mute_speakers),
         CMD_FILES => save(|cfg| cfg.file_transfer = !cfg.file_transfer),
         CMD_LOCK => save(|cfg| cfg.lock_on_disconnect = !cfg.lock_on_disconnect),
+        CMD_UPDATE => act(Action::Update),
+        CMD_CHECK_NOW => act(Action::CheckUpdates),
+        CMD_CHECK_DAILY => save(|cfg| cfg.check_updates = !cfg.check_updates),
+        CMD_PUBLIC => {
+            if confirm(&public_help(&public)) {
+                if let Err(e) = crate::sys::run_for_user("explorer.exe", "ms-settings:network-status") {
+                    error_box(&format!("Could not open Settings:\n\n{e}"));
+                }
+            }
+        }
         CMD_SESSION_LOGS => {
             if let Err(e) = crate::sys::open_folder(&crate::paths::sessions_dir()) {
                 error_box(&format!("Could not open the session logs:\n\n{e}"));
@@ -654,6 +731,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if event == WM_CONTEXTMENU || event == NIN_SELECT || event == NIN_KEYSELECT {
                 let at = POINT { x: (wparam.0 & 0xFFFF) as i16 as i32, y: ((wparam.0 >> 16) & 0xFFFF) as i16 as i32 };
                 show_menu(hwnd, Some(at));
+            } else if event == NIN_BALLOONUSERCLICK {
+                if let Some(tray) = state() {
+                    let click = tray.0.inner.lock().unwrap().on_click.take();
+                    if let Some(a) = click {
+                        (tray.0.on_action)(a);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -668,6 +752,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 /// `NIN_SELECT` (WM_USER + 0) and `NIN_KEYSELECT` (WM_USER + 1).
 const NIN_SELECT: u32 = WM_USER;
 const NIN_KEYSELECT: u32 = WM_USER + 1;
+/// The notification itself was clicked.
+const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 
 /// Remove the icon on normal process exit paths (best effort).
 pub fn remove() {

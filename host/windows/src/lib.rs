@@ -25,6 +25,7 @@ pub mod pipeline;
 pub mod tray;
 pub mod user_files;
 pub mod input;
+pub mod network;
 pub mod resize_snap;
 pub mod vdd;
 pub mod vdd_setup;

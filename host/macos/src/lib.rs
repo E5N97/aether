@@ -894,6 +894,7 @@ pub mod tray {
             }
             Tray
         }
+        pub fn set_public_networks(&self, _: Vec<String>) {}
         pub fn set_addresses(&self, addresses: Vec<String>) {
             let t = c(&addresses.join("\n"));
             unsafe { super::ffi::aether_mac_tray_addresses(t.as_ptr()) };
@@ -946,6 +947,13 @@ pub mod tray {
     }
     pub fn relaunch_elevated() -> bool {
         false
+    }
+}
+
+pub mod network {
+    /// Windows' public and private networks have no counterpart here.
+    pub fn public(_lan: &[String]) -> Vec<String> {
+        Vec::new()
     }
 }
 

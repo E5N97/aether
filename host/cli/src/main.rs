@@ -9,6 +9,8 @@
 
 mod files;
 mod sessions;
+#[cfg(windows)]
+mod update;
 
 use aether_host_core::control as ctl;
 use aether_host_core::stats::Stage;
@@ -676,6 +678,11 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
             let _ = act_tx.send(tray::Action::Quit);
         });
     }
+    // Not for a test host on this computer only.
+    #[cfg(windows)]
+    if !bind.ip().is_loopback() {
+        update::watch(host.tray.clone());
+    }
     // The menu shows where devices can reach this computer: networks come and go.
     {
         let tray = host.tray.clone();
@@ -691,9 +698,24 @@ async fn serve(enc: EncodeArgs, bind: SocketAddr, fec: u8, fec_min: usize, servi
                 }
             };
             announce(&all);
+            let mut public: Vec<String> = Vec::new();
+            let mut now = all;
             loop {
+                let lan: Vec<String> = now.iter().filter(|a| a.kind == addrs::Kind::Lan).map(|a| a.interface.clone()).collect();
+                if let Ok(p) = tokio::task::spawn_blocking(move || host_platform::network::public(&lan)).await {
+                    if p != public {
+                        if p.is_empty() {
+                            println!("network: no longer set to Public");
+                        } else {
+                            println!("network: set to Public in Windows, so its firewall may keep local devices out: {}", p.join(", "));
+                        }
+                        tray.set_public_networks(p.clone());
+                        public = p;
+                    }
+                }
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                let Ok(now) = tokio::task::spawn_blocking(addrs::list).await else { continue };
+                let Ok(list) = tokio::task::spawn_blocking(addrs::list).await else { continue };
+                now = list;
                 announce(&now);
                 if !now.is_empty() {
                     tray.set_addresses(now.iter().map(|a| a.ip.to_string()).collect());
@@ -735,6 +757,10 @@ async fn tray_action(host: &Arc<Host>, a: tray::Action) {
                 }
             }
         }
+        #[cfg(windows)]
+        Action::Update => update::install_found(host.tray.clone()),
+        #[cfg(windows)]
+        Action::CheckUpdates => update::check_now(host.tray.clone()),
         Action::Quit => {
             println!("quitting");
             host.shutdown("the host is restarting (update or restart): reconnect in a few seconds").await;

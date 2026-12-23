@@ -128,6 +128,15 @@ pub fn run_for_user(program: &str, arg: &str) -> Result<(), String> {
     }
 }
 
+/// Start a program of the user's own (a download), as the user and never as SYSTEM.
+pub fn start_for_user(exe: &std::path::Path) -> Result<(), String> {
+    if is_system() {
+        spawn_as_console_user(&format!("\"{}\"", exe.display()))
+    } else {
+        std::process::Command::new(exe).spawn().map(drop).map_err(|e| e.to_string())
+    }
+}
+
 /// Run this exe with `args` as administrator and wait for it: directly when already elevated,
 /// otherwise through a UAC prompt. Returns its exit code.
 pub fn run_self_elevated(args: &[&str]) -> Result<u32, String> {
