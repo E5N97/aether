@@ -17,7 +17,7 @@ Two things matter equally:
 ## 1. Goals
 
 - Native iPadOS 26+ app built in SwiftUI with Liquid Glass. UIKit only where input or rendering needs it. No WebView.
-- Hosts: Windows 10/11 (shipping) and macOS 14+ (planned). Clients: iPad Pro (primary) and iPhone.
+- Hosts: Windows 10/11 (shipping) and macOS 14+ on Apple silicon (preview). Clients: iPad Pro (primary) and iPhone.
 - 120 fps on ProMotion.
 - Hardware encode and decode end to end. Zero CPU copies in the video hot path.
 - Default renderer: **Air Protocol** (`AVSampleBufferDisplayLayer`, hardware overlay path). Metal (from `CVMetalTextureCache`) is the fallback.
@@ -28,13 +28,13 @@ Two things matter equally:
 ## 2. Non-goals
 
 Browser client · VNC/RDP as primary protocol · game-streaming extras · cloud relay by default ·
-App Store first (TestFlight/sideload first) · copying GPL code (Sunshine/Moonlight are GPL: we may
+copying GPL code (Sunshine/Moonlight are GPL: we may
 *read* them for ideas, never paste).
 
 ## 3. Target hardware
 
 - **Client**: iPad Pro 13" M4 (1 TB, 16 GB). Hardware HEVC/H.264 decode, 10-bit, HDR. Tandem OLED. Wi-Fi 7. Magic Keyboard. iPhone is also supported.
-- **Hosts**: Windows 10/11 with AMD (AMF): supported and tested. NVIDIA (direct NVENC): supported, tested on an RTX 3070 laptop. Intel and others (Windows hardware encoder via Media Foundation): supported, untested. macOS 14+ planned.
+- **Hosts**: Windows 10/11 with AMD (AMF): supported and tested. NVIDIA (direct NVENC): supported, tested on an RTX 3070 laptop. Intel and others (Windows hardware encoder via Media Foundation): supported, untested. macOS 14+ on Apple silicon (VideoToolbox): preview, tested on an M3 MacBook Air.
 
 ### How Aether uses the M4
 
@@ -55,7 +55,7 @@ Where we win:
 - **Native Liquid Glass UI.** Competitors use ported or custom chrome.
 - **Real 120 Hz desktop streaming**, tuned for text and UI, not just games.
 - **Magic Keyboard and trackpad fidelity** on iPad: true pointer capture, system shortcuts sent to the host.
-- **No cloud account or relay; explicit device approval**: LAN first, Tailscale otherwise; add a PC by address, approve it once on the PC with a six-digit code.
+- **No cloud account or relay; explicit device approval**: LAN first, Tailscale otherwise; add a computer found on the network or by address, approve it once there with a six-digit code.
 
 ### Honest latency definition
 
@@ -78,8 +78,8 @@ iPad:   Keyboard / Trackpad / Touch ─► Input encoder ─► reliable QUIC st
 ```
 
 Principles:
-- Video and audio go on unreliable QUIC datagrams. Input, clipboard, and control go on reliable streams.
-- **No jitter buffer for video.** A lost packet must never delay a newer frame. Newest frame wins. (Audio has a small jitter buffer.)
+- Video and audio go on unreliable QUIC datagrams. Input, clipboard, and control go on reliable streams. Files have a connection of their own (§8.5).
+- **No jitter buffer for video.** A lost packet must never delay a newer frame. Newest frame wins. (Audio keeps a small reserve that follows the network.)
 - FEC (Reed–Solomon per frame) instead of retransmission. Request a keyframe on unrecoverable loss.
 - Drop frames rather than buffer them.
 - LAN path preferred when on the same network, Tailscale otherwise. Sockets are marked real-time (`NET_SERVICE_TYPE_VI` on Apple, DSCP EF on Windows). BBR congestion control.
@@ -91,27 +91,29 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
 
 ### Principles
 1. **Content first.** While streaming, the desktop fills the whole screen. Glass appears only on demand.
-2. **One control surface.** A single small glass **Orb** floats at the edge and morphs (shared `glassEffectID`) into the **Control Bar**. Only the latency pill and peripheral bubbles float besides.
+2. **One control surface.** On iPad a single small glass **Orb** morphs (shared `glassEffectID`) into the **Control Bar**; on iPhone a slim edge handle opens into a rail, with a shortcut wheel on the other side. Only the latency pill and peripheral bubbles float besides.
 3. **Glass is for controls, never for content.** No glass on top of glass.
 4. **Motion has meaning.** Morph, don't pop. Spring animations; respect Reduce Motion and Reduce Transparency.
 5. **Every control is reachable by keyboard.** ⌥⌘C summons the Control Bar without sending keys to the host (⌘⎋ belongs to iPadOS Game Mode).
 
 ### Screens
-- **Library (home).** Host cards with online state (the app probes each host; tap an asleep PC to wake it). Add a PC by its LAN or Tailscale address; the app learns its other addresses.
-- **Session.** Full-bleed video. The Orb sits in one corner.
-  - **Control Bar** (morphs from the Orb): display, input, keyboard, clipboard, quality, HUD, disconnect.
+- **Library (home).** Computers on black, the last one used leading, each with its last screen (kept on the device only) and online state (the app probes each host; tap an asleep PC to wake it). Computers on the local network appear by themselves (Bonjour, `_aether._udp`); or add one by its LAN or Tailscale address. The app learns its other addresses.
+- **Session.** Full-bleed video. The Orb sits in one corner and fades after 5 seconds.
+  - **Control Bar** (morphs from the Orb): display, input, keyboard, clipboard, files, HUD, disconnect.
   - **Latency HUD**: a glass pill with 5-second averages (an AIR badge when the Air Protocol renderer is active); the statistics panel adds per-stage detail and a rating.
-- **Pairing.** The first connection from a device opens an Approve / Deny prompt on the PC. The iPad shows a six-digit code that the prompt also shows; matching codes mean nobody sits between them. The tray's Paired devices menu removes a device. If a paired PC later answers with another key, the session card says so and offers Pair Again; the library marks the host "Not trusted". (Tailnet auto-discovery is still a goal.)
-- **Settings.** A standard grouped `Form`: Display ▸ Renderer, Input ▸ Share Clipboard with PC, Pointer Speed, and so on.
+- **Pairing.** The first connection from a device opens an Approve / Deny prompt on the PC. The iPad shows a six-digit code that the prompt also shows; matching codes mean nobody sits between them. The tray's Paired devices menu removes a device. If a paired PC later answers with another key, the session card says so and offers Pair Again; the library marks the host "Not trusted". (Discovery over a tailnet is still a goal.)
+- **Settings.** A standard grouped `Form`: accent colour, Touch, Pointer Speed, Share Clipboard, Keyboard Opens for Text Fields, Connect When Aether Opens, Renderer, Show Screen Previews.
+- **Siri and Shortcuts.** App Intents to connect to a computer or wake one.
 
 ### Shortcuts while streaming
-⌘ maps to Ctrl on the PC by default. ⌥⌘C controls · ⌥⌘I statistics panel · ⌥⌘H latency pill · ⌥⌘P capture/release pointer ·
+⌘ maps to Ctrl on the PC by default. ⌥⌘C controls · ⌥⌘O ⋯ button · ⌥⌘F iPad menu bar · ⌥⌘I statistics panel · ⌥⌘H latency pill · ⌥⌘P capture/release pointer ·
 ⌥⌘W disconnect · ⌥⌘⌫ Ctrl+Alt+Del. Hold ⌘ alone for the list.
 
 ### Input feel
 - **Trackpad / mouse**: pointer lock (`prefersPointerLocked`) streams raw relative deltas through Windows acceleration, with a Pointer Speed setting. Without lock, absolute positioning. No lock and the iPad's own pointer while connecting or after the PC drops. Two-finger scroll sends pixel-precise wheel deltas.
 - **Keyboard**: `pressesBegan/Ended` with `UIKey.keyCode` (HID usage) is sent straight to scancodes. System shortcuts are captured where iPadOS allows.
-- **Touch**: Direct mode (tap = click, long-press = right-click, two-finger pan = scroll) or Trackpad mode.
+- **Touch**: Direct mode (tap = click, long-press = right-click) or Trackpad mode. Two fingers scroll, tap for a right click or pinch to zoom; three switch desktops and show all windows.
+- **On-screen keyboard**: text is sent as characters, so the computer's layout doesn't matter, with an extra row for esc, tab, modifiers, arrows and F1–F12. After a tap the host says whether a text field has the focus (UI Automation / Accessibility), and the keyboard opens or closes to match.
 - **Pencil**: planned (Windows Ink via `InjectSyntheticPointerInput`, macOS tablet `CGEvent`s).
 
 ## 7. Components
@@ -141,27 +143,30 @@ in the video path, all protocol types versioned.
 - Audio: WASAPI loopback → 5 ms PCM frames.
 - Input: `SendInput` for keys and mouse; Ctrl+Alt+Del via `SendSAS`. The service enables the Software SAS policy for services at install and restores it at uninstall.
 - Clipboard: text and PNG, two-way, 32 MB cap.
-- Service: runs as LocalSystem so UAC prompts and the lock screen are reachable remotely. Tray menu: status, addresses, disconnect, bitrate, virtual display, logs, service/startup, restart, About.
+- Service: runs as LocalSystem so UAC prompts and the lock screen are reachable remotely. Tray menu: status, addresses, disconnect, bitrate, virtual display, file transfer, silent speakers, lock on disconnect, paired devices, logs, service/startup, restart, About.
 - Logs: per-session JSONL in `C:\ProgramData\Aether\sessions` (`aether-host sessions [--last N] [--detail FILE]`).
 - Wake-on-LAN: the host reports its MAC; same network only.
 - Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned, so SmartScreen warns. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from the iOS phoenix art, zoomed in for tray sizes.
 
-### 7.3 macOS host — `host/macos` (planned)
-ScreenCaptureKit → VideoToolbox (`kVTCompressionPropertyKey_RealTime`, low-latency rate control
-`kVTVideoEncoderSpecification_EnableLowLatencyRateControl`) with IOSurface throughout.
-Input via `CGEvent`, clipboard via `NSPasteboard`. `CGVirtualDisplay` for virtual displays. Expect higher capture overhead than Windows.
+### 7.3 macOS host — `host/macos` (preview)
+Swift (`native/`) behind a small C API, driven by the same Rust core and CLI as Windows. ScreenCaptureKit → VideoToolbox HEVC
+(`kVTCompressionPropertyKey_RealTime`, low-latency rate control `kVTVideoEncoderSpecification_EnableLowLatencyRateControl`).
+Picture ▸ Balanced scales frames to 75% of the pixels before encoding. Input via `CGEvent`, with trackpad scrolling as real gesture phases;
+clipboard via `NSPasteboard`; a HiDPI `CGVirtualDisplay` at the device's size. A menu bar app
+that needs Screen Recording and Accessibility. About 29 ms end to end over Tailscale on an M3 MacBook Air. Not notarized yet;
+no lock-screen or sign-in screen access. Built with `host/macos/app/build-app.sh`, packaged with `make-dmg.sh`.
 
 ### 7.4 iPad / iPhone client (Swift) — `client/iPadOS`
 - **Transport**: the Rust **client core** (`client/core`, Quinn) linked as `AetherCore.xcframework` through a small C API. It runs the same reassembly + Reed–Solomon code the protocol tests cover, with BBR and buffer tuning identical to the host. Network.framework QUIC was dropped because it hides congestion control and datagram tuning. The core's network thread (QoS user-interactive) decodes each access unit synchronously as it completes, with no queue between socket and decoder.
 - **Decode**: `VTDecompressionSession` with hardware required, asynchronous decompression off, real-time hint.
-- **Render (default): Air Protocol.** Decoded buffers are enqueued on an `AVSampleBufferDisplayLayer` (hardware overlay path, `VideoLayerRenderer`). The latency pill shows an AIR badge. Select the renderer under Display ▸ Renderer.
+- **Render (default): Air Protocol.** Decoded buffers are enqueued on an `AVSampleBufferDisplayLayer` (hardware overlay path, `VideoLayerRenderer`). The latency pill shows an AIR badge. Select the renderer in Settings ▸ Renderer.
 - **Render (fallback): Metal.** `MTL4CommandQueue` on device (Metal 3 in the simulator): `CVPixelBuffer` → `CVMetalTextureCache` → one YUV→RGB pass (aspect-fit) → present immediately; a newer frame replaces a waiting one. `drawable.presentedTime` timestamps the on-glass moment for the HUD.
 - **ProMotion**: `CADisableMinimumFrameDurationOnPhone` in Info.plist and a 120 Hz frame-rate range.
-- **Audio**: jitter-buffered playback of the 5 ms PCM frames (≈ 41 ms buffer).
+- **Audio**: playback of the 5 ms PCM frames from a buffer that follows the network: little on a steady one, up to 100 ms.
 - **Input**: see §6. Peripheral bubbles show connected keyboard/pointer devices. Controllers via GameController (later).
-- **Clipboard**: PC copies land on the iPad immediately and travel on via Universal Clipboard; iPad copies sync when you paste with ⌘V or the Paste to PC button (Input ▸ Share Clipboard with PC). Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow avoids paste prompts for Ctrl+V.
+- **Clipboard**: PC copies land on the iPad immediately and travel on via Universal Clipboard; iPad copies sync when you paste with ⌘V or a paste button (Settings ▸ Share Clipboard). Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow avoids paste prompts for Ctrl+V.
 - **Telemetry**: per-stage timings and 5-second averages shown in the HUD.
-- **Distribution**: sideloaded IPA (SideStore) from GitHub Releases; allow Local Network on first launch.
+- **Distribution**: the App Store (not there yet). GitHub Releases carry the hosts only. `make-ipa.sh` builds an unsigned IPA for development devices. Allow Local Network on first launch.
 
 ## 8. Wire protocol
 
@@ -203,12 +208,21 @@ Input via `CGEvent`, clipboard via `NSPasteboard`. `CGVirtualDisplay` for virtua
 ### 8.3 Control messages (protobuf) — `protocol/proto/aether.proto`
 `Hello`, `PairRequest`, `PairResponse`, `SessionStart`, `VideoConfig`, `KeyframeRequest`,
 `InputEvent`, `ClipboardUpdate`, `AudioConfig`, `StatsReport`, `Disconnect`.
-Each message is wrapped in an `Envelope` that carries `protocol_version`.
+Newer ones: `HostInfo`, `SecureAttention` (Ctrl+Alt+Del), `TextFocus`, and the file messages of §8.5.
+Each message is wrapped in an `Envelope` that carries `protocol_version`. An older version ends the session on a message it doesn't
+know, so a new feature is first announced by a field in `HostInfo` (`text_input`, `text_focus`, `files`).
 (Check `aether.proto` for the current set. `PairResponse` and `HostInfo.paired` carry pairing, see §8.1; `PairRequest` is reserved.)
 
 ### 8.4 Input events
 Key down/up (HID usage + modifiers + optional text) · pointer move (absolute/relative), buttons,
 high-res scroll · touch begin/move/end. Planned: pencil hover, pressure, tilt, azimuth, barrel roll · gamepad state.
+
+### 8.5 Files
+A QUIC connection of its own, on the same port and with the same pairing, so a big file never sits in front of the picture. While something
+is streaming it watches how long its packets wait and takes only what the picture leaves; otherwise it is plain BBR. Every file has its own
+stream (up to four at once): `FilePut` or `FileGet`, the bytes, then `FileEnd` with the SHA-256 of the whole file. What has arrived is kept in a
+`.aetherpart` file, so a transfer goes on where it stopped. The final name is given only to a complete, checked file, and never to one that
+exists. A device can fetch only what was copied for it (`FilesOffer`). The Windows service does this work as the signed-in user. Folders are not sent yet.
 
 ## 9. Latency
 
@@ -273,9 +287,11 @@ panel's own scan-out and pixel response.
 | **M1** | Windows host: DXGI capture → AMF HEVC → QUIC datagrams, CLI loopback receiver | ✅ |
 | **M2** | iPad: QUIC → VideoToolbox → Air Protocol / Metal, latency HUD | ✅ runs on device |
 | **M3** | Input (keyboard, pointer lock, touch), clipboard, audio, Ctrl+Alt+Del, Wake-on-LAN, Windows service, installer | ✅ |
-| **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | ✅ (pairing with approval on the PC and key pinning; tailnet discovery later) |
+| **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | ✅ (pairing with approval on the PC and key pinning; local discovery since 1.0.14, tailnet discovery later) |
 | **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | ✅ NVENC, Media Foundation fallback, adaptive bitrate and FEC, auto-reconnect; multi-monitor planned |
-| Later | Pencil, AV1, file drag-drop, HDR/EDR, controllers, macOS host (NSPasteboard clipboard etc.), code signing | |
+| **M6** | macOS host | ✅ preview; notarization and lock screen later |
+| **M7** | Files and photos both ways, on-screen keyboard and touch gestures, Siri and Shortcuts | ✅ |
+| Later | Pencil, controllers, multi-monitor, AV1, HDR/EDR, code signing | |
 
 **Work split**: everything in Rust (protocol, host core, Windows host, installer, test tools) is built and tested on the Windows PC.
 Swift is *written* there, but building and running it needs Xcode on a Mac. The Swift header parser is
@@ -285,14 +301,14 @@ checked against the same golden test vector as the Rust one (`protocol/testdata/
 
 ```
 aether/
-├── PROJECT.md · README.md
+├── PROJECT.md · README.md · CHANGELOG.md
 ├── protocol/        Rust crate `aether-protocol` + proto/aether.proto + testdata/
 ├── host/
-│   ├── core/        session, QUIC server, pacing (Rust)
+│   ├── core/        session, QUIC server, pacing, files (Rust)
 │   ├── windows/     DXGI + AMF + SendInput, clipboard, tray, audio
 │   ├── cli/         aether-host binary + test receiver (on client/core)
 │   ├── installer/   Aether-Setup-<version>.exe (build.ps1)
-│   └── macos/       (planned) ScreenCaptureKit + VideoToolbox + CGEvent
+│   └── macos/       ScreenCaptureKit + VideoToolbox + CGEvent (Swift), menu bar app, DMG
 ├── client/core/     Rust client core + C API → AetherCore.xcframework (build-ios.sh)
 └── client/iPadOS/   project.yml (XcodeGen) + App/ Audio/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/ + make-ipa.sh
 ```
