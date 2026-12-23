@@ -18,7 +18,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
 **[⬇︎ Download Aether-Setup-1.0.16.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/latest)** ·
-[What's new](#new-in-10) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
+[What's new](#whats-new) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
 
@@ -55,66 +55,66 @@ Windows PC's frame from the GPU onto the iPad's display in about **21 ms**, at t
 No cloud, no account, no relay: your devices talk directly, on your LAN or over Tailscale.
 
 > [!NOTE]
-> **Aether is made by one developer.** The Windows host is free to download here. The iPad and iPhone
+> **Aether is made by one developer.** The Windows and Mac hosts are free to download here. The iPad and iPhone
 > app will ship through the App Store. Please [report anything that goes wrong](https://github.com/E5N97/aether/issues).
 
-## New in 1.0
+## What's new
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <h4>📶 Adapts to your connection</h4>
-      New in 1.0.8: bitrate and error correction follow the link as it changes, so a weak Wi-Fi or 5G
-      connection shows a brief dip instead of growing lag or a broken picture.
+      <h4>📁 Files and photos</h4>
+      New in 1.0.15: drop files on the desktop, or pick photos and files in the app, and they land in the
+      computer's Downloads. Copy a file on the computer and save it to the iPad with one tap.
     </td>
     <td width="33%" valign="top">
-      <h4>🎯 One cursor, games included</h4>
-      The PC draws a single cursor into the picture. Games that use mouse-look keep a steady camera, and
-      the cursor never doubles or changes size.
+      <h4>🔎 Finds your computers</h4>
+      Computers on your network that run Aether show up in the app by themselves: tap Add instead of typing an
+      address. A new device still needs approval on the computer.
     </td>
     <td width="33%" valign="top">
-      <h4>⏹️ End Session from anywhere</h4>
-      A PC's card shows which device is streaming and can end that session, bringing the PC's monitors
-      back. Sessions also survive switching apps on iPad.
+      <h4>🩹 Recovers by itself</h4>
+      The stream is back about a second after the network is, damaged pictures repair themselves, and
+      the sound keeps as much in reserve as the Wi-Fi needs.
     </td>
   </tr>
   <tr>
-    <td width="33%" valign="top">
+    <td valign="top">
+      <h4>⌨️ A full on-screen keyboard</h4>
+      With esc, tab, arrows, F1–F12 and Ctrl/Alt/Win. It opens when you tap a text field on the
+      computer, and accents and emoji arrive as typed. Or write or dictate a whole text, then send it.
+    </td>
+    <td valign="top">
+      <h4>👆 Touch that knows the desktop</h4>
+      Two fingers scroll, right-click or zoom; three switch desktops and show all windows. Or use the
+      whole screen as a trackpad.
+    </td>
+    <td valign="top">
+      <h4>🖼️ A new home screen</h4>
+      Your computers on black, the last one used in front, each showing its screen as you left it. The
+      pictures stay on the device, and you can turn them off.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>🗣️ Siri and Shortcuts</h4>
+      “Connect to Studio PC in Aether”, or wake a computer without opening the app. Aether can also
+      connect to the last computer as soon as it opens.
+    </td>
+    <td valign="top">
       <h4>🪟 Several PCs at once</h4>
       Open a new Aether window on iPad and connect it to another PC. Each window streams on its own, side by
-      side in Stage Manager, with its own pointer, controls and menus. <b>Session ▸ Connect To</b> opens the
-      new window for you.
-    </td>
-    <td width="33%" valign="top">
-      <h4>🟩 NVIDIA, direct</h4>
-      Aether now talks to NVENC itself: P1 preset, ultra-low-latency tuning, no frame hold-back. Tested on an
-      RTX 3070 laptop over Tailscale: 27.6 ms median end to end, 0 dropped frames.
-    </td>
-    <td width="33%" valign="top">
-      <h4>🖥️ Virtual display in one click</h4>
-      The installer sets up the Zako virtual display driver for you (certificate, device and driver), so the
-      PC can match the iPad's exact resolution and refresh rate. The driver and its certificate are checked
-      against pinned fingerprints first, and uninstalling can remove exactly what Setup added.
-    </td>
-  </tr>
-  <tr>
-    <td valign="top">
-      <h4>⋯ A button that stays out of the way</h4>
-      The session button sits above the taskbar clock, fades after 5 seconds and comes back with ⌥⌘O. Drag it
-      anywhere and it stays there.
+      side in Stage Manager. <b>Session ▸ Connect To</b> opens the new window for you.
     </td>
     <td valign="top">
-      <h4>📊 A fairer rating</h4>
-      The latency rating now follows the stream's average and frame loss, with p95 spikes lowering it one
-      level, so a good Tailscale session no longer reads as Poor.
-    </td>
-    <td valign="top">
-      <h4>🧭 Menu bar fixes</h4>
-      Sessions open in Full Screen; ⌥⌘F shows the iPad menu bar, and its menus now fill in reliably. Version
-      details on the installer and host.
+      <h4>🍎 A Mac host</h4>
+      Stream an Apple silicon Mac to the same app, at full Retina resolution. In preview: see
+      <a href="#macos-host-preview">macOS host</a>.
     </td>
   </tr>
 </table>
+
+Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
 
 <div align="center">
 <picture>
@@ -152,15 +152,18 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
   optionally turn the PC's own monitors off while you stream.
 - **Works at the lock screen.** The host is a Windows service, so UAC prompts, the sign-in screen and
   Ctrl+Alt+Del (⌥⌘⌫) all work remotely.
-- **Real input.** Pointer lock with raw relative trackpad and mouse, touch, ⌘ mapped to Ctrl, controller
-  bubbles, and a Pointer Speed setting. The PC draws the one cursor into the picture, and games that hide
+- **Real input.** Pointer lock with raw relative trackpad and mouse, ⌘ mapped to Ctrl, and a Pointer Speed
+  setting. The PC draws the one cursor into the picture, and games that hide
   it for mouse-look (Warframe, Marvel Rivals) get relative movement only.
 - **Apple Pencil as a real pen.** Pressure, tilt, hover and barrel roll reach drawing apps through Windows Ink
   and as a graphics tablet on the Mac, with no extra driver. The hand resting on the screen is ignored.
 - **Game controllers.** Up to four controllers connected to the iPad or iPhone appear in Windows as Xbox 360
   controllers, with vibration. The PC needs the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/latest),
   which Sunshine also uses. macOS doesn't allow it.
-- **Sound.** WASAPI loopback in 5 ms frames with a jitter buffer (about 41 ms total).
+- **Touch and on-screen keyboard.** Tap to click, hold for a right click, two fingers to scroll or zoom, three
+  for desktops and windows; or trackpad mode. The keyboard opens for text fields and has a row for the
+  keys it lacks. iPhone adds a shortcut wheel.
+- **Sound.** WASAPI loopback in 5 ms frames. The buffer follows the network, up to 100 ms on an unsteady one.
 - **Files and photos both ways.** Drop them on the desktop or pick them in the app: they land in Downloads.
   Copy a file on the computer and save it to the iPad with one tap. Large files go on after a lost connection,
   every file is checked with SHA-256, nothing is ever overwritten, and the picture always goes first.
@@ -168,14 +171,16 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
   Universal Clipboard; iPad copies go over when you paste.
 - **Secure pairing.** A new device must be approved on the PC with a six-digit code both screens show.
   Mutual TLS, keys in the Keychain, and the PC's key pinned: if it changes, the app refuses to connect.
-- **Wake-on-LAN.** Tap an asleep PC to wake it (same network).
+- **Finds computers by itself.** Hosts announce themselves on the local network (Bonjour), so adding one takes
+  a tap. It tries every known address when connecting.
+- **Wake-on-LAN.** Tap an asleep PC to wake it (same network), or ask Siri.
 - **Know your numbers.** A latency pill, a statistics panel with a rating, and per-session JSONL logs on
   the PC (`aether-host sessions --last 5`).
-- **Stays connected.** Switch apps or minimise and the session and its sound keep going; the picture
+- **Stays connected.** The session reconnects by itself after a drop. Switch apps or minimise and the session and its sound keep going; the picture
   comes back on return. Another device can see a PC is in use and **End Session** to bring its
   monitors back.
 - **Tray menu.** Status, addresses, maximum bitrate (with the rate being sent live), virtual display,
-  paired devices, logs, restart and About.
+  file transfer, silent speakers or a locked PC around sessions, paired devices, logs, restart and About.
 
 ### macOS host (preview)
 
@@ -196,7 +201,8 @@ M3 MacBook Air.
   gets macOS-style acceleration.
 - **Sound, clipboard and files.** System audio, text and images both ways (⌘V sends the iPad's copy), and files
   and photos both ways.
-- **Menu bar.** Status, addresses, Picture, Start at Login, Disconnect. New devices are approved in a
+- **Menu bar.** Status, addresses, Picture, paired devices, silent speakers, file transfer, Start at Login,
+  Disconnect. New devices are approved in a
   box on the Mac with the same six-digit code.
 - Needs Screen Recording and Accessibility permission (asked on first run). There is no lock-screen or
   sign-in screen access, and the Mac's own screen stays on while you stream.
@@ -237,8 +243,9 @@ At the end it shows the PC's addresses to type into the app.
 **iPad / iPhone.** The app will ship through the App Store.
 
 1. On first launch, allow Local Network.
-2. Add the PC by its LAN or Tailscale address. The app learns the other address by itself.
-3. The first connection asks for approval on the PC. Check that the codes match, then choose Approve.
+2. Tap Add next to a computer found on your network, or type its LAN or Tailscale address. The app learns the
+   other address by itself.
+3. The first connection asks for approval on the computer. Check that the codes match, then choose Approve.
 
 For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow.
 
@@ -255,7 +262,7 @@ iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscal
 | Keys | Action |
 |---|---|
 | ⌥⌘C | Controls |
-| ⌥⌘O | Show the ⋯ button (it hides 5 s after use and only this brings it back; drag it anywhere, it stays put) |
+| ⌥⌘O | Show the ⋯ button (it hides after 5 s; drag it anywhere, it stays put) |
 | ⌥⌘I | Statistics panel |
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |
@@ -325,5 +332,9 @@ The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/projec
 
 Notarized Mac host · Mac lock screen · several monitors from one PC · HDR / 10-bit · AV1 · code signing.
 
-Already done: NVIDIA (NVENC), several PCs at once, adaptive bitrate and FEC, and automatic reconnect
-when the host restarts.
+Already done: NVIDIA (NVENC), several PCs at once, adaptive bitrate and FEC, automatic reconnect,
+discovery on the local network, and files both ways.
+
+## License
+The source is here to read. No license is granted to reuse it: all rights reserved. Third-party parts keep
+their own licenses.
