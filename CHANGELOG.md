@@ -17,6 +17,7 @@
 - Buttons are let go by themselves if the connection is lost.
 
 ### Windows host
+- Flicking the pointer to the top of the screen no longer makes it bounce back. To reach the iPad's menu bar, let it rest at the top, then push up again.
 - Pressing next to a window's edge to resize it moves the pointer far less: by the smallest step that works, and not at all when it is on the edge already.
 - Connecting while a UAC prompt or the sign-in screen is up no longer shows an empty second screen: you see the prompt, and get the device's own display as soon as it is gone.
 - If Windows refuses to turn the other monitors off, the host keeps trying instead of giving up.

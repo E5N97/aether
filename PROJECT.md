@@ -131,7 +131,7 @@ input dispatch · clipboard · session logs · telemetry. Rules: no blocking I/O
 in the video path, all protocol types versioned.
 
 ### 7.2 Windows host — `host/windows`, `host/cli`
-- Capture: DXGI Desktop Duplication; the cursor is host-drawn, always (the client never draws its own), and only while Windows shows one. While a game has hidden the cursor, absolute moves are sent as relative and the top edge doesn't release the pointer.
+- Capture: DXGI Desktop Duplication; the cursor is host-drawn, always (the client never draws its own), and only while Windows shows one. While a game has hidden the cursor, absolute moves are sent as relative and the top edge doesn't release the pointer. Otherwise a second push at the top edge, after a rest there, releases it.
 - Encode: **AMD AMF direct** (dev PC: Red Devil RX 6800 XT, VCN 3.0) via a hand-written binding to
   `amfrt64.dll`. The BGRA desktop goes to NV12 (BT.709 limited) through the D3D11 video processor, and the NV12 texture is wrapped as an
   AMFSurface (zero-copy). ULTRA_LOW_LATENCY usage, SPEED preset, CBR, VBV of one frame, no B-frames, infinite GOP, IDR only on

@@ -27,10 +27,10 @@ pub struct Injector {
     buttons: HashSet<u32>,
     /// Sub-pixel remainder of relative moves, so slow trackpad motion is not rounded away.
     frac: (f32, f32),
-    /// How far the pointer has been pushed up past the top of the display (points), and whether that
-    /// went far enough to hand the pointer back to the device.
-    edge_push: f32,
+    /// Pushes past the top of the display, and whether one just handed the pointer back to the device.
+    edge: TopEdge,
     top_edge: bool,
+    last_rel: Option<Instant>,
     /// Where the last absolute move put the cursor (pixels), to turn absolute moves into relative
     /// ones while a game has hidden the cursor.
     last_abs: Option<(f32, f32)>,
@@ -482,7 +482,7 @@ impl Injector {
         }
         self.send_rel(dx, dy);
         self.moved_rel = true;
-        self.track_top_edge(dy);
+        self.track_top_edge(dx, dy);
     }
 
     /// Relative moves go through Windows' own pointer speed and acceleration, like a real mouse.
@@ -507,22 +507,22 @@ impl Injector {
 
     /// Pushing on up while the cursor sits on the top row (no button held) lets the device take its
     /// pointer back, to reach its menu bar. Read with [`Injector::take_top_edge`].
-    fn track_top_edge(&mut self, dy: f32) {
-        const PUSH: f32 = 80.0;
-        if dy >= 0.0 || !self.buttons.is_empty() {
-            if dy > 0.0 { self.edge_push = 0.0; }
+    fn track_top_edge(&mut self, dx: f32, dy: f32) {
+        let gap = self.last_rel.replace(Instant::now()).map_or(Duration::MAX, |t| t.elapsed());
+        if dy > 0.0 || !self.buttons.is_empty() { self.edge = TopEdge::default(); return; }
+        if dy == 0.0 {
+            // A push may well begin sideways.
+            if self.edge.there { self.edge.up(dx, dy, gap); }
             return;
         }
         let top = self.rect.map_or_else(|| unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) }, |r| r.y);
         let mut p = windows::Win32::Foundation::POINT::default();
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_err() { return; }
-        if p.y > top { self.edge_push = 0.0; return; }
+        if p.y > top { self.edge = TopEdge::default(); return; }
         // Looking up in a game pushes its hidden cursor against the top: that must not hand the
         // pointer back (the device would then send positions, and the camera would spin).
-        if self.game_mouse() { self.edge_push = 0.0; return; }
-        self.edge_push += -dy;
-        if self.edge_push >= PUSH {
-            self.edge_push = 0.0;
+        if self.game_mouse() { self.edge = TopEdge::default(); return; }
+        if self.edge.up(dx, dy, gap) {
             self.top_edge = true;
             eprintln!("input: pushed past the top edge at x {}: the device has its pointer back", p.x);
         }
@@ -583,6 +583,38 @@ impl Injector {
     }
 }
 
+/// Tells a push past the top edge from a flick that merely ends there (at a tab, a title bar, the
+/// close button): only a new push, made after the pointer came to rest at the top, counts.
+#[derive(Default)]
+struct TopEdge {
+    /// The pointer is at the top already.
+    there: bool,
+    /// It rested there, and this is a new movement.
+    again: bool,
+    pushed: f32,
+}
+
+impl TopEdge {
+    /// An upward move with the pointer on the top row, `gap` after the move before it. True when
+    /// the push went far enough.
+    fn up(&mut self, dx: f32, dy: f32, gap: Duration) -> bool {
+        if gap >= Duration::from_millis(250) {
+            self.again = self.there;
+            self.pushed = 0.0;
+        }
+        self.there = true;
+        // Going along the tabs drifts upwards too: that isn't a push.
+        if self.again && -dy > dx.abs() {
+            self.pushed += -dy;
+        }
+        let done = self.pushed >= 150.0;
+        if done {
+            *self = TopEdge::default();
+        }
+        done
+    }
+}
+
 /// The device went from moving the pointer to placing it: say so if that is a visible jump.
 fn log_jump(x: f32, y: f32) {
     let mut p = windows::Win32::Foundation::POINT::default();
@@ -628,6 +660,25 @@ mod tests {
 
     fn layout() -> HKL {
         unsafe { GetKeyboardLayout(0) }
+    }
+
+    #[test]
+    fn only_a_second_push_passes_the_top_edge() {
+        let (now, rest) = (Duration::from_millis(8), Duration::from_millis(400));
+        let mut e = TopEdge::default();
+        assert!((0..100).all(|_| !e.up(3.0, -60.0, now)), "one flick, however hard");
+        assert!(!e.up(1.0, 0.0, rest), "a new push begins, a little sideways");
+        assert!(!e.up(0.0, -60.0, now));
+        assert!(!e.up(0.0, -60.0, now));
+        assert!(e.up(0.0, -60.0, now), "and goes far enough");
+        assert!((0..100).all(|_| !e.up(0.0, -60.0, now)), "the rest of it doesn't count again");
+        let mut e = TopEdge::default();
+        assert!(!e.up(0.0, -400.0, rest), "arriving in a single move after a rest");
+        let mut e = TopEdge { there: true, ..Default::default() };
+        assert!(!e.up(40.0, -10.0, rest));
+        assert!((0..100).all(|_| !e.up(40.0, -10.0, now)), "along the tabs");
+        let mut e = TopEdge { there: true, ..Default::default() };
+        assert!((0..20).all(|_| !e.up(0.0, -40.0, rest)), "small nudges don't add up");
     }
 
     #[test]
