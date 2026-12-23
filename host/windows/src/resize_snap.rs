@@ -3,7 +3,8 @@
 //! Windows 11 resizes a window only from a thin band around its frame (about 8 points). On an
 //! iPad that is roughly 1.5 mm, hard to hit with a finger or a trackpad. When a left press lands
 //! just outside a resizable window's frame (within [`OUTSIDE`] points), or on its very edge, the
-//! host moves the pointer onto that window's resize zone before pressing.
+//! host moves the pointer onto that window's resize zone before pressing: to the nearest spot
+//! that works, and not at all if it is on one already, so it is hardly seen to move.
 //!
 //! It never guesses: the new spot must answer `WM_NCHITTEST` with the resize code for that edge
 //! or corner, asked of the window itself, or the press goes where it landed. Presses inside a
@@ -18,15 +19,17 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// How far outside a window's frame a press still counts as aimed at its edge (points).
 const OUTSIDE: i32 = 16;
+/// The same with a mouse or trackpad, which shows where it is and aims better than a finger.
+const OUTSIDE_MOUSE: i32 = 9;
 /// How far inside the frame, for an edge (points): small, so scroll bars and content keep working.
 const INSIDE_EDGE: i32 = 3;
 /// How far inside the frame, for a corner (points).
 const INSIDE_CORNER: i32 = 8;
 
 /// Which edge or corner a press is aimed at: x and y each -1 (left/top), 0 or 1 (right/bottom).
-pub fn aim(p: (i32, i32), frame: RECT, scale: f32) -> Option<(i32, i32)> {
+pub fn aim(p: (i32, i32), frame: RECT, scale: f32, outside: i32) -> Option<(i32, i32)> {
     let px = |pt: i32| (pt as f32 * scale).round() as i32;
-    let (out, edge, corner) = (px(OUTSIDE), px(INSIDE_EDGE), px(INSIDE_CORNER));
+    let (out, edge, corner) = (px(outside), px(INSIDE_EDGE), px(INSIDE_CORNER));
     let (x, y) = p;
     if x < frame.left - out || x >= frame.right + out || y < frame.top - out || y >= frame.bottom + out {
         return None;
@@ -68,7 +71,7 @@ pub fn hit_code(sx: i32, sy: i32) -> u32 {
     }
 }
 
-/// Points to try, nearest the frame edge first: along each aimed axis from a little inside the
+/// Points to try, nearest the press first: along each aimed axis from a little inside the
 /// frame to the end of the invisible border; along an edge, the press's own position.
 fn probes(p: (i32, i32), frame: RECT, (sx, sy): (i32, i32), scale: f32) -> Vec<(i32, i32)> {
     let reach = ((OUTSIDE as f32) * scale).round() as i32;
@@ -79,16 +82,24 @@ fn probes(p: (i32, i32), frame: RECT, (sx, sy): (i32, i32), scale: f32) -> Vec<(
     };
     let (bx, by) = (base(sx, p.0, frame.left, frame.right), base(sy, p.1, frame.top, frame.bottom));
     let mut out = Vec::new();
-    for d in [2, 1, 3, 0, 4, -1, 5, 6, -2, 8, 10, 12] {
+    for d in [2, 1, 3, 0, 4, -1, 5, 6, 7, -2, 8, 10, 12] {
         let d = (d as f32 * scale).round() as i32;
         out.push((bx + sx * d, by + sy * d));
     }
+    out.sort_by_key(|&(x, y)| (x - p.0).pow(2) + (y - p.1).pow(2));
     out.dedup();
     out
 }
 
-/// Where to press instead of `p`, if `p` is aimed at a resizable window's edge or corner.
-pub fn target(p: POINT) -> Option<POINT> {
+/// Does this `WM_NCHITTEST` answer resize the window?
+fn resizes(code: u32) -> bool {
+    (HTLEFT..=HTBOTTOMRIGHT).contains(&code)
+}
+
+/// Where to press instead of `p`, if `p` is aimed at a resizable window's edge or corner. `mouse`:
+/// the device moves the pointer, rather than placing it with a finger.
+pub fn target(p: POINT, mouse: bool) -> Option<POINT> {
+    let outside = if mouse { OUTSIDE_MOUSE } else { OUTSIDE };
     unsafe {
         let hit = GetAncestor(WindowFromPoint(p), GA_ROOT);
         if is_taskbar(hit) {
@@ -98,7 +109,7 @@ pub fn target(p: POINT) -> Option<POINT> {
         let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi.0, &mut dpi.1);
         let scale = dpi.0.max(96) as f32 / 96.0;
-        let reach = (OUTSIDE as f32 * scale).round() as i32;
+        let reach = (outside as f32 * scale).round() as i32;
         // Top to bottom: the first window near the press decides.
         for w in top_level_windows() {
             if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
@@ -119,8 +130,12 @@ pub fn target(p: POINT) -> Option<POINT> {
                 if inside && hit == w { return None; }
                 continue;
             }
-            let Some(aimed) = aim((p.x, p.y), f, scale) else { return None };
+            let Some(aimed) = aim((p.x, p.y), f, scale, outside) else { return None };
             let code = hit_code(aimed.0, aimed.1);
+            // On a resize zone already: with a mouse the cursor shows which one, so that one is meant.
+            if hit == w && nchittest(w, p.x, p.y).is_some_and(|c| c == code || mouse && resizes(c)) {
+                return None;
+            }
             for (x, y) in probes((p.x, p.y), f, aimed, scale) {
                 if nchittest(w, x, y) == Some(code) {
                     return Some(POINT { x, y });
@@ -179,29 +194,29 @@ mod tests {
     fn presses_just_outside_aim_at_the_nearest_edge_or_corner() {
         // 200% scale: 16 points outside = 32 px, 3 px inside an edge = 6 px, corner 16 px.
         let s = 2.0;
-        assert_eq!(aim((2010, 1310), F, s), Some((1, 1)), "below and right of the corner");
-        assert_eq!(aim((1990, 1310), F, s), Some((1, 1)), "below, within reach of the right edge");
-        assert_eq!(aim((1500, 1310), F, s), Some((0, 1)), "below the middle");
-        assert_eq!(aim((990, 1305), F, s), Some((-1, 1)), "bottom-left corner");
-        assert_eq!(aim((2025, 900), F, s), Some((1, 0)), "right of the middle");
-        assert_eq!(aim((1500, 490), F, s), Some((0, -1)), "above the top edge");
+        assert_eq!(aim((2010, 1310), F, s, OUTSIDE), Some((1, 1)), "below and right of the corner");
+        assert_eq!(aim((1990, 1310), F, s, OUTSIDE), Some((1, 1)), "below, within reach of the right edge");
+        assert_eq!(aim((1500, 1310), F, s, OUTSIDE), Some((0, 1)), "below the middle");
+        assert_eq!(aim((990, 1305), F, s, OUTSIDE), Some((-1, 1)), "bottom-left corner");
+        assert_eq!(aim((2025, 900), F, s, OUTSIDE), Some((1, 0)), "right of the middle");
+        assert_eq!(aim((1500, 490), F, s, OUTSIDE), Some((0, -1)), "above the top edge");
     }
 
     #[test]
     fn presses_inside_only_snap_right_at_the_edge() {
         let s = 2.0;
-        assert_eq!(aim((1995, 1295), F, s), Some((1, 1)), "inside the corner");
-        assert_eq!(aim((1997, 900), F, s), Some((1, 0)), "on the right edge");
-        assert_eq!(aim((1990, 900), F, s), None, "a scroll bar's width inside the right edge");
-        assert_eq!(aim((1500, 900), F, s), None, "content");
-        assert_eq!(aim((1500, 1290), F, s), None, "near, but not on, the bottom edge");
+        assert_eq!(aim((1995, 1295), F, s, OUTSIDE), Some((1, 1)), "inside the corner");
+        assert_eq!(aim((1997, 900), F, s, OUTSIDE), Some((1, 0)), "on the right edge");
+        assert_eq!(aim((1990, 900), F, s, OUTSIDE), None, "a scroll bar's width inside the right edge");
+        assert_eq!(aim((1500, 900), F, s, OUTSIDE), None, "content");
+        assert_eq!(aim((1500, 1290), F, s, OUTSIDE), None, "near, but not on, the bottom edge");
     }
 
     #[test]
     fn presses_out_of_reach_are_left_alone() {
-        assert_eq!(aim((2040, 1310), F, 2.0), None);
-        assert_eq!(aim((1500, 1340), F, 2.0), None);
-        assert_eq!(aim((2020, 1310), F, 1.0), None, "20 px is out of reach at 100%");
+        assert_eq!(aim((2040, 1310), F, 2.0, OUTSIDE), None);
+        assert_eq!(aim((1500, 1340), F, 2.0, OUTSIDE), None);
+        assert_eq!(aim((2020, 1310), F, 1.0, OUTSIDE), None, "20 px is out of reach at 100%");
     }
 
     #[test]
@@ -210,12 +225,15 @@ mod tests {
         assert_eq!(hit_code(-1, 1), HTBOTTOMLEFT);
         assert_eq!(hit_code(0, -1), HTTOP);
         assert_eq!(hit_code(-1, 0), HTLEFT);
+        assert!([HTLEFT, HTRIGHT, HTTOP, HTBOTTOM, HTTOPLEFT, HTBOTTOMRIGHT].into_iter().all(resizes));
+        assert!(![HTCLIENT, HTCAPTION, HTNOWHERE, HTBORDER].into_iter().any(resizes));
     }
 
     #[test]
-    fn probes_start_at_the_aimed_corner_and_move_outward() {
+    fn probes_start_nearest_the_press() {
         let p = probes((2010, 1310), F, (1, 1), 2.0);
-        assert_eq!(p[0], (1999 + 4, 1299 + 4));
+        assert_eq!(p[0], (1999 + 10, 1299 + 10));
+        assert_eq!(probes((2030, 1330), F, (1, 1), 2.0)[0], (1999 + 24, 1299 + 24));
         assert!(p.iter().all(|&(x, y)| x - 1999 == y - 1299), "along the diagonal");
         let e = probes((1500, 1310), F, (0, 1), 2.0);
         assert!(e.iter().all(|&(x, _)| x == 1500), "an edge keeps the press's own x");
@@ -242,8 +260,7 @@ mod tests {
             for _ in 0..20 { while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() { let _ = DispatchMessageW(&msg); } std::thread::sleep(std::time::Duration::from_millis(15)); }
             let f = frame(h).unwrap();
             let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h) as f32 / 96.0;
-            let d = (10.0 * dpi) as i32;
-            let cases = [
+            let cases = |d: i32| [
                 ("bottom-right", POINT { x: f.right + d, y: f.bottom + d }, HTBOTTOMRIGHT),
                 ("bottom-left", POINT { x: f.left - d, y: f.bottom + d }, HTBOTTOMLEFT),
                 ("bottom", POINT { x: (f.left + f.right) / 2, y: f.bottom + d }, HTBOTTOM),
@@ -252,14 +269,22 @@ mod tests {
                 ("top-right", POINT { x: f.right + d, y: f.top - d }, HTTOPRIGHT),
             ];
             let mut failed = Vec::new();
-            for (name, p, code) in cases {
-                match target(p) {
-                    Some(t) if nchittest(h, t.x, t.y) == Some(code) => eprintln!("{name}: ({}, {}) -> ({}, {}) ok", p.x, p.y, t.x, t.y),
-                    other => { eprintln!("{name}: ({}, {}) -> {other:?}", p.x, p.y); failed.push(name); }
+            for (mouse, out) in [(false, 10.0), (true, 8.0)] {
+                for (name, p, code) in cases((out * dpi) as i32) {
+                    // The zone reaches about 5 points out of the frame, except at the top.
+                    let most = if name.starts_with("top") { out + 1.0 } else { out - 4.0 };
+                    match target(p, mouse) {
+                        Some(t) if nchittest(h, t.x, t.y) == Some(code) && (t.x - p.x).abs().max((t.y - p.y).abs()) <= (most * dpi) as i32 => eprintln!("{name}: ({}, {}) -> ({}, {}) ok", p.x, p.y, t.x, t.y),
+                        other => { eprintln!("{name}: ({}, {}) -> {other:?}", p.x, p.y); failed.push(name); }
+                    }
                 }
             }
+            // On the zone already: stays.
+            let on = POINT { x: (f.left + f.right) / 2, y: f.bottom + (3.0 * dpi) as i32 };
+            assert_eq!(nchittest(h, on.x, on.y), Some(HTBOTTOM));
+            if target(on, true).is_some() || target(on, false).is_some() { failed.push("already there"); }
             let inside = POINT { x: (f.left + f.right) / 2, y: (f.top + f.bottom) / 2 };
-            let content = target(inside);
+            let content = target(inside, true).or(target(inside, false));
             let _ = DestroyWindow(h);
             assert!(content.is_none(), "a press in the content must not move");
             assert!(failed.is_empty(), "no snap for {failed:?} (frame {f:?}, scale {dpi})");

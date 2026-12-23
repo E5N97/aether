@@ -34,6 +34,8 @@ pub struct Injector {
     /// Where the last absolute move put the cursor (pixels), to turn absolute moves into relative
     /// ones while a game has hidden the cursor.
     last_abs: Option<(f32, f32)>,
+    /// The last move was a relative one: an absolute one that lands far away now is a jump.
+    moved_rel: bool,
     /// Last answer of [`game_has_mouse`], for logging changes.
     game_logged: bool,
     pen: Option<crate::pen::Device>,
@@ -381,6 +383,9 @@ impl Injector {
             }
             return;
         }
+        if std::mem::take(&mut self.moved_rel) {
+            log_jump(px, py);
+        }
         let nx = ((px - vx as f32) * 65535.0 / (vw - 1) as f32).round() as i32;
         let ny = ((py - vy as f32) * 65535.0 / (vh - 1) as f32).round() as i32;
         send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, nx, ny, 0)]);
@@ -476,6 +481,7 @@ impl Injector {
             return;
         }
         self.send_rel(dx, dy);
+        self.moved_rel = true;
         self.track_top_edge(dy);
     }
 
@@ -515,7 +521,11 @@ impl Injector {
         // pointer back (the device would then send positions, and the camera would spin).
         if self.game_mouse() { self.edge_push = 0.0; return; }
         self.edge_push += -dy;
-        if self.edge_push >= PUSH { self.edge_push = 0.0; self.top_edge = true; }
+        if self.edge_push >= PUSH {
+            self.edge_push = 0.0;
+            self.top_edge = true;
+            eprintln!("input: pushed past the top edge at x {}: the device has its pointer back", p.x);
+        }
     }
 
     pub fn take_top_edge(&mut self) -> bool { std::mem::take(&mut self.top_edge) }
@@ -534,7 +544,7 @@ impl Injector {
             _ => return,
         };
         if button == 0 && down && self.buttons.is_empty() {
-            snap_to_resize_zone();
+            snap_to_resize_zone(self.moved_rel);
         }
         if down {
             self.buttons.insert(button);
@@ -573,9 +583,17 @@ impl Injector {
     }
 }
 
+/// The device went from moving the pointer to placing it: say so if that is a visible jump.
+fn log_jump(x: f32, y: f32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.is_ok() && (x - p.x as f32).hypot(y - p.y as f32) > 100.0 {
+        eprintln!("input: the device placed the pointer at ({x:.0}, {y:.0}), from ({}, {})", p.x, p.y);
+    }
+}
+
 /// A left press just outside a resizable window's frame moves onto its resize zone first (see
 /// [`crate::resize_snap`]). `AETHER_RESIZE_SNAP=off` turns this off.
-fn snap_to_resize_zone() {
+fn snap_to_resize_zone(mouse: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| !std::env::var("AETHER_RESIZE_SNAP").is_ok_and(|v| v.eq_ignore_ascii_case("off"))) {
@@ -586,7 +604,7 @@ fn snap_to_resize_zone() {
         return;
     }
     let started = std::time::Instant::now();
-    let target = crate::resize_snap::target(p);
+    let target = crate::resize_snap::target(p, mouse);
     let took = started.elapsed();
     if took > std::time::Duration::from_millis(2) {
         eprintln!("input: resize snap check took {} ms", took.as_millis());
