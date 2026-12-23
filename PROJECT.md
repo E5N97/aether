@@ -1,6 +1,11 @@
 # Aether — Native Ultra-Low-Latency Remote Desktop for iPad and iPhone
 
 > **Aether**: the clear upper air of the ancient sky. It's weightless and invisible, and there's nothing between you and your computer.
+>
+> **Zephyr**: the light west wind. The app for iPad and iPhone.
+
+**Names.** Aether is the project and the host on the computer; Zephyr is the iPad and iPhone app (called Aether up to 1.0.15). Only what people
+see changed: the Xcode project, Swift module, bundle identifier, Keychain entries, ALPN and Bonjour type keep `aether`, so existing installs, pairings and older versions go on working.
 
 ## 0. North star
 
@@ -36,15 +41,15 @@ copying GPL code (Sunshine/Moonlight are GPL: we may
 - **Client**: iPad Pro 13" M4 (1 TB, 16 GB). Hardware HEVC/H.264 decode, 10-bit, HDR. Tandem OLED. Wi-Fi 7. Magic Keyboard. iPhone is also supported.
 - **Hosts**: Windows 10/11 with AMD (AMF): supported and tested. NVIDIA (direct NVENC): supported, tested on an RTX 3070 laptop. Intel and others (Windows hardware encoder via Media Foundation): supported, untested. macOS 14+ on Apple silicon (VideoToolbox): preview, tested on an M3 MacBook Air.
 
-### How Aether uses the M4
+### How Zephyr uses the M4
 
-| Capability | How Aether uses it |
+| Capability | How Zephyr uses it |
 |---|---|
 | 120 Hz ProMotion | Streams at the panel's refresh rate; the Metal renderer paces with `CAMetalDisplayLink` (`preferredFrameRateRange = 120...120`) |
 | HW HEVC decode | HEVC is the current codec. AV1 is a future option once a host encoder supports it |
 | 10-bit / XDR | HEVC Main10 + EDR for HDR desktops (later) |
 | Native resolution | 2752×2064 native panel. Streamed at native size so text stays sharp at 1:1; a per-device virtual display (Zako VDD) matches it on the host |
-| Stage Manager / multi-window | Each Aether window streams its own PC, side by side |
+| Stage Manager / multi-window | Each Zephyr window streams its own PC, side by side |
 | Wi-Fi 6E/7 | LAN streams get double the auto-negotiated bitrate (cap 250 Mbit/s) |
 
 ## 4. Competitive bar
@@ -102,7 +107,7 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
   - **Control Bar** (morphs from the Orb): display, input, keyboard, clipboard, files, HUD, disconnect.
   - **Latency HUD**: a glass pill with 5-second averages (an AIR badge when the Air Protocol renderer is active); the statistics panel adds per-stage detail and a rating.
 - **Pairing.** The first connection from a device opens an Approve / Deny prompt on the PC. The iPad shows a six-digit code that the prompt also shows; matching codes mean nobody sits between them. The tray's Paired devices menu removes a device. If a paired PC later answers with another key, the session card says so and offers Pair Again; the library marks the host "Not trusted". (Discovery over a tailnet is still a goal.)
-- **Settings.** A standard grouped `Form`: accent colour, Touch, Pointer Speed, Share Clipboard, Keyboard Opens for Text Fields, Connect When Aether Opens, Renderer, Show Screen Previews.
+- **Settings.** A standard grouped `Form`: accent colour, Touch, Pointer Speed, Share Clipboard, Keyboard Opens for Text Fields, Connect When Zephyr Opens, Renderer, Show Screen Previews.
 - **Siri and Shortcuts.** App Intents to connect to a computer or wake one.
 
 ### Shortcuts while streaming
@@ -147,7 +152,7 @@ in the video path, all protocol types versioned.
 - Service: runs as LocalSystem so UAC prompts and the lock screen are reachable remotely. Tray menu: status, addresses, disconnect, bitrate, virtual display, file transfer, silent speakers, lock on disconnect, paired devices, logs, service/startup, restart, About.
 - Logs: per-session JSONL in `C:\ProgramData\Aether\sessions` (`aether-host sessions [--last N] [--detail FILE]`).
 - Wake-on-LAN: the host reports its MAC; same network only.
-- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned, so SmartScreen warns. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from the iOS phoenix art, zoomed in for tray sizes.
+- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned, so SmartScreen warns. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from `host/assets/aether-1024.png`, zoomed in for tray sizes.
 
 ### 7.3 macOS host — `host/macos` (preview)
 Swift (`native/`) behind a small C API, driven by the same Rust core and CLI as Windows. ScreenCaptureKit → VideoToolbox HEVC
@@ -157,7 +162,7 @@ clipboard via `NSPasteboard`; a HiDPI `CGVirtualDisplay` at the device's size. A
 that needs Screen Recording and Accessibility. About 29 ms end to end over Tailscale on an M3 MacBook Air. Not notarized yet;
 no lock-screen or sign-in screen access. Built with `host/macos/app/build-app.sh`, packaged with `make-dmg.sh`.
 
-### 7.4 iPad / iPhone client (Swift) — `client/iPadOS`
+### 7.4 Zephyr, the iPad / iPhone app (Swift) — `client/iPadOS`
 - **Transport**: the Rust **client core** (`client/core`, Quinn) linked as `AetherCore.xcframework` through a small C API. It runs the same reassembly + Reed–Solomon code the protocol tests cover, with BBR and buffer tuning identical to the host. Network.framework QUIC was dropped because it hides congestion control and datagram tuning. The core's network thread (QoS user-interactive) decodes each access unit synchronously as it completes, with no queue between socket and decoder.
 - **Decode**: `VTDecompressionSession` with hardware required, asynchronous decompression off, real-time hint.
 - **Render (default): Air Protocol.** Decoded buffers are enqueued on an `AVSampleBufferDisplayLayer` (hardware overlay path, `VideoLayerRenderer`). The latency pill shows an AIR badge. Select the renderer in Settings ▸ Renderer.
@@ -165,7 +170,7 @@ no lock-screen or sign-in screen access. Built with `host/macos/app/build-app.sh
 - **ProMotion**: `CADisableMinimumFrameDurationOnPhone` in Info.plist and a 120 Hz frame-rate range.
 - **Audio**: playback of the 5 ms PCM frames from a buffer that follows the network: little on a steady one, up to 100 ms.
 - **Input**: see §6. Peripheral bubbles show connected keyboard/pointer devices. Controllers via GameController.
-- **Clipboard**: PC copies land on the iPad immediately and travel on via Universal Clipboard; iPad copies sync when you paste with ⌘V or a paste button (Settings ▸ Share Clipboard). Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow avoids paste prompts for Ctrl+V.
+- **Clipboard**: PC copies land on the iPad immediately and travel on via Universal Clipboard; iPad copies sync when you paste with ⌘V or a paste button (Settings ▸ Share Clipboard). Settings ▸ Zephyr ▸ Paste from Other Apps ▸ Allow avoids paste prompts for Ctrl+V.
 - **Telemetry**: per-stage timings and 5-second averages shown in the HUD.
 - **Distribution**: the App Store (not there yet). GitHub Releases carry the hosts only. `make-ipa.sh` builds an unsigned IPA for development devices. Allow Local Network on first launch.
 

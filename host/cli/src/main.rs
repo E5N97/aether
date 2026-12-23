@@ -1767,7 +1767,7 @@ async fn pair(
     os: &str,
 ) -> std::result::Result<(), String> {
     let Some(fp) = device else {
-        return Err("This PC needs devices to pair first, and this version of the Aether app cannot. Update the app.".into());
+        return Err("This PC needs devices to pair first, and this version of the app cannot. Update the app.".into());
     };
     let ip = conn.remote_address().ip().to_canonical();
     {

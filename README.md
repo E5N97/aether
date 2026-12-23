@@ -1,10 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/icon.png" width="112" alt="Aether icon">
+<img src="docs/assets/icon.png" width="112" alt="Aether icon: a blue phoenix">&nbsp;&nbsp;<img src="docs/assets/zephyr.png" width="112" alt="Zephyr icon: the same phoenix in red">
 
 # Aether
 
 ### The fastest way to put your PC on an iPad Pro.
+
+**Aether** runs on your computer. **Zephyr** is its app for iPad and iPhone.
 
 **≈21 ms capture to display · 120 Hz ProMotion · pixel-for-pixel on the M4's Tandem OLED · tuned to the metal on AMD Radeon**
 
@@ -25,7 +27,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-light.svg">
-  <img src="docs/assets/arch-dark.svg" width="900" alt="Aether architecture: aether-host on a Windows PC captures, encodes and streams HEVC video and audio as QUIC datagrams with forward error correction to the Aether app on iPad or iPhone; input and clipboard return on reliable streams, over LAN or Tailscale">
+  <img src="docs/assets/arch-dark.svg" width="900" alt="Aether architecture: aether-host on a Windows PC captures, encodes and streams HEVC video and audio as QUIC datagrams with forward error correction to Zephyr on iPad or iPhone; input and clipboard return on reliable streams, over LAN or Tailscale">
 </picture>
 
 </div>
@@ -36,9 +38,9 @@ Aether is a remote desktop with one obsession: **latency**. On an iPad Pro M4 ov
 Windows PC's frame from the GPU onto the iPad's display in about **21 ms**, at the iPad's native
 **2752×2064 and 120 Hz**. That is quicker than many monitors add on their own.
 
-- **Native to iPad Pro and iPadOS.** A SwiftUI app in Liquid Glass. Frames decode in VideoToolbox and go
-  straight to the display's hardware overlay plane through Aether's **Air Protocol** renderer, with no
-  extra copy and no compositor detour. ProMotion runs at a locked 120 Hz. Every Aether window can stream a
+- **Native to iPad Pro and iPadOS.** Zephyr is a SwiftUI app in Liquid Glass. Frames decode in VideoToolbox and go
+  straight to the display's hardware overlay plane through its **Air Protocol** renderer, with no
+  extra copy and no compositor detour. ProMotion runs at a locked 120 Hz. Every Zephyr window can stream a
   different PC in Stage Manager, and the iPad menu bar, ⌥⌘ shortcuts, Magic Keyboard and raw trackpad
   input all work as an iPad user expects.
 - **AMD optimised.** On Radeon, Aether drives **AMF** directly. It uses the ultra-low-latency usage and speed
@@ -55,8 +57,8 @@ Windows PC's frame from the GPU onto the iPad's display in about **21 ms**, at t
 No cloud, no account, no relay: your devices talk directly, on your LAN or over Tailscale.
 
 > [!NOTE]
-> **Aether is made by one developer.** The Windows and Mac hosts are free to download here. The iPad and iPhone
-> app will ship through the App Store. Please [report anything that goes wrong](https://github.com/E5N97/aether/issues).
+> **Aether is made by one developer.** The Windows and Mac hosts are free to download here. Zephyr, the
+> iPad and iPhone app, will ship through the App Store. Please [report anything that goes wrong](https://github.com/E5N97/aether/issues).
 
 ## What's new
 
@@ -98,12 +100,12 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
   <tr>
     <td valign="top">
       <h4>🗣️ Siri and Shortcuts</h4>
-      “Connect to Studio PC in Aether”, or wake a computer without opening the app. Aether can also
+      “Connect to Studio PC in Zephyr”, or wake a computer without opening the app. Zephyr can also
       connect to the last computer as soon as it opens.
     </td>
     <td valign="top">
       <h4>🪟 Several PCs at once</h4>
-      Open a new Aether window on iPad and connect it to another PC. Each window streams on its own, side by
+      Open a new Zephyr window on iPad and connect it to another PC. Each window streams on its own, side by
       side in Stage Manager. <b>Session ▸ Connect To</b> opens the new window for you.
     </td>
     <td valign="top">
@@ -187,7 +189,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-mac-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-mac-light.svg">
-  <img src="docs/assets/arch-mac-dark.svg" width="900" alt="Aether with the Mac host: ScreenCaptureKit captures at full Retina resolution, VideoToolbox encodes HEVC, and the stream goes over QUIC to the Aether app on iPad or iPhone; input and clipboard come back on reliable streams">
+  <img src="docs/assets/arch-mac-dark.svg" width="900" alt="Aether with the Mac host: ScreenCaptureKit captures at full Retina resolution, VideoToolbox encodes HEVC, and the stream goes over QUIC to Zephyr on iPad or iPhone; input and clipboard come back on reliable streams">
 </picture>
 
 Stream a Mac (Apple silicon, macOS 14+) to the same app: about 29 ms end to end over Tailscale on an
@@ -240,14 +242,14 @@ At the end it shows the PC's addresses to type into the app.
 > **More info ▸ Run anyway**. Some antivirus engines flag new unsigned remote-desktop tools by mistake;
 > it has been reported to Microsoft as a false positive.
 
-**iPad / iPhone.** The app will ship through the App Store.
+**iPad / iPhone.** Zephyr will ship through the App Store. (Up to 1.0.15 the app was also called Aether.)
 
 1. On first launch, allow Local Network.
 2. Tap Add next to a computer found on your network, or type its LAN or Tailscale address. The app learns the
    other address by itself.
 3. The first connection asks for approval on the computer. Check that the codes match, then choose Approve.
 
-For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Aether ▸ Paste from Other Apps ▸ Allow.
+For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Zephyr ▸ Paste from Other Apps ▸ Allow.
 
 **Mac host (preview).** Download **Aether-Host-1.0.16.dmg** from
 [Releases](https://github.com/E5N97/aether/releases/latest), drag **Aether Host** into Applications,
@@ -311,7 +313,7 @@ cargo build --release -p aether-host
 host/macos/app/build-app.sh                 # signed Aether Host.app in /Applications
 host/macos/app/make-dmg.sh <dir>            # drag-to-install DMG
 ```
-iPad client (Mac, from the repo root):
+Zephyr, the iPad and iPhone app (Mac, from the repo root; the project keeps its first name, Aether):
 ```sh
 brew install xcodegen rustup && rustup default stable
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
@@ -324,7 +326,7 @@ client/iPadOS/make-ipa.sh <dir>             # unsigned Release IPA for sideloadi
 `protocol/` (header, Reed-Solomon FEC, packetizer, reassembler, protobuf) · `host/core`,
 `host/windows`, `host/macos` (Swift capture, encode, input and menu bar behind a C API), `host/cli`,
 `host/installer` · `client/core` (Rust client core with a C API) ·
-`client/iPadOS` (SwiftUI app).
+`client/iPadOS` (Zephyr, the SwiftUI app).
 The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/project.yml`, the ALPN
 `aether/1`, and `package aether.v1` in the proto.
 

@@ -52,7 +52,7 @@ body {
 }
 .display { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
 
-/* ---- Aurora: a slow azure glow over the Mica, the iPad app's identity ---- */
+/* ---- Aurora: a slow azure glow over the Mica, Aether's identity ---- */
 #aurora { position: fixed; inset: -20%; pointer-events: none; opacity: 0; transition: opacity 1.4s var(--ease); }
 body.ready #aurora { opacity: 1; }
 #aurora i {
@@ -518,7 +518,7 @@ function addressCard(st) {
     <div class="addr"><span class="ip">${esc(first.ip)}</span>
       <button class="btn quiet copy" data-copy="${esc(first.ip)}">${COPY_ICON}Copy</button></div>
     <div class="others">${rest}</div>
-    <div class="hint">${PHONE_ICON}<span>Open Aether on your iPad or iPhone, tap <b>Add Host</b> and enter this address.</span></div>`;
+    <div class="hint">${PHONE_ICON}<span>Open Zephyr on your iPad or iPhone, tap <b>Add Host</b> and enter this address.</span></div>`;
 }
 
 function render(st) {

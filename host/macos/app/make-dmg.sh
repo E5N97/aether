@@ -16,7 +16,7 @@ SIGN_ID="${SIGN_ID:--}"
 export SIGN_ID
 sh ./build-app.sh "$WORK"
 APP="$WORK/Aether Host.app"
-swift dmg-background.swift ../../../client/iPadOS/tools/icon/AppIcon-1024.png "$WORK"
+swift dmg-background.swift ../../assets/aether-1024.png "$WORK"
 tiffutil -cathidpicheck "$WORK/background.png" "$WORK/background@2x.png" -out "$WORK/background.tiff" >/dev/null
 DMG="$OUT/Aether Host $VER.dmg"
 rm -f "$DMG"

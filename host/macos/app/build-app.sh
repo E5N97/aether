@@ -18,14 +18,14 @@ mkdir -p "$APP/Contents/MacOS"
 cp Info.plist "$APP/Contents/Info.plist"
 cp "$BIN" "$APP/Contents/MacOS/AetherHost"
 strip -S "$APP/Contents/MacOS/AetherHost"   # debug entries: paths in the builder's home folder
-# Icons: the app's (Finder, Settings) from the app art; the menu bar's from the Windows tray icons.
+# Icons: the app's (Finder, Settings) from Aether's icon art; the menu bar's from the Windows tray icons.
 RES="$APP/Contents/Resources"
 mkdir -p "$RES"
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
-  sips -s format png -z $s $s ../../../client/iPadOS/tools/icon/AppIcon-1024.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  sips -s format png -z $((s*2)) $((s*2)) ../../../client/iPadOS/tools/icon/AppIcon-1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  sips -s format png -z $s $s ../../assets/aether-1024.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -s format png -z $((s*2)) $((s*2)) ../../assets/aether-1024.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$RES/AppIcon.icns"
 for n in aether aether-live; do

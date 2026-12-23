@@ -27,7 +27,7 @@ use windows::Win32::System::Threading::{
 
 pub const SERVICE_NAME: &str = "AetherHost";
 const DISPLAY_NAME: &str = "Aether Host";
-const DESCRIPTION: &str = "Streams this PC to Aether on iPad and iPhone. Runs the host as SYSTEM in the signed-in session so UAC prompts and the lock screen can be used remotely.";
+const DESCRIPTION: &str = "Streams this PC to Zephyr on iPad and iPhone. Runs the host as SYSTEM in the signed-in session so UAC prompts and the lock screen can be used remotely.";
 /// Set by the service when it stops; the host watches it and shuts down cleanly.
 pub const STOP_EVENT: &str = "Global\\AetherHostStop";
 /// Host exit code: the user chose Quit, stop the service until the next boot.

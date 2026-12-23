@@ -1,10 +1,10 @@
-# Builds the Windows icons from the app icon art (run again when the art changes):
+# Builds the Windows icons from Aether's icon art (run again when the art changes):
 #   aether.ico       exe / taskbar / Explorer / UAC icon, and the tray icon while idle
 #   aether-live.ico  tray icon while a device is connected (green dot)
 # Sizes 16 20 24 32 40 48 64 256, PNG-compressed entries (Windows Vista+).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File host\cli\assets\make-icons.ps1
 param(
-    [string]$Source = (Join-Path $PSScriptRoot '..\..\..\client\iPadOS\tools\icon\AppIcon-1024.png'),
+    [string]$Source = (Join-Path $PSScriptRoot '..\..\assets\aether-1024.png'),
     [string]$OutDir = $PSScriptRoot,
     # Square of the art to use, as a fraction of its width, centred on the phoenix: the iOS tile
     # leaves a wide margin that turns the bird into a few pixels at tray size, so Windows zooms in.

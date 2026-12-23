@@ -2,6 +2,10 @@
 
 ## 1.0.16 (unreleased)
 
+### The app is now called Zephyr
+- The iPad and iPhone app has its own name and icon: Zephyr, with Aether's phoenix in red. Aether is the host on your PC or Mac, and keeps the blue one.
+- It updates the app you have: your computers, pairing and settings stay. For Siri, say "in Zephyr". Saved files are in the Files app under Zephyr.
+
 ### Apple Pencil
 - The Pencil is a real pen on the computer: drawing apps get how hard you press, how you tilt it, and where it hovers (on an iPad and Pencil that support hover). Turning a Pencil Pro turns the brush in apps that support it.
 - Works with Windows Ink, and as a graphics tablet on the Mac. No extra driver.

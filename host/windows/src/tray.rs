@@ -568,7 +568,7 @@ pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) 
     let title = wstr("About Aether");
     let heading = wstr(&format!("Aether Host {VERSION}"));
     let content = wstr(&format!(
-        "Streams this PC to Aether on iPad and iPhone, with the lowest latency your network allows.\n\n\
+        "Streams this PC to Zephyr on iPad and iPhone, with the lowest latency your network allows.\n\n\
          Running as:  {mode}\n\
          Service:  {service}\n\
          Maximum bitrate:  {bitrate}\n\

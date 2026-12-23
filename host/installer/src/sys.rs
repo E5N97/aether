@@ -165,7 +165,7 @@ pub fn register_uninstaller() -> Result<(), String> {
     reg_set_sz(key, "InstallDate", &format!("{y:04}{mo:02}{d:02}"));
     reg_set_sz(key, "UninstallString", &format!("\"{}\" --uninstall", app.display()));
     reg_set_sz(key, "QuietUninstallString", &format!("\"{}\" --uninstall --silent", app.display()));
-    reg_set_sz(key, "Comments", "Streams this PC to Aether on iPad and iPhone.");
+    reg_set_sz(key, "Comments", "Streams this PC to Zephyr on iPad and iPhone.");
     reg_set_dword(key, "EstimatedSize", size_kb as u32);
     reg_set_dword(key, "NoModify", 1);
     reg_set_dword(key, "NoRepair", 1);
