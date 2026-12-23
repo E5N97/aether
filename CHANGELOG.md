@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.0.16 (unreleased)
+## 1.0.16 (2026-12-23)
+
+For Windows. The Mac host stays at 1.0.15 for now; its update, with the Pencil, follows.
 
 ### The app is now called Zephyr
 - The iPad and iPhone app has its own name and icon: Zephyr, with Aether's phoenix in red. Aether is the host on your PC or Mac, and keeps the blue one.
@@ -25,7 +27,7 @@
 - The menu says that the service already starts with Windows, instead of a greyed-out option.
 - If Windows refuses to turn the other monitors off, the host keeps trying instead of giving up.
 
-Both the app and the host need this version.
+The Pencil and controllers need this version of both the app and the host. The Windows host changes work with older versions of the app.
 
 ## 1.0.15 (2026-12-22)
 
