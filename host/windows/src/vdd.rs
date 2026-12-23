@@ -12,6 +12,7 @@
 //! also written to `display-restore.bin` in the data directory ([`crate::paths`]), so [`recover`] can put the
 //! user's monitors back if the host died mid-session.
 
+use crate::desktop;
 use crate::display::{self, DisplayInfo};
 use anyhow::{bail, Context, Result};
 use std::time::{Duration, Instant};
@@ -147,7 +148,7 @@ impl Layout {
         if save {
             flags |= SDC_SAVE_TO_DATABASE;
         }
-        let r = unsafe { SetDisplayConfig(Some(&self.paths), Some(&self.modes), flags) };
+        let r = desktop::on_input_desktop(|| unsafe { SetDisplayConfig(Some(&self.paths), Some(&self.modes), flags) });
         if r != 0 {
             bail!("SetDisplayConfig failed ({})", WIN32_ERROR(r as u32).0);
         }
@@ -258,6 +259,11 @@ pub struct VirtualDisplay {
     naming: Option<Naming>,
     /// `\\.\DISPLAYn` of the virtual monitor.
     pub device_name: String,
+    /// The other monitors are off, as asked.
+    pub alone: bool,
+    /// They should be off, but a UAC prompt or the sign-in screen is up and Windows refused: the
+    /// prompt is on the main monitor, and this one shows nothing.
+    pub beside_prompt: bool,
 }
 
 impl VirtualDisplay {
@@ -297,14 +303,18 @@ impl VirtualDisplay {
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        let vd = VirtualDisplay { driver, saved, naming, device_name };
+        let mut vd = VirtualDisplay { driver, saved, naming, device_name, alone: false, beside_prompt: false };
         vd.set_mode(width, height, refresh);
         if only {
             let now = Layout::current()?;
             match now.only(&vd.device_name) {
                 Some(l) => {
-                    if let Err(e) = l.apply(false) {
-                        eprintln!("could not turn the other displays off: {e:#}");
+                    match l.apply(false) {
+                        Ok(()) => vd.alone = true,
+                        Err(e) => {
+                            eprintln!("could not turn the other displays off: {e:#}");
+                            vd.beside_prompt = !desktop::is_users();
+                        }
                     }
                 }
                 None => eprintln!("virtual display not found in the active layout"),
@@ -323,7 +333,7 @@ impl VirtualDisplay {
         m.dmPelsHeight = height;
         m.dmDisplayFrequency = refresh;
         m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-        let r = unsafe { ChangeDisplaySettingsExW(PCWSTR(name.as_ptr()), Some(&m), None, CDS_TYPE(0), None) };
+        let r = desktop::on_input_desktop(|| unsafe { ChangeDisplaySettingsExW(PCWSTR(name.as_ptr()), Some(&m), None, CDS_TYPE(0), None) });
         if r != DISP_CHANGE_SUCCESSFUL {
             eprintln!("virtual display mode {width}x{height}@{refresh} not applied ({})", r.0);
         }
@@ -505,9 +515,9 @@ fn settle(saved: Option<&Layout>) {
 }
 
 fn extend_all() {
-    unsafe {
+    desktop::on_input_desktop(|| unsafe {
         let _ = SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
-    }
+    });
 }
 
 /// Put the user's displays back after a session that never cleaned up (crash, kill, power).

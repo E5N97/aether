@@ -1047,6 +1047,7 @@ async fn session(
     // A display of the device's own size and refresh rate, so Windows lays out for it 1:1.
     let mut virtual_display = None;
     let mut only_display: Option<String> = None; // the virtual display's name, if it's to be the only one
+    let mut beside_prompt = false; // showing the main monitor until a UAC prompt or the sign-in screen is gone
     let device = name.to_string();
     let wants_vd = start.virtual_display && start.width > 0 && start.height > 0;
     if wants_vd && !settings.virtual_display {
@@ -1054,8 +1055,15 @@ async fn session(
     } else if wants_vd {
         let (w, h, hz, only) = (start.width.clamp(64, 16384), start.height.clamp(64, 16384), start.refresh_hz.clamp(30, 240), start.only_display);
         match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only, &device).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
+            Ok((vd, _)) if vd.beside_prompt => {
+                println!("  a prompt or the sign-in screen is on the main monitor: showing that one until it is gone");
+                beside_prompt = true;
+                tokio::task::spawn_blocking(move || drop(vd)).await?;
+                // The main monitor is the one at the corner.
+                cfg.display = display::list()?.into_iter().find(|d| (d.x, d.y) == (0, 0)).map_or(cfg.display, |d| d.index);
+            }
             Ok((vd, info)) => {
-                println!("  virtual display {} {}x{} @ {} Hz{}", info.device_name, info.width, info.height, info.refresh_hz, if only { ", other monitors off" } else { "" });
+                println!("  virtual display {} {}x{} @ {} Hz{}", info.device_name, info.width, info.height, info.refresh_hz, if vd.alone { ", other monitors off" } else { "" });
                 cfg.display = info.index;
                 if only {
                     only_display = Some(info.device_name.clone());
@@ -1146,7 +1154,7 @@ async fn session(
                 height: vc.height,
                 fps: vc.fps,
                 virtual_display: virtual_display.is_some(),
-                only_display: virtual_display.is_some() && start.only_display,
+                only_display: virtual_display.as_ref().is_some_and(|vd| vd.alone),
             },
             codec: enc.codec.name().into(),
             bitrate_mbps: bitrate,
@@ -1329,6 +1337,7 @@ async fn session(
     let mut last_idr_at: Option<Instant> = None;
     let mut only_fixes = 0u32; // monitors turned back off this session
     let mut only_errors = 0u32;
+    let mut prompt_gone = 0u32; // seconds
     if !adaptive {
         println!("  adaptive bitrate and FEC off (AETHER_ADAPTIVE=off)");
     }
@@ -1428,6 +1437,15 @@ async fn session(
                 ControlEvent::Lost(why) => lost = Some(why),
             },
             _ = tick.tick() => {
+                // The prompt was answered: start again on the device's own display (the app
+                // reconnects by itself). Twice in a row, as prompts can follow each other.
+                prompt_gone = if beside_prompt && host_platform::desktop::is_users() { prompt_gone + 1 } else { 0 };
+                if prompt_gone >= 2 {
+                    println!("  the prompt is gone: starting again on the device's own display");
+                    let reason = "the video stream on this computer stopped".to_string();
+                    let _ = out_tx.send(Msg::Disconnect(pb::Disconnect { reason: reason.clone(), keep_session: false }));
+                    break reason;
+                }
                 // "Only this display": a game or app that reset the display layout can bring the
                 // other monitors back. Turn them off again (a few times at most, then leave it).
                 if let Some(name) = only_display.clone() {
@@ -1435,6 +1453,7 @@ async fn session(
                     let checked = tokio::task::spawn_blocking(move || vdd::keep_only(&name)).await;
                     match checked.unwrap_or_else(|e| Err(e.into())) {
                         Ok(true) => {
+                            only_errors = 0;
                             only_fixes += 1;
                             println!("  display: another monitor came back on; turned it off again");
                             if only_fixes >= 5 {
@@ -1443,10 +1462,12 @@ async fn session(
                             }
                         }
                         Ok(false) => only_errors = 0,
-                        Err(_) if only_errors < 3 => only_errors += 1, // mid-change, say: look again
+                        // Mid-change, or Windows refuses for now: keep looking, say so once.
                         Err(e) => {
-                            println!("  display: couldn't check the layout ({e:#}); not checking again");
-                            only_display = None;
+                            only_errors += 1;
+                            if only_errors == 4 {
+                                println!("  display: can't turn the other monitors off yet ({e:#}); still trying");
+                            }
                         }
                     }
                 }

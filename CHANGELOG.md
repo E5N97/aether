@@ -16,6 +16,10 @@
 - The PC needs the ViGEmBus driver, which Sunshine also uses; the app says so when it is missing. macOS doesn't let other apps add controllers.
 - Buttons are let go by themselves if the connection is lost.
 
+### Windows host
+- Connecting while a UAC prompt or the sign-in screen is up no longer shows an empty second screen: you see the prompt, and get the device's own display as soon as it is gone.
+- If Windows refuses to turn the other monitors off, the host keeps trying instead of giving up.
+
 Both the app and the host need this version.
 
 ## 1.0.15 (2026-12-22)

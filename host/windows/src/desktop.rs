@@ -65,6 +65,36 @@ pub fn follow_input_desktop() -> windows::core::Result<Option<String>> {
     }
 }
 
+/// Run `f` on the desktop that receives input. Windows refuses display changes ("access denied")
+/// from a thread on any other one, as while a UAC prompt or the sign-in screen is up. Uses a thread
+/// of its own when it has to move; where that isn't allowed (not SYSTEM), `f` runs all the same.
+pub fn on_input_desktop<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    if !switched() {
+        return f();
+    }
+    std::thread::scope(|s| {
+        let moved = s.spawn(|| {
+            let home = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+            let _ = follow_input_desktop();
+            let r = f();
+            // Back, so the handle can be closed: it can't be while a thread is on that desktop.
+            if let (Ok(home), Some(d)) = (home, OPENED.with(|o| o.take())) {
+                unsafe {
+                    let _ = SetThreadDesktop(home);
+                    let _ = CloseDesktop(HDESK(d as *mut _));
+                }
+            }
+            r
+        });
+        moved.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
+}
+
+/// Is the user's own desktop the one on screen, not a UAC prompt or the sign-in screen?
+pub fn is_users() -> bool {
+    input_desktop_name().is_some_and(|n| n.eq_ignore_ascii_case("Default"))
+}
+
 /// Cheap check for the input thread: is the input desktop different from this thread's?
 pub fn switched() -> bool {
     match input_desktop_name() {

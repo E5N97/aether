@@ -949,6 +949,13 @@ pub mod tray {
     }
 }
 
+pub mod desktop {
+    /// Windows' secure desktop has no counterpart here.
+    pub fn is_users() -> bool {
+        true
+    }
+}
+
 pub mod vdd {
     //! A display sized for the device (CGVirtualDisplay, `native/VirtualDisplay.swift`). Nothing to
     //! install, and nothing to recover: it goes away with the process.
@@ -967,6 +974,8 @@ pub mod vdd {
 
     pub struct VirtualDisplay {
         pub device_name: String,
+        pub alone: bool,
+        pub beside_prompt: bool, // Windows only
         id: u32,
     }
 
@@ -980,7 +989,7 @@ pub mod vdd {
             if id == 0 {
                 anyhow::bail!("{}", unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) }.to_string_lossy());
             }
-            Ok(VirtualDisplay { device_name: "Aether".into(), id })
+            Ok(VirtualDisplay { device_name: "Aether".into(), alone: only, beside_prompt: false, id })
         }
 
         pub fn info(&self) -> anyhow::Result<DisplayInfo> {
