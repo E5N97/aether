@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.17 (unreleased)
+
+### Trackpad and mouse
+- The computer's pointer no longer jumps to an old spot when the iPad takes its pointer back: at the top edge, or for the controls and the stats. It stays put, and the iPad's own pointer shows until you click the stream.
+- Went past the top edge by accident? Move back down and the computer has the pointer again, without a click.
+
 ## 1.0.16 (2026-12-23)
 
 For Windows. The Mac host stays at 1.0.15 for now; its update, with the Pencil, follows.
