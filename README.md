@@ -17,7 +17,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 [![GPUs: AMD · NVIDIA · Intel · Apple silicon](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel%20%C2%B7%20Apple%20silicon-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-**[⬇︎ Download Aether-Setup-1.0.16.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/tag/v1.0.15)** ·
+**[⬇︎ Download Aether-Setup-1.0.16.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/latest)** ·
 [What it does](#what-it-does) · [What's new](#whats-new) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
@@ -168,7 +168,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
   setting. The PC draws the one cursor into the picture, and games that hide
   it for mouse-look (Warframe, Marvel Rivals) get relative movement only.
 - **Apple Pencil as a real pen.** Pressure, tilt, hover and barrel roll reach drawing apps through Windows Ink
-  and as a graphics tablet on the Mac (from the next Mac host on), with no extra driver. The hand resting on the screen is ignored.
+  and as a graphics tablet on the Mac, with no extra driver. The hand resting on the screen is ignored.
   Squeeze a Pencil Pro, or hold the tip still, for a right-click.
 - **Game controllers.** Up to four controllers connected to the iPad or iPhone appear in Windows as Xbox 360
   controllers, with vibration. The PC needs the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/latest),
@@ -267,8 +267,8 @@ At the end it shows the PC's addresses to type into the app.
 
 For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Zephyr ▸ Paste from Other Apps ▸ Allow.
 
-**Mac host (preview).** Version 1.0.16 follows; until then, download **Aether-Host-1.0.15.dmg** from
-[release 1.0.15](https://github.com/E5N97/aether/releases/tag/v1.0.15), drag **Aether Host** into Applications,
+**Mac host (preview).** Download **Aether-Host-1.0.16.dmg** from
+[Releases](https://github.com/E5N97/aether/releases/latest), drag **Aether Host** into Applications,
 open it, and allow Screen Recording and Accessibility. It isn't notarized yet: if macOS says it can't
 check the app, open System Settings ▸ Privacy & Security and choose **Open Anyway**. Pair as above,
 approving on the Mac. After an update, macOS asks for Screen Recording and Accessibility again.

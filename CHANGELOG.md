@@ -12,7 +12,7 @@
 
 ## 1.0.16 (2026-12-23)
 
-For Windows. The Mac host stays at 1.0.15 for now; its update, with the Pencil, follows.
+For Windows and Mac. The Mac host followed on 2026-12-24; what is new there is the Pencil.
 
 ### The app is now called Zephyr
 - The iPad and iPhone app has its own name and icon: Zephyr, with Aether's phoenix in red. Aether is the host on your PC or Mac, and keeps the blue one.
