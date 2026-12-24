@@ -2,6 +2,10 @@
 
 ## 1.0.17 (unreleased)
 
+### Apple Pencil
+- Squeeze a Pencil Pro for a right-click where it points, on Windows and Mac. It follows the iPad's own setting: with Squeeze off or set to a shortcut, Zephyr leaves it alone.
+- Hold the tip still for a right-click on a Mac too, without clicking what is under it. A stroke still starts exactly where the tip came down. Settings > Apple Pencil turns it off. Windows has its own press and hold.
+
 ### Trackpad and mouse
 - The computer's pointer no longer jumps to an old spot when the iPad takes its pointer back: at the top edge, or for the controls and the stats. It stays put, and the iPad's own pointer shows until you click the stream.
 - Went past the top edge by accident? Move back down and the computer has the pointer again, without a click.

@@ -169,6 +169,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
   it for mouse-look (Warframe, Marvel Rivals) get relative movement only.
 - **Apple Pencil as a real pen.** Pressure, tilt, hover and barrel roll reach drawing apps through Windows Ink
   and as a graphics tablet on the Mac (from the next Mac host on), with no extra driver. The hand resting on the screen is ignored.
+  Squeeze a Pencil Pro, or hold the tip still, for a right-click.
 - **Game controllers.** Up to four controllers connected to the iPad or iPhone appear in Windows as Xbox 360
   controllers, with vibration. The PC needs the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/latest),
   which Sunshine also uses. macOS doesn't allow it.

@@ -86,6 +86,68 @@ mod tests {
         }
     }
 
+    thread_local!(static MOUSE: RefCell<Vec<(u32, i32, i32)>> = const { RefCell::new(vec![]) });
+
+    /// An app that knows nothing of pens: Windows makes mouse messages for it.
+    extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU].contains(&m) {
+            MOUSE.with_borrow_mut(|s| s.push((m, l.0 as i16 as i32, (l.0 >> 16) as i16 as i32)));
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    /// Held still, the pen is a right click by Windows' own doing; and the mouse's right button
+    /// works while the pen hovers (a squeeze on the device). Shows a small window for three seconds.
+    #[test]
+    #[ignore]
+    fn right_clicks_with_the_pen() {
+        const SIDE: i32 = 300;
+        let _ = unsafe { windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let side = std::env::var("AETHER_TEST_X").ok().and_then(|x| x.parse().ok()).unwrap_or(200);
+        let at = |x: f32, pressure: f32, hovering: bool, phase: i32| Message { x, y: 0.5, pressure, hovering, phase, ..Default::default() };
+        let (held, squeezed);
+        unsafe {
+            let inst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), hInstance: inst, lpszClassName: w!("AetherPlainTest"), ..Default::default() });
+            let ex = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let h = CreateWindowExW(ex, w!("AetherPlainTest"), w!("Aether pen test"), WS_POPUP, side, 200, SIDE, SIDE, None, None, Some(inst), None).unwrap();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            pump(200);
+            let mut inj = Injector::new(Rect { x: side, y: 200, width: SIDE, height: SIDE });
+            inj.pen(&at(0.3, 0.0, true, 0));
+            pump(50);
+            inj.pen(&at(0.3, 0.4, false, 0));
+            for _ in 0..75 {
+                inj.pen(&at(0.3, 0.4, false, 1));
+                pump(20);
+            }
+            inj.pen(&at(0.3, 0.0, false, 2));
+            pump(300);
+            held = MOUSE.take();
+            for _ in 0..5 {
+                inj.pen(&at(0.7, 0.0, true, 1));
+                pump(20);
+            }
+            inj.move_abs(0.7, 0.5);
+            inj.button(1, true);
+            inj.button(1, false);
+            for _ in 0..10 {
+                inj.pen(&at(0.7, 0.0, true, 1));
+                pump(20);
+            }
+            inj.pen(&at(0.7, 0.0, true, 2));
+            pump(100);
+            squeezed = MOUSE.take();
+            let _ = DestroyWindow(h);
+        }
+        println!("held {held:x?}\nsqueezed {squeezed:x?}");
+        for (what, seen, x) in [("held", held, 90), ("squeezed", squeezed, 210)] {
+            let right = seen.iter().find(|s| s.0 == WM_RBUTTONUP).unwrap_or_else(|| panic!("{what}: no right click"));
+            assert!((right.1 - x).abs() <= 3 && (right.2 - 150).abs() <= 3, "{what}: {right:?}");
+            assert!(!seen.iter().any(|s| s.0 == WM_LBUTTONDOWN), "{what}: a left click too");
+        }
+    }
+
     /// As a drawing app sees it. Shows a small window for a second.
     #[test]
     #[ignore]
