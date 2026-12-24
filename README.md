@@ -318,22 +318,15 @@ cargo build --release -p aether-host
 host/macos/app/build-app.sh                 # signed Aether Host.app in /Applications
 host/macos/app/make-dmg.sh <dir>            # drag-to-install DMG
 ```
-Zephyr, the iPad and iPhone app (Mac, from the repo root; the project keeps its first name, Aether):
-```sh
-brew install xcodegen rustup && rustup default stable
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-client/core/build-ios.sh                    # AetherCore.xcframework
-cd client/iPadOS && xcodegen && open Aether.xcodeproj
-client/iPadOS/make-ipa.sh <dir>             # unsigned Release IPA for sideloading
-```
+Zephyr, the iPad and iPhone app, is developed separately and its code isn't in this repo. The connection
+code it shares with the host's test receiver is: `client/core`.
 
 ## Repository
 `protocol/` (header, Reed-Solomon FEC, packetizer, reassembler, protobuf) · `host/core`,
 `host/windows`, `host/macos` (Swift capture, encode, input and menu bar behind a C API), `host/cli`,
-`host/installer` · `client/core` (Rust client core with a C API) ·
-`client/iPadOS` (Zephyr, the SwiftUI app).
-The name lives in `Cargo.toml` package names (`aether-*`), `client/iPadOS/project.yml`, the ALPN
-`aether/1`, and `package aether.v1` in the proto.
+`host/installer` · `client/core` (Rust client core with a C API).
+The name lives in `Cargo.toml` package names (`aether-*`), the ALPN `aether/1`, and `package aether.v1`
+in the proto.
 
 ## Roadmap
 

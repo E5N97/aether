@@ -162,7 +162,9 @@ clipboard via `NSPasteboard`; a HiDPI `CGVirtualDisplay` at the device's size. A
 that needs Screen Recording and Accessibility. About 29 ms end to end over Tailscale on an M3 MacBook Air. Not notarized yet;
 no lock-screen or sign-in screen access. Built with `host/macos/app/build-app.sh`, packaged with `make-dmg.sh`.
 
-### 7.4 Zephyr, the iPad / iPhone app (Swift) — `client/iPadOS`
+### 7.4 Zephyr, the iPad / iPhone app (Swift)
+Its code is in a private repo of its own; this is how it uses the protocol.
+
 - **Transport**: the Rust **client core** (`client/core`, Quinn) linked as `AetherCore.xcframework` through a small C API. It runs the same reassembly + Reed–Solomon code the protocol tests cover, with BBR and buffer tuning identical to the host. Network.framework QUIC was dropped because it hides congestion control and datagram tuning. The core's network thread (QoS user-interactive) decodes each access unit synchronously as it completes, with no queue between socket and decoder.
 - **Decode**: `VTDecompressionSession` with hardware required, asynchronous decompression off, real-time hint.
 - **Render (default): Air Protocol.** Decoded buffers are enqueued on an `AVSampleBufferDisplayLayer` (hardware overlay path, `VideoLayerRenderer`). The latency pill shows an AIR badge. Select the renderer in Settings ▸ Renderer.
@@ -316,6 +318,5 @@ aether/
 │   ├── cli/         aether-host binary + test receiver (on client/core)
 │   ├── installer/   Aether-Setup-<version>.exe (build.ps1)
 │   └── macos/       ScreenCaptureKit + VideoToolbox + CGEvent (Swift), menu bar app, DMG
-├── client/core/     Rust client core + C API → AetherCore.xcframework (build-ios.sh)
-└── client/iPadOS/   project.yml (XcodeGen) + App/ Audio/ Transport/ Decode/ Render/ Input/ Telemetry/ UI/ + make-ipa.sh
+└── client/core/     Rust client core + C API → AetherCore.xcframework (build-ios.sh)
 ```

@@ -4,5 +4,6 @@
 DerivedData/
 .DS_Store
 *.swp
-client/iPadOS/Frameworks/
+# Zephyr, the app, has a private repo of its own, checked out here.
+client/iPadOS/
 /dist
