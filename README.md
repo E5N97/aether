@@ -75,19 +75,19 @@ The whole list is under [Features](#features).
 <table>
   <tr>
     <td width="33%" valign="top">
-      <h4>📁 Files and photos</h4>
-      New in 1.0.15: drop files on the desktop, or pick photos and files in the app, and they land in the
-      computer's Downloads. Copy a file on the computer and save it to the iPad with one tap.
+      <h4>✏️ Apple Pencil</h4>
+      New in 1.0.16, on Windows and Mac: a real pen, with pressure, tilt and hover in drawing apps. Squeeze a
+      Pencil Pro, or hold the tip still, for a right-click.
     </td>
     <td width="33%" valign="top">
-      <h4>🔎 Finds your computers</h4>
-      Computers on your network that run Aether show up in the app by themselves: tap Add instead of typing an
-      address. A new device still needs approval on the computer.
+      <h4>🎮 Game controllers</h4>
+      New in 1.0.16: controllers connected to the iPad or iPhone work in Windows games, up to four, with
+      vibration.
     </td>
     <td width="33%" valign="top">
-      <h4>🩹 Recovers by itself</h4>
-      The stream is back about a second after the network is, damaged pictures repair themselves, and
-      the sound keeps as much in reserve as the Wi-Fi needs.
+      <h4>✨ Updates in a click</h4>
+      From 1.0.16 on, the Windows host tells you about a new version. One click downloads the installer, checks it
+      and opens it.
     </td>
   </tr>
   <tr>
@@ -97,14 +97,14 @@ The whole list is under [Features](#features).
       computer, and accents and emoji arrive as typed. Or write or dictate a whole text, then send it.
     </td>
     <td valign="top">
-      <h4>👆 Touch that knows the desktop</h4>
-      Two fingers scroll, right-click or zoom; three switch desktops and show all windows. Or use the
-      whole screen as a trackpad.
+      <h4>📁 Files and photos</h4>
+      Drop files on the desktop, or pick photos and files in the app, and they land in the
+      computer's Downloads. Copy a file on the computer and save it to the iPad with one tap.
     </td>
     <td valign="top">
-      <h4>🖼️ A new home screen</h4>
-      Your computers on black, the last one used in front, each showing its screen as you left it. The
-      pictures stay on the device, and you can turn them off.
+      <h4>🔎 Finds your computers</h4>
+      Computers on your network that run Aether show up in the app by themselves: tap Add instead of typing an
+      address. A new device still needs approval on the computer.
     </td>
   </tr>
   <tr>
@@ -212,6 +212,8 @@ M3 MacBook Air.
 - **Input.** ⌘ shortcuts reach the Mac instead of iPadOS; Globe+Tab is ⌘Tab and Globe+Space is
   Spotlight. Trackpad scrolling arrives as a real trackpad gesture with momentum. The captured pointer
   gets macOS-style acceleration.
+- **Apple Pencil.** Drawing apps see a graphics tablet, with pressure, tilt, rotation and hover. Holding the tip still
+  is a right-click that clicks nothing under it, and so is squeezing a Pencil Pro.
 - **Sound, clipboard and files.** System audio, text and images both ways (⌘V sends the iPad's copy), and files
   and photos both ways.
 - **Menu bar.** Status, addresses, Picture, paired devices, silent speakers, file transfer, Start at Login,
@@ -272,6 +274,7 @@ For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Zephyr ▸ Paste
 open it, and allow Screen Recording and Accessibility. It isn't notarized yet: if macOS says it can't
 check the app, open System Settings ▸ Privacy & Security and choose **Open Anyway**. Pair as above,
 approving on the Mac. After an update, macOS asks for Screen Recording and Accessibility again.
+The Mac host doesn't look for new versions yet: [Releases](https://github.com/E5N97/aether/releases/latest) has the newest one.
 
 **What you need.** Windows 10 or 11 with an AMD, NVIDIA or Intel GPU, or a Mac with Apple silicon. iPadOS or iOS 26+ (an M-series
 iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscale.

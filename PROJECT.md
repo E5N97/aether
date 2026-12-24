@@ -107,7 +107,7 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
   - **Control Bar** (morphs from the Orb): display, input, keyboard, clipboard, files, HUD, disconnect.
   - **Latency HUD**: a glass pill with 5-second averages (an AIR badge when the Air Protocol renderer is active); the statistics panel adds per-stage detail and a rating.
 - **Pairing.** The first connection from a device opens an Approve / Deny prompt on the PC. The iPad shows a six-digit code that the prompt also shows; matching codes mean nobody sits between them. The tray's Paired devices menu removes a device. If a paired PC later answers with another key, the session card says so and offers Pair Again; the library marks the host "Not trusted". (Discovery over a tailnet is still a goal.)
-- **Settings.** A standard grouped `Form`: accent colour, Touch, Pointer Speed, Share Clipboard, Keyboard Opens for Text Fields, Connect When Zephyr Opens, Renderer, Show Screen Previews.
+- **Settings.** A standard grouped `Form`: accent colour, Touch, Pointer Speed, Share Clipboard, Keyboard Opens for Text Fields, Hold to Right-Click (Pencil, on a Mac), Connect When Zephyr Opens, Renderer, Show Screen Previews.
 - **Siri and Shortcuts.** App Intents to connect to a computer or wake one.
 
 ### Shortcuts while streaming
@@ -119,7 +119,7 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
 - **Keyboard**: `pressesBegan/Ended` with `UIKey.keyCode` (HID usage) is sent straight to scancodes. System shortcuts are captured where iPadOS allows.
 - **Touch**: Direct mode (tap = click, long-press = right-click) or Trackpad mode. Two fingers scroll, tap for a right click or pinch to zoom; three switch desktops and show all windows.
 - **On-screen keyboard**: text is sent as characters, so the computer's layout doesn't matter, with an extra row for esc, tab, modifiers, arrows and F1–F12. After a tap the host says whether a text field has the focus (UI Automation / Accessibility), and the keyboard opens or closes to match.
-- **Pencil**: a real pen with pressure, tilt, hover and barrel roll: Windows Ink via `InjectSyntheticPointerInput`, tablet `CGEvent`s on macOS. The resting hand is ignored while the Pencil is in use. Hosts without `HostInfo.pen` get mouse input instead.
+- **Pencil**: a real pen with pressure, tilt, hover and barrel roll: Windows Ink via `InjectSyntheticPointerInput`, tablet `CGEvent`s on macOS. The resting hand is ignored while the Pencil is in use. A squeeze is a right click; so is holding the tip still, by Windows itself or, on a Mac, by the app, which then waits with the touch until it moves or lifts. Hosts without `HostInfo.pen` get mouse input instead.
 - **Controllers**: up to four, from GameController on the device to virtual Xbox 360 controllers on Windows (ViGEmBus), with vibration back. macOS allows a virtual controller only with an Apple entitlement, so not there.
 
 ## 7. Components
@@ -299,7 +299,7 @@ panel's own scan-out and pixel response.
 | **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | ✅ NVENC, Media Foundation fallback, adaptive bitrate and FEC, auto-reconnect; multi-monitor planned |
 | **M6** | macOS host | ✅ preview; notarization and lock screen later |
 | **M7** | Files and photos both ways, on-screen keyboard and touch gestures, Siri and Shortcuts | ✅ |
-| **M8** | Apple Pencil as a pen, game controllers on Windows | ✅ built for 1.0.16 |
+| **M8** | Apple Pencil as a pen, game controllers on Windows | ✅ in 1.0.16 |
 | Later | multi-monitor, AV1, HDR/EDR, code signing | |
 
 **Work split**: everything in Rust (protocol, host core, Windows host, installer, test tools) is built and tested on the Windows PC.
