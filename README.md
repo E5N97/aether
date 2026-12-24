@@ -1,12 +1,10 @@
 <div align="center">
 
-<img src="docs/assets/icon.png" width="112" alt="Aether icon: a blue phoenix">&nbsp;&nbsp;<img src="docs/assets/zephyr.png" width="112" alt="Zephyr icon: the same phoenix in red">
-
-# Aether
+<img src="docs/assets/hero.svg" width="900" alt="Aether: a blue phoenix in the wind. Your PC or Mac, on iPad and iPhone. The host for Zephyr: no cloud, no account, no relay.">
 
 ### The fastest way to put your PC on an iPad Pro.
 
-**Aether** runs on your computer. **Zephyr** is its app for iPad and iPhone.
+<img src="docs/assets/icon.png" width="26" align="top" alt=""> **Aether** runs on your computer. &nbsp;<img src="docs/assets/zephyr.png" width="26" align="top" alt=""> **Zephyr** is its app for iPad and iPhone.
 
 **≈21 ms capture to display · 120 Hz ProMotion · pixel-for-pixel on the M4's Tandem OLED · tuned to the metal on AMD Radeon**
 
@@ -20,7 +18,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
 **[⬇︎ Download Aether-Setup-1.0.16.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/tag/v1.0.15)** ·
-[What's new](#whats-new) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
+[What it does](#what-it-does) · [What's new](#whats-new) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
 
@@ -59,6 +57,18 @@ No cloud, no account, no relay: your devices talk directly, on your LAN or over 
 > [!NOTE]
 > **Aether is made by one developer.** The Windows and Mac hosts are free to download here. Zephyr, the
 > iPad and iPhone app, will ship through the App Store. Please [report anything that goes wrong](https://github.com/E5N97/aether/issues).
+
+## What it does
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/host-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/host-light.svg">
+  <img src="docs/assets/host-dark.svg" width="900" alt="Animated cards: tuned for your GPU, a display that fits your device, past the lock screen, you approve every device, found and woken on your network, updates in a click">
+</picture>
+</div>
+
+The whole list is under [Features](#features).
 
 ## What's new
 
