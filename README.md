@@ -336,5 +336,10 @@ Already done: NVIDIA (NVENC), several PCs at once, adaptive bitrate and FEC, aut
 discovery on the local network, and files both ways.
 
 ## License
-The source is here to read. No license is granted to reuse it: all rights reserved. Third-party parts keep
-their own licenses.
+Aether, the Windows and Mac host and everything else in this repo, is open source under either the
+[MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer. Third-party
+parts keep their own licenses: the bundled virtual display driver
+([license](host/installer/assets/zakovdd-LICENSE.txt)) and NVIDIA's encoder header.
+
+Zephyr, the iPad and iPhone app, is a separate product. Its code isn't in this repo, and these licenses don't
+cover it or its icon.
