@@ -31,6 +31,8 @@ fn main() {
     let tc = PathBuf::from(tc.trim()).parent().unwrap().parent().unwrap().join("lib/swift/macosx");
     println!("cargo:rustc-link-search=native={}", tc.display());
     println!("cargo:rustc-link-search=native=/usr/lib/swift");
+    // This crate's own tests look for it there, too (the host: host/cli/build.rs).
+    println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     for f in ["ScreenCaptureKit", "VideoToolbox", "CoreMedia", "CoreVideo", "CoreGraphics", "AppKit",
               "ApplicationServices", "Foundation", "AudioToolbox", "IOSurface", "ServiceManagement", "CoreAudio", "IOKit"] {
         println!("cargo:rustc-link-lib=framework={f}");

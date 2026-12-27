@@ -47,15 +47,14 @@ mod ffi {
         pub fn aether_mac_announce(name: *const c_char, port: u16, addresses: *const c_char);
         pub fn aether_mac_speakers_mute() -> u32;
         pub fn aether_mac_speakers_unmute(id: u32) -> bool;
-        pub fn aether_mac_tray_mute(on: bool);
-        pub fn aether_mac_tray_files(on: bool);
+        pub fn aether_mac_tray_settings(scale: u32, bitrate: u32, device_size: bool, mute: bool, files: bool);
         pub fn aether_mac_file_received(path: *const c_char);
         pub fn aether_mac_app_run();
-        pub fn aether_mac_tray_create(addresses: *const c_char, scale: u32, on_action: extern "C" fn(i32), on_remove: extern "C" fn(*const c_char));
+        pub fn aether_mac_tray_create(addresses: *const c_char, on_action: extern "C" fn(i32), on_remove: extern "C" fn(*const c_char));
         pub fn aether_mac_tray_addresses(text: *const c_char);
         pub fn aether_mac_tray_devices(text: *const c_char);
-        pub fn aether_mac_tray_status(text: *const c_char, streaming: bool);
-        pub fn aether_mac_tray_live(text: *const c_char);
+        pub fn aether_mac_tray_status(client: *const c_char, detail: *const c_char);
+        pub fn aether_mac_tray_live(figures: *const c_char, rate: *const c_char);
         pub fn aether_mac_alert(title: *const c_char, text: *const c_char);
     }
 }
@@ -829,6 +828,46 @@ pub mod tray {
     type OnAction = Box<dyn Fn(Action) + Send + Sync>;
     static ON_ACTION: OnceLock<OnAction> = OnceLock::new();
 
+    /// The menu's codes for the bitrate: this + Mbit/s (+ 0 = automatic). The others are in `TrayAction`
+    /// (native/StatusItem.swift).
+    const BITRATE: i32 = 1000;
+
+    fn save(f: impl FnOnce(&mut crate::config::Config)) {
+        if let Err(e) = crate::config::Config::update(f) {
+            // Not here: this is the menu's thread, and the box waits for OK.
+            std::thread::spawn(move || error_box(&format!("Could not save the setting:\n\n{e}")));
+        }
+    }
+
+    fn show_settings(c: &crate::config::Config) {
+        unsafe { super::ffi::aether_mac_tray_settings(c.stream_scale, c.bitrate_mbps.unwrap_or(0), c.virtual_display, c.mute_speakers, c.file_transfer) };
+    }
+
+    /// In Finder or the app for logs.
+    fn open(path: std::path::PathBuf) {
+        std::thread::spawn(move || {
+            let ok = std::process::Command::new("/usr/bin/open").arg(&path).status().is_ok_and(|s| s.success());
+            if !ok {
+                error_box(&format!("Could not open {}", path.display()));
+            }
+        });
+    }
+
+    /// The first line of the bitrate menu while a device is connected.
+    fn rate_note(l: &Live) -> String {
+        if l.max_mbps <= 0.0 {
+            return String::new();
+        }
+        let now = format!("Now {:.0} Mbit/s", l.mbps);
+        if !l.adaptive {
+            format!("{now} · adapting is off")
+        } else if l.target_mbps + 0.5 < l.max_mbps {
+            format!("{now} · lowered to {:.0} of {:.0}", l.target_mbps, l.max_mbps)
+        } else {
+            format!("{now} · full rate ({:.0})", l.max_mbps)
+        }
+    }
+
     extern "C" fn on_action(code: i32) {
         let Some(f) = ON_ACTION.get() else { return };
         match code {
@@ -842,29 +881,29 @@ pub mod tray {
                 println!("picture: {scale}% of the display's pixels");
                 f(Action::Disconnect);
             }
-            // Silence Speakers While Connected (from the next connection).
-            6 => {
-                if let Ok(cfg) = crate::config::Config::update(|c| c.mute_speakers = !c.mute_speakers) {
-                    unsafe { super::ffi::aether_mac_tray_mute(cfg.mute_speakers) };
-                }
-            }
-            // File Transfer with paired devices.
-            7 => {
-                if let Ok(cfg) = crate::config::Config::update(|c| c.file_transfer = !c.file_transfer) {
-                    unsafe { super::ffi::aether_mac_tray_files(cfg.file_transfer) };
-                }
-            }
-            // The menu is opening: who is paired.
+            // From the next connection: silence the speakers, a display in the device's size, the bitrate.
+            6 => save(|c| c.mute_speakers = !c.mute_speakers),
+            7 => save(|c| c.file_transfer = !c.file_transfer),
+            8 => save(|c| c.virtual_display = !c.virtual_display),
+            BITRATE.. => save(|c| c.bitrate_mbps = Some((code - BITRATE) as u32).filter(|b| *b > 0)),
+            9 => open(crate::paths::sessions_dir()),
+            10 => open(crate::paths::log_file()),
+            // The menu is opening: the settings as they are now, and who is paired.
             5 => {
+                show_settings(&crate::config::Config::load());
                 let list: Vec<String> = crate::pairing::Allowlist::host()
                     .list()
                     .iter()
-                    .map(|d| format!("{}\t{}", d.fingerprint, d.name.replace(['\n', '\t'], " ")))
+                    .map(|d| {
+                        let (when, never) = if d.last_seen > 0 { (d.last_seen, 0) } else { (d.paired_at, 1) };
+                        format!("{}\t{when}\t{never}\t{}", d.fingerprint, d.name.replace(['\n', '\t'], " "))
+                    })
                     .collect();
                 let t = c(&list.join("\n"));
                 unsafe { super::ffi::aether_mac_tray_devices(t.as_ptr()) };
             }
-            _ => f(Action::Quit),
+            2 => f(Action::Quit),
+            _ => {}
         }
     }
 
@@ -902,12 +941,7 @@ pub mod tray {
         pub fn spawn(addresses: Vec<String>, _service_host: bool, on: impl Fn(Action) + Send + Sync + 'static) -> Tray {
             let _ = ON_ACTION.set(Box::new(on));
             let list = c(&addresses.join("\n"));
-            let cfg = crate::config::Config::load();
-            unsafe {
-                super::ffi::aether_mac_tray_create(list.as_ptr(), cfg.stream_scale, on_action, on_remove);
-                super::ffi::aether_mac_tray_mute(cfg.mute_speakers);
-                super::ffi::aether_mac_tray_files(cfg.file_transfer);
-            }
+            unsafe { super::ffi::aether_mac_tray_create(list.as_ptr(), on_action, on_remove) };
             Tray
         }
         pub fn set_public_networks(&self, _: Vec<String>) {}
@@ -916,19 +950,23 @@ pub mod tray {
             unsafe { super::ffi::aether_mac_tray_addresses(t.as_ptr()) };
         }
         pub fn set_status(&self, status: Status) {
-            let (text, on) = match status {
-                Status::Waiting => ("Waiting for a device".to_string(), false),
-                Status::Streaming { client, detail } => (format!("{client}: {detail}"), true),
+            let (client, detail) = match status {
+                Status::Waiting => (c(""), c("")),
+                // A name always: without one the menu shows that nobody is connected.
+                Status::Streaming { client, detail } => (c(if client.trim().is_empty() { "A device" } else { &client }), c(&detail)),
             };
-            let t = c(&text);
-            unsafe { super::ffi::aether_mac_tray_status(t.as_ptr(), on) };
+            unsafe { super::ffi::aether_mac_tray_status(client.as_ptr(), detail.as_ptr()) };
         }
         pub fn toast(&self, title: &str, body: &str) {
             println!("{title}: {body}");
         }
         pub fn set_live(&self, live: Live) {
-            let t = c(&format!("{:.0} fps · {:.0} Mbit/s · {:.0} ms", live.fps, live.mbps, live.latency_ms));
-            unsafe { super::ffi::aether_mac_tray_live(t.as_ptr()) };
+            let mut t = format!("{:.0} Mbit/s", live.mbps);
+            if live.latency_ms > 0.0 {
+                t.push_str(&format!(" · {:.1} ms", live.latency_ms));
+            }
+            let (t, rate) = (c(&t), c(&rate_note(&live)));
+            unsafe { super::ffi::aether_mac_tray_live(t.as_ptr(), rate.as_ptr()) };
         }
     }
 
@@ -963,6 +1001,47 @@ pub mod tray {
     }
     pub fn relaunch_elevated() -> bool {
         false
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::config::Config;
+        use std::sync::Mutex;
+
+        /// Every choice in the menu ends up in the settings file; nothing else quits the host.
+        #[test]
+        fn choices_are_saved() {
+            let dir = std::env::temp_dir().join(format!("aether-menu-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::env::set_var("AETHER_DATA_DIR", &dir);
+            assert!(crate::paths::config_file().starts_with(&dir), "never the real settings");
+            static SAID: Mutex<Vec<Action>> = Mutex::new(Vec::new());
+            let _ = ON_ACTION.set(Box::new(|a| SAID.lock().unwrap().push(a)));
+            let before = Config::load();
+            for code in [6, 7, 8, BITRATE + 120, 4] {
+                on_action(code);
+            }
+            let c = Config::load();
+            assert_eq!((c.mute_speakers, c.file_transfer, c.virtual_display), (!before.mute_speakers, !before.file_transfer, !before.virtual_display));
+            assert_eq!((c.bitrate_mbps, c.stream_scale), (Some(120), 75));
+            on_action(BITRATE);
+            on_action(3);
+            assert_eq!((Config::load().bitrate_mbps, Config::load().stream_scale), (None, 100));
+            on_action(99);
+            assert_eq!(*SAID.lock().unwrap(), [Action::Disconnect, Action::Disconnect]);
+            on_action(2);
+            assert_eq!(SAID.lock().unwrap().last(), Some(&Action::Quit));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn bitrate_note() {
+            let l = Live { mbps: 46.2, max_mbps: 80.0, target_mbps: 80.0, adaptive: true, ..Default::default() };
+            assert_eq!(rate_note(&l), "Now 46 Mbit/s · full rate (80)");
+            assert_eq!(rate_note(&Live { target_mbps: 40.0, ..l }), "Now 46 Mbit/s · lowered to 40 of 80");
+            assert_eq!(rate_note(&Live::default()), "");
+        }
     }
 }
 

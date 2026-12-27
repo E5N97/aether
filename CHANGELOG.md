@@ -11,6 +11,10 @@
 ### Menu (Windows)
 - The Aether icon's menu has the look of Windows 11: your dark or light theme and accent colour, icons, and who is connected at the top. Settings are switches, and the menu stays open while you flip them. Things you rarely need moved to "More".
 
+### Menu (Mac)
+- The Aether icon's menu matches the one on Windows, in the Mac's own style: who is connected at the top, icons, addresses that copy with a click, and when each paired device was last used.
+- New in it: the maximum bitrate, whether the Mac makes a display in the device's own size, and the session and host logs.
+
 ### Sharper text (Mac)
 - The Mac can send the picture with full colour detail (HEVC 4:4:4), so small coloured text and thin lines are as crisp as on its own screen. It takes about 3 ms more for each picture, and is only used with a device that can decode it.
 

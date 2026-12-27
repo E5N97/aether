@@ -1,4 +1,5 @@
-// The menu-bar icon (the Windows host's tray icon): status, addresses, live figures, Disconnect, Quit.
+// The menu-bar icon and its menu, the same as the tray icon's on Windows (host/windows/src/tray.rs) in
+// macOS's own parts: what is connected, addresses, settings, logs.
 import AppKit
 import ServiceManagement
 
@@ -13,7 +14,7 @@ func onMain(_ f: @escaping @MainActor () -> Void) {
 }
 
 /// The two things only the person at the Mac can allow.
-enum Permission: CaseIterable {
+enum Permission: Int, CaseIterable {
     case screen, control
     var isGranted: Bool { self == .screen ? CGPreflightScreenCaptureAccess() : AXIsProcessTrusted() }
     var title: String { self == .screen ? "Allow Screen Recording…" : "Allow Keyboard and Mouse Control…" }
@@ -36,126 +37,260 @@ public func aether_mac_app_run() {
     app.run()
 }
 
+/// What the menu shows, besides the addresses. Rust sends it as the menu opens.
+struct TraySettings {
+    var scale: UInt32 = 100
+    var bitrate: UInt32 = 0   // Mbit/s, 0 = automatic
+    var deviceSize = true
+    var mute = false
+    var files = true
+}
+
+/// What `onAction` is told (host/macos/src/lib.rs, `on_action`).
+enum TrayAction {
+    static let disconnect: Int32 = 1, quit: Int32 = 2, sharp: Int32 = 3, balanced: Int32 = 4, opening: Int32 = 5
+    static let mute: Int32 = 6, files: Int32 = 7, deviceSize: Int32 = 8, sessionLogs: Int32 = 9, hostLog: Int32 = 10
+    static let bitrate: Int32 = 1000   // + Mbit/s, + 0 = automatic
+}
+
+/// The top of the menu: Aether's tile (with a green dot while a device is connected) and two lines.
+@MainActor final class MenuHeader: NSView {
+    private let picture = NSImageView()
+    private let title = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private var live: Bool?
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 52))
+        autoresizingMask = .width
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        detail.textColor = .secondaryLabelColor
+        for t in [title, detail] {
+            t.lineBreakMode = .byTruncatingTail
+            t.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let lines = NSStackView(views: [title, detail])
+        lines.orientation = .vertical
+        lines.alignment = .leading
+        lines.spacing = 1
+        let row = NSStackView(views: [picture, lines])
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            picture.widthAnchor.constraint(equalToConstant: 36), picture.heightAnchor.constraint(equalToConstant: 36),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ first: String, _ second: String, live on: Bool) {
+        if title.stringValue != first { title.stringValue = first }
+        if detail.stringValue != second { detail.stringValue = second }
+        guard on != live else { return }
+        live = on
+        let tile = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage ?? NSImage()
+        picture.image = NSImage(size: NSSize(width: 36, height: 36), flipped: false) { r in
+            tile.draw(in: r)
+            guard on, let c = NSGraphicsContext.current else { return true }
+            let dot = NSRect(x: r.maxX - 12, y: 1, width: 11, height: 11)
+            c.compositingOperation = .clear   // a gap around the dot, whatever is behind the menu
+            NSBezierPath(ovalIn: dot.insetBy(dx: -2, dy: -2)).fill()
+            c.compositingOperation = .sourceOver
+            NSColor.systemGreen.setFill()
+            NSBezierPath(ovalIn: dot).fill()
+            return true
+        }
+    }
+}
+
+/// Built anew each time it opens; the header follows a session while it is open.
 @MainActor final class StatusMenu: NSObject, NSMenuDelegate {
     static var shared: StatusMenu?
+    static let bitrates: [UInt32] = [40, 60, 80, 120, 150]   // config::BITRATES
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let menu = NSMenu()
-    let status = NSMenuItem(title: "Waiting for a device", action: nil, keyEquivalent: "")
-    let live = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    let disconnect = NSMenuItem(title: "Disconnect", action: #selector(onDisconnect), keyEquivalent: "")
-    let sharp = NSMenuItem(title: "Sharp (full Retina)", action: #selector(onSharp), keyEquivalent: "")
-    let balanced = NSMenuItem(title: "Balanced (75%, lower latency)", action: #selector(onBalanced), keyEquivalent: "")
-    let devices = NSMenuItem(title: "Paired Devices", action: nil, keyEquivalent: "")
-    let mute = NSMenuItem(title: "Silence Speakers While Connected", action: #selector(onMute), keyEquivalent: "")
-    let files = NSMenuItem(title: "File Transfer with Paired Devices", action: #selector(onFiles), keyEquivalent: "")
+    let header = MenuHeader()
     let onAction: ActionCallback
     let onRemove: RemoveCallback
-    private var addressItems: [NSMenuItem] = []
-    private var permissionItems: [(Permission, NSMenuItem)] = []
+    var addresses: [String]
+    var settings = TraySettings()
+    var devices: [(name: String, key: String, used: Date, never: Bool)] = []
+    /// The connected device and its picture ("" = none); then the live figures and the bitrate's note.
+    var client = "", detail = "", live = "", rate = ""
+    private var disconnect: NSMenuItem?
 
-    init(addresses: [String], scale: UInt32, onAction: @escaping ActionCallback, onRemove: @escaping RemoveCallback) {
+    init(addresses: [String], onAction: @escaping ActionCallback, onRemove: @escaping RemoveCallback) {
+        self.addresses = addresses
         self.onAction = onAction
         self.onRemove = onRemove
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
-        let title = NSMenuItem(title: "Aether Host", action: nil, keyEquivalent: "")
-        title.isEnabled = false
-        menu.addItem(title)
-        status.isEnabled = false
-        menu.addItem(status)
-        live.isEnabled = false
-        live.isHidden = true
-        menu.addItem(live)
-        for p in Permission.allCases {
-            let i = NSMenuItem(title: p.title, action: #selector(onPermission(_:)), keyEquivalent: "")
-            i.target = self
-            i.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Needed")
-            i.isHidden = p.isGranted
-            menu.addItem(i)
-            permissionItems.append((p, i))
-        }
-        menu.addItem(.separator())
-        setAddresses(addresses)
-        menu.addItem(.separator())
-        devices.submenu = NSMenu()
-        devices.submenu?.autoenablesItems = false
-        menu.addItem(devices)
-        // Picture: how many of the display's pixels are sent (the Mac's layout is the same either way).
-        let picture = NSMenuItem(title: "Picture", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        for i in [sharp, balanced] { i.target = self; sub.addItem(i) }
-        picture.submenu = sub
-        menu.addItem(picture)
-        setScale(scale)
-        mute.target = self
-        menu.addItem(mute)
-        files.target = self
-        menu.addItem(files)
-        let login = NSMenuItem(title: "Start at Login", action: #selector(onLogin(_:)), keyEquivalent: "")
-        login.target = self
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
-        menu.addItem(.separator())
-        disconnect.target = self
-        disconnect.isEnabled = false
-        menu.addItem(disconnect)
-        let quit = NSMenuItem(title: "Quit Aether Host", action: #selector(onQuit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
         item.menu = menu
-        setStreaming(false)
+        setStatus(client: "", detail: "")
+        build()
     }
 
-    func setStreaming(_ on: Bool) {
+    // MARK: building
+
+    private func entry(_ title: String, _ icon: String?, _ action: Selector?, note: String? = nil, badge: String? = nil,
+                       on: Bool? = nil, value: Any? = nil) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        i.target = self
+        i.representedObject = value
+        i.isEnabled = action != nil
+        if let icon { show(NSImage(systemSymbolName: icon, accessibilityDescription: nil), on: i) }
+        if let note, #available(macOS 14.4, *) { i.subtitle = note }
+        if let badge { i.badge = NSMenuItemBadge(string: badge) }
+        if let on { i.state = on ? .on : .off }
+        return i
+    }
+
+    /// macOS 27 hides the pictures in menus unless told otherwise.
+    private func show(_ image: NSImage?, on i: NSMenuItem) {
+        i.image = image
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) { i.preferredImageVisibility = .visible }
+        #endif
+    }
+
+    /// `note`, not a badge, for what is chosen: a badge runs into the arrow.
+    private func sub(_ title: String, _ icon: String, note: String? = nil, _ items: [NSMenuItem]) -> NSMenuItem {
+        let i = entry(title, icon, nil, note: note)
+        let m = NSMenu()
+        m.autoenablesItems = false
+        items.forEach(m.addItem)
+        i.submenu = m
+        i.isEnabled = true
+        return i
+    }
+
+    private func build() {
+        menu.removeAllItems()
+        let top = NSMenuItem()
+        top.view = header
+        menu.addItem(top)
+        for p in Permission.allCases where !p.isGranted {
+            let i = entry(p.title, nil, #selector(onPermission(_:)), value: p)
+            show(NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Needed")?
+                .withSymbolConfiguration(.init(hierarchicalColor: .systemOrange)), on: i)
+            menu.addItem(i)
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: addresses.isEmpty ? "No Network Address" : "Addresses, Click to Copy"))
+        var long: [NSMenuItem] = []
+        for a in addresses {
+            let tailscale = a.hasPrefix("100.") || a.hasPrefix("fd7a:115c:a1e0:")
+            let i = entry(a, tailscale ? "globe" : "house", #selector(onCopy(_:)), badge: tailscale ? "Tailscale" : "Local Network", value: a)
+            if a.contains(":") { long.append(i) } else { menu.addItem(i) }
+        }
+        if !long.isEmpty { menu.addItem(sub("IPv6 Addresses", "doc.on.doc", long)) }
+
+        menu.addItem(.separator())
+        let d = entry("Disconnect \(client)", "xmark.circle", #selector(onDisconnect))
+        d.isHidden = client.isEmpty
+        disconnect = d
+        menu.addItem(d)
+        let s = settings
+        menu.addItem(sub("Picture", "sparkles.tv", note: s.scale >= 100 ? "Sharp" : "Balanced", [
+            entry("Sharp", nil, #selector(onSharp), note: "Every pixel of the display", on: s.scale >= 100),
+            entry("Balanced", nil, #selector(onBalanced), note: "75%, lower latency", on: s.scale < 100),
+        ]))
+        menu.addItem(sub("Maximum Bitrate", "speedometer", note: s.bitrate == 0 ? "Automatic" : "\(s.bitrate) Mbit/s",
+            [.sectionHeader(title: client.isEmpty || rate.isEmpty ? "Lowered by itself when the connection struggles" : rate),
+             entry("Automatic", nil, #selector(onBitrate(_:)), note: "Fits the screen and network", on: s.bitrate == 0, value: UInt32(0))]
+            + Self.bitrates.map { entry("\($0) Mbit/s", nil, #selector(onBitrate(_:)), on: s.bitrate == $0, value: $0) }))
+        menu.addItem(sub("Paired Devices", "ipad.and.iphone", note: devices.isEmpty ? "None yet" : devices.count == 1 ? devices[0].name : "\(devices.count) devices",
+            [.sectionHeader(title: devices.isEmpty ? "None yet: a new device asks for approval here" : "Click a Device to Remove It")]
+            + devices.map { entry($0.name, $0.name.localizedCaseInsensitiveContains("iphone") ? "iphone" : "ipad", #selector(onDevice(_:)),
+                                  note: ($0.never ? "Paired " : "Last used ") + Self.day($0.used), value: $0.key) }))
+
+        menu.addItem(.separator())
+        menu.addItem(entry("Display in the Device's Own Size", "display", #selector(onTell(_:)), on: s.deviceSize, value: TrayAction.deviceSize))
+        menu.addItem(entry("Silence This Mac While Connected", "speaker.slash", #selector(onTell(_:)), on: s.mute, value: TrayAction.mute))
+        menu.addItem(entry("File Transfer", "folder", #selector(onTell(_:)), on: s.files, value: TrayAction.files))
+
+        menu.addItem(.separator())
+        menu.addItem(sub("More", "gearshape", [
+            entry("Start at Login", "arrow.right.circle", #selector(onLogin), on: SMAppService.mainApp.status == .enabled),
+            .separator(),
+            entry("Session Logs", "clock.arrow.circlepath", #selector(onTell(_:)), value: TrayAction.sessionLogs),
+            entry("Host Log", "doc.text", #selector(onTell(_:)), value: TrayAction.hostLog),
+            .separator(),
+            entry("About Aether", "info.circle", #selector(onAbout)),
+        ]))
+        let quit = entry("Quit Aether", "power", #selector(onQuit))
+        quit.keyEquivalent = "q"
+        menu.addItem(quit)
+    }
+
+    /// "today", "yesterday", "27 Dec 2026".
+    static func day(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        f.doesRelativeDateFormatting = true
+        let s = f.string(from: d)
+        return Calendar.current.isDateInToday(d) || Calendar.current.isDateInYesterday(d) ? s.lowercased() : s
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        onAction(TrayAction.opening)   // answered at once with the settings and the paired devices
+        refresh()
+        build()
+    }
+
+    // MARK: what is going on
+
+    func setStatus(client: String, detail: String) {
+        if client != self.client { live = ""; rate = "" }
+        self.client = client
+        self.detail = detail
         // The Aether tile, with the green dot while a device is connected (as on Windows).
+        let on = !client.isEmpty
         let image = NSImage(named: on ? "aether-live-menu" : "aether-menu")
             ?? NSImage(systemSymbolName: on ? "play.display" : "display", accessibilityDescription: "Aether")
         image?.size = NSSize(width: 18, height: 18)
         item.button?.image = image
-        disconnect.isEnabled = on
-        live.isHidden = !on
+        item.button?.toolTip = "Aether: " + (on ? "\(client) is connected" : "waiting for a device")
+        disconnect?.title = "Disconnect \(client)"
+        disconnect?.isHidden = !on
+        refresh()
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        for (p, i) in permissionItems { i.isHidden = p.isGranted }
-        onAction(5)   // answered at once with the paired devices
+    func setLive(_ figures: String, rate: String) {
+        live = figures
+        self.rate = rate
+        refresh()
     }
+
+    private func refresh() {
+        if !client.isEmpty {
+            header.show(client, [detail, live].filter { !$0.isEmpty }.joined(separator: " · "), live: true)
+        } else if Permission.allCases.contains(where: { !$0.isGranted }) {
+            header.show("Needs Your Permission", "Devices can't use this Mac yet", live: false)
+        } else {
+            header.show("Ready for iPad or iPhone", "No device is connected", live: false)
+        }
+    }
+
+    // MARK: choices
 
     @objc func onPermission(_ item: NSMenuItem) {
-        guard let p = permissionItems.first(where: { $0.1 === item })?.0 else { return }
+        guard let p = item.representedObject as? Permission else { return }
         p.ask()
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(p.pane)") { NSWorkspace.shared.open(u) }
     }
 
-    /// Above the first separator after them, wherever the menu has grown.
-    func setAddresses(_ list: [String]) {
-        guard list != addressItems.map(\.title) else { return }
-        let at = addressItems.first.map { menu.index(of: $0) } ?? menu.numberOfItems
-        for i in addressItems { menu.removeItem(i) }
-        addressItems = list.map { NSMenuItem(title: $0, action: nil, keyEquivalent: "") }
-        for (n, i) in addressItems.enumerated() {
-            i.isEnabled = false
-            menu.insertItem(i, at: at + n)
-        }
-    }
-
-    /// Name and key of each paired device; picking one asks whether to remove it.
-    func setDevices(_ list: [(name: String, key: String)]) {
-        guard let sub = devices.submenu else { return }
-        sub.removeAllItems()
-        for d in list {
-            let i = NSMenuItem(title: d.name, action: #selector(onDevice(_:)), keyEquivalent: "")
-            i.target = self
-            i.representedObject = d.key
-            sub.addItem(i)
-        }
-        if list.isEmpty {
-            let i = NSMenuItem(title: "None yet", action: nil, keyEquivalent: "")
-            i.isEnabled = false
-            sub.addItem(i)
-        }
+    @objc func onCopy(_ item: NSMenuItem) {
+        guard let a = item.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(a, forType: .string)
     }
 
     @objc func onDevice(_ item: NSMenuItem) {
@@ -170,88 +305,91 @@ public func aether_mac_app_run() {
         if a.runModal() == .alertFirstButtonReturn { key.withCString { onRemove($0) } }
     }
 
-    func setScale(_ s: UInt32) {
-        sharp.state = s >= 100 ? .on : .off
-        balanced.state = s < 100 ? .on : .off
-    }
-
     /// Login item through macOS's own service (System Settings ▸ General ▸ Login Items).
-    @objc func onLogin(_ item: NSMenuItem) {
+    @objc func onLogin() {
         let s = SMAppService.mainApp
         do {
             if s.status == .enabled { try s.unregister() } else { try s.register() }
         } catch {
             let a = NSAlert()
-            a.messageText = "Aether Host"
+            a.messageText = "Aether"
             a.informativeText = "Could not change Start at Login: \(error.localizedDescription)"
+            a.icon = NSImage(named: "AppIcon")
+            NSApp.activate(ignoringOtherApps: true)
             a.runModal()
         }
         if s.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-        item.state = s.status == .enabled ? .on : .off
     }
 
-    @objc func onDisconnect() { onAction(1) }
-    @objc func onSharp() { setScale(100); onAction(3) }
-    @objc func onBalanced() { setScale(75); onAction(4) }
-    @objc func onMute() { onAction(6) }
-    @objc func onFiles() { onAction(7) }
-    @objc func onQuit() { onAction(2) }
+    @objc func onAbout() {
+        NSApp.activate(ignoringOtherApps: true)
+        let text = "Streams this Mac to Zephyr on iPad and iPhone, with the lowest latency your network allows."
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Aether", .credits: NSAttributedString(
+            string: text, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])])
+    }
+
+    @objc func onBitrate(_ item: NSMenuItem) {
+        if let b = item.representedObject as? UInt32 { onAction(TrayAction.bitrate + Int32(b)) }
+    }
+    @objc func onTell(_ item: NSMenuItem) {
+        if let c = item.representedObject as? Int32 { onAction(c) }
+    }
+    @objc func onDisconnect() { onAction(TrayAction.disconnect) }
+    @objc func onSharp() { onAction(TrayAction.sharp) }
+    @objc func onBalanced() { onAction(TrayAction.balanced) }
+    @objc func onQuit() { onAction(TrayAction.quit) }
 }
 
 private func str(_ p: UnsafePointer<CChar>?) -> String { p.map { String(cString: $0) } ?? "" }
 
+/// At once when already on the main thread (the menu is opening), else as soon as it can.
+private func now(_ f: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread { MainActor.assumeIsolated { f() } } else { onMain(f) }
+}
+
 @_cdecl("aether_mac_tray_create")
-public func aether_mac_tray_create(_ addresses: UnsafePointer<CChar>?, _ scale: UInt32, _ onAction: ActionCallback,
-                                   _ onRemove: RemoveCallback) {
+public func aether_mac_tray_create(_ addresses: UnsafePointer<CChar>?, _ onAction: ActionCallback, _ onRemove: RemoveCallback) {
     let list = str(addresses).split(separator: "\n").map(String.init)
     onMain {
-        StatusMenu.shared = StatusMenu(addresses: list, scale: scale, onAction: onAction, onRemove: onRemove)
+        StatusMenu.shared = StatusMenu(addresses: list, onAction: onAction, onRemove: onRemove)
         // A new install, or macOS forgot: ask now, not when a device meets a black screen.
         for p in Permission.allCases where !p.isGranted { p.ask() }
     }
 }
 
-@_cdecl("aether_mac_tray_mute")
-public func aether_mac_tray_mute(_ on: Bool) {
-    onMain { StatusMenu.shared?.mute.state = on ? .on : .off }
-}
-
-@_cdecl("aether_mac_tray_files")
-public func aether_mac_tray_files(_ on: Bool) {
-    onMain { StatusMenu.shared?.files.state = on ? .on : .off }
+@_cdecl("aether_mac_tray_settings")
+public func aether_mac_tray_settings(_ scale: UInt32, _ bitrate: UInt32, _ deviceSize: Bool, _ mute: Bool, _ files: Bool) {
+    now { StatusMenu.shared?.settings = TraySettings(scale: scale, bitrate: bitrate, deviceSize: deviceSize, mute: mute, files: files) }
 }
 
 @_cdecl("aether_mac_tray_addresses")
 public func aether_mac_tray_addresses(_ text: UnsafePointer<CChar>?) {
     let list = str(text).split(separator: "\n").map(String.init)
-    onMain { StatusMenu.shared?.setAddresses(list) }
+    now { StatusMenu.shared?.addresses = list }
 }
 
-/// Lines of "key<tab>name". On the main thread (from `menuWillOpen`) it takes effect at once.
+/// Lines of "key<tab>unix seconds<tab>0 or 1 (never used, only paired)<tab>name".
 @_cdecl("aether_mac_tray_devices")
 public func aether_mac_tray_devices(_ text: UnsafePointer<CChar>?) {
-    let list = str(text).split(separator: "\n").compactMap { line -> (name: String, key: String)? in
-        let p = line.split(separator: "\t", maxSplits: 1).map(String.init)
-        return p.count == 2 ? (name: p[1], key: p[0]) : nil
+    let list = str(text).split(separator: "\n").compactMap { line -> (name: String, key: String, used: Date, never: Bool)? in
+        let p = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 4, let t = Double(p[1]) else { return nil }
+        return (name: p[3], key: p[0], used: Date(timeIntervalSince1970: t), never: p[2] == "1")
     }
-    if Thread.isMainThread { MainActor.assumeIsolated { StatusMenu.shared?.setDevices(list) } } else { onMain { StatusMenu.shared?.setDevices(list) } }
+    now { StatusMenu.shared?.devices = list }
 }
 
+/// The connected device and its picture; no name = waiting.
 @_cdecl("aether_mac_tray_status")
-public func aether_mac_tray_status(_ text: UnsafePointer<CChar>?, _ streaming: Bool) {
-    let t = str(text)
-    onMain {
-        guard let m = StatusMenu.shared else { return }
-        m.status.title = t
-        m.item.button?.toolTip = "Aether Host: \(t)"
-        m.setStreaming(streaming)
-    }
+public func aether_mac_tray_status(_ client: UnsafePointer<CChar>?, _ detail: UnsafePointer<CChar>?) {
+    let c = str(client), d = str(detail)
+    onMain { StatusMenu.shared?.setStatus(client: c, detail: d) }
 }
 
 @_cdecl("aether_mac_tray_live")
-public func aether_mac_tray_live(_ text: UnsafePointer<CChar>?) {
-    let t = str(text)
-    onMain { StatusMenu.shared?.live.title = t }
+public func aether_mac_tray_live(_ figures: UnsafePointer<CChar>?, _ rate: UnsafePointer<CChar>?) {
+    let f = str(figures), r = str(rate)
+    onMain { StatusMenu.shared?.setLive(f, rate: r) }
 }
 
 /// A message box, from any thread (waits for OK).
