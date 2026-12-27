@@ -72,6 +72,50 @@ The whole list is under [Features](#features).
 
 ## What's new
 
+### Coming in 1.0.17
+
+Finished and being tested. It isn't in the download yet; the code is on the
+[`app-next`](https://github.com/E5N97/aether/tree/app-next) branch.
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>👆 A real touch screen</h4>
+      Windows can take your fingers as they are, up to ten: pinch, turn, long press and swipes from the edge, as on
+      a Surface. No extra driver.
+    </td>
+    <td width="33%" valign="top">
+      <h4>📱 The right size for an iPhone</h4>
+      The taskbar and buttons are big enough for a finger on an iPhone's own display. Your monitors and the iPad's
+      display stay as they are.
+    </td>
+    <td width="33%" valign="top">
+      <h4>🔓 A lock screen that shows</h4>
+      Connecting to a PC that was asleep or locked turns its screen on first and goes straight to the box for the
+      PIN or password.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>🎨 New menus</h4>
+      The taskbar menu and About look like Windows 11, in your theme and accent colour. The Mac's menu bar got a menu
+      to match, with the maximum bitrate and the logs.
+    </td>
+    <td valign="top">
+      <h4>🔍 Sharper text from a Mac</h4>
+      Full colour detail (HEVC 4:4:4) makes small coloured text and thin lines as crisp as on the Mac's own screen,
+      for about 3 ms more.
+    </td>
+    <td valign="top">
+      <h4>⌨️ Knows where you type</h4>
+      The host tells the app where the text cursor is. Small text comes closer while you type, and what you type
+      during a short dropout still arrives.
+    </td>
+  </tr>
+</table>
+
+### In 1.0.16 and before
+
 <table>
   <tr>
     <td width="33%" valign="top">
@@ -175,8 +219,8 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
   which Sunshine also uses. macOS doesn't allow it.
 - **Touch and on-screen keyboard.** Tap to click, hold for a right click, two fingers to scroll or zoom, three
   for desktops and windows; or trackpad mode. The keyboard opens for text fields and has a row for the
-  keys it lacks. iPhone adds a shortcut wheel. Windows can also take the fingers as they are, as a real
-  touch screen.
+  keys it lacks. iPhone adds a shortcut wheel. From 1.0.17, Windows can also take the fingers as they
+  are, as a real touch screen.
 - **Sound.** WASAPI loopback in 5 ms frames. The buffer follows the network, up to 100 ms on an unsteady one.
 - **Files and photos both ways.** Drop them on the desktop or pick them in the app: they land in Downloads.
   Copy a file on the computer and save it to the iPad with one tap. Large files go on after a lost connection,
@@ -193,7 +237,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
 - **Stays connected.** The session reconnects by itself after a drop. Switch apps or minimise and the session and its sound keep going; the picture
   comes back on return. Another device can see a PC is in use and **End Session** to bring its
   monitors back.
-- **Tray menu.** In the look of Windows 11, dark or light: status, addresses, maximum bitrate (with the rate
+- **Tray menu.** (In the look of Windows 11 from 1.0.17.) Status, addresses, maximum bitrate (with the rate
   being sent live), virtual display, file transfer, silent speakers or a locked PC around sessions, paired
   devices, logs, restart and About.
 

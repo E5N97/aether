@@ -2,6 +2,8 @@
 
 ## 1.0.17 (unreleased)
 
+On the `app-next` branch, for Windows and Mac.
+
 ### Lock screen (Windows)
 - Connecting to a PC that was asleep or locked no longer shows an empty lock screen. The host turns the screen on first, and goes straight to the box for the PIN or password.
 
