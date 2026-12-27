@@ -1089,7 +1089,7 @@ pub mod vdd {
     }
 
     impl VirtualDisplay {
-        pub fn create(width: u32, height: u32, refresh: u32, only: bool, _device: &str) -> anyhow::Result<VirtualDisplay> {
+        pub fn create(width: u32, height: u32, refresh: u32, only: bool, _scale: u32, _device: &str) -> anyhow::Result<VirtualDisplay> {
             if width < 640 || height < 480 {
                 anyhow::bail!("{width}x{height} is too small for a display");
             }

@@ -1090,8 +1090,8 @@ async fn session(
     if wants_vd && !settings.virtual_display {
         println!("  virtual display switched off in the host's settings; streaming display {}", cfg.display);
     } else if wants_vd {
-        let (w, h, hz, only) = (start.width.clamp(64, 16384), start.height.clamp(64, 16384), start.refresh_hz.clamp(30, 240), start.only_display);
-        match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only, &device).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
+        let (w, h, hz, only, scale) = (start.width.clamp(64, 16384), start.height.clamp(64, 16384), start.refresh_hz.clamp(30, 240), start.only_display, start.scale);
+        match tokio::task::spawn_blocking(move || vdd::VirtualDisplay::create(w, h, hz, only, scale, &device).and_then(|vd| vd.info().map(|i| (vd, i)))).await? {
             Ok((vd, _)) if vd.beside_prompt => {
                 println!("  a prompt or the sign-in screen is on the main monitor: showing that one until it is gone");
                 beside_prompt = true;
@@ -1948,6 +1948,7 @@ fn host_info() -> pb::HostInfo {
         touch: cfg!(windows),
         caret: true,
         full_chroma: full_chroma(),
+        scale: cfg!(windows),
         gamepads: if host_platform::pads::available() { aether_host_core::pads::MOST } else { 0 },
         virtual_display: vdd::available(),
         paired: false,

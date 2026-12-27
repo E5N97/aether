@@ -608,16 +608,7 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
                 }
             }
         }
-        CMD_SESSION_LOGS => {
-            if let Err(e) = crate::sys::open_folder(&crate::paths::sessions_dir()) {
-                error_box(&format!("Could not open the session logs:\n\n{e}"));
-            }
-        }
-        CMD_HOST_LOG => {
-            if let Err(e) = crate::sys::open_text(&crate::paths::log_file()) {
-                error_box(&format!("Could not open the host log:\n\n{e}"));
-            }
-        }
+        CMD_SESSION_LOGS | CMD_HOST_LOG => open_logs(cmd),
         CMD_SERVICE => act(Action::Service(!service_installed)),
         CMD_STARTUP => {
             if let Err(e) = set_startup(!startup) {
@@ -637,92 +628,62 @@ fn save(f: impl FnOnce(&mut Config)) {
     }
 }
 
-/// Also ether-host about (hidden), to preview the window.
-pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) {
-    use windows::Win32::UI::Controls::*;
-    let mode = if service_host {
-        "Windows service (SYSTEM): UAC prompts and the lock screen work remotely"
-    } else if is_elevated() {
-        "Administrator"
-    } else {
-        "Standard user (no device-sized display)"
-    };
-    let cfg = Config::load();
-    let service = if service_installed { crate::service::status_text() } else { "not installed".into() };
-    let service = { let mut c = service.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
-    let bitrate = cfg.bitrate_mbps.map(|b| format!("{b} Mbit/s")).unwrap_or_else(|| "Automatic, set at connect (doubles on your local network); lowered when the connection struggles".into());
-
-    let title = wstr("About Aether");
-    let heading = wstr(&format!("Aether Host {VERSION}"));
-    let content = wstr(&format!(
-        "Streams this PC to Zephyr on iPad and iPhone, with the lowest latency your network allows.\n\n\
-         Running as:  {mode}\n\
-         Service:  {service}\n\
-         Maximum bitrate:  {bitrate}\n\
-         Reachable at:  {}",
-        {
-            // IPv4 only (the IPv6 ones are long and the iPad learns them anyway).
-            let v4: Vec<String> = addresses
-                .iter()
-                .filter(|a| !a.contains(':'))
-                .map(|a| format!("{a} ({})", if a.starts_with("100.") { "Tailscale" } else { "local network" }))
-                .collect();
-            if v4.is_empty() { "no network".to_string() } else { v4.join(",  ") }
-        }
-    ));
-    let data = crate::paths::data_dir();
-    let details = wstr(&format!(
-        "Settings and logs: {}\nSession history: {}\nHost log: {}\nPort: UDP 9777 (QUIC)",
-        data.display(),
-        crate::paths::sessions_dir().display(),
-        crate::paths::log_file().display()
-    ));
-    let footer = wstr("HEVC over QUIC · host-drawn cursor · Wake-on-LAN ready");
-    let open_sessions = wstr("Session history\nPerformance of every connection, one file each");
-    let open_log = wstr("Host log\nWhat the host has been doing");
-    let buttons = [
-        TASKDIALOG_BUTTON { nButtonID: 101, pszButtonText: PCWSTR(open_sessions.as_ptr()) },
-        TASKDIALOG_BUTTON { nButtonID: 102, pszButtonText: PCWSTR(open_log.as_ptr()) },
-    ];
-    let show = wstr("Show file locations");
-    let hide = wstr("Hide file locations");
+/// The Aether icon at `size`, for the caller to destroy.
+fn app_icon(size: i32) -> HICON {
     unsafe {
-        // The dialog draws its icon at its standard size (32 px at 100%): loading it at twice that
-        // gives it the 64 px art (scaled down) rather than the 16 px one LoadIconW picked.
-        let size = (64 * windows::Win32::UI::HiDpi::GetDpiForSystem() / 96) as i32;
-        let icon = GetModuleHandleW(None)
+        GetModuleHandleW(None)
             .ok()
             .and_then(|m| LoadImageW(Some(m.into()), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).ok())
-            .map(|h| HICON(h.0))
-            .unwrap_or_default();
-        let mut cfg = TASKDIALOGCONFIG {
-            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-            dwFlags: TDF_USE_HICON_MAIN | TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
-            dwCommonButtons: TDCBF_CLOSE_BUTTON,
-            pszWindowTitle: PCWSTR(title.as_ptr()),
-            pszMainInstruction: PCWSTR(heading.as_ptr()),
-            pszContent: PCWSTR(content.as_ptr()),
-            cButtons: buttons.len() as u32,
-            pButtons: buttons.as_ptr(),
-            pszExpandedInformation: PCWSTR(details.as_ptr()),
-            pszExpandedControlText: PCWSTR(hide.as_ptr()),
-            pszCollapsedControlText: PCWSTR(show.as_ptr()),
-            pszFooter: PCWSTR(footer.as_ptr()),
-            ..Default::default()
-        };
-        cfg.Anonymous1.hMainIcon = icon;
-        cfg.Anonymous2.pszFooterIcon = TD_INFORMATION_ICON;
-        let mut pressed = 0i32;
-        if TaskDialogIndirect(&cfg, Some(&mut pressed), None, None).is_err() {
-            // No common controls v6 (shouldn't happen with the manifest): the plain box.
-            info_box(&format!("Aether Host {VERSION}\n\nRunning as: {mode}\nService: {service}\nMaximum bitrate: {bitrate}\nSettings and logs: {}", data.display()));
-            return;
+            .map_or_else(|| make_icon(size, false), |h| HICON(h.0))
+    }
+}
+
+/// "About Aether", as rows of the menu.
+fn about_menu(icon: fn(i32) -> HICON, runs_as: &str, service: &str, bitrate: &str, addresses: &[String]) -> Menu {
+    let mut m = Menu::default();
+    m.title(icon, "Aether", &format!("Version {VERSION} for Windows"));
+    m.note("Streams this PC to Zephyr on your iPad and iPhone.");
+    m.line();
+    m.fact(icon::SHIELD, "Runs as", runs_as);
+    m.fact(icon::SETTINGS, "Service", service);
+    m.fact(icon::SPEED, "Maximum bitrate", bitrate);
+    // IPv4 only: the others are long, and devices learn them anyway.
+    for a in addresses.iter().filter(|a| !a.contains(':')) {
+        if a.starts_with("100.") { m.fact(icon::GLOBE, "Tailscale", a) } else { m.fact(icon::HOME, "Local network", a) }
+    }
+    m.fact(icon::PORT, "Port", "UDP 9777");
+    m.line();
+    m.item(icon::HISTORY, "Session logs", "Each connection", CMD_SESSION_LOGS);
+    m.item(icon::PAGE, "Host log", "What the host did", CMD_HOST_LOG);
+    m
+}
+
+fn open_logs(cmd: usize) {
+    if cmd == CMD_SESSION_LOGS {
+        if let Err(e) = crate::sys::open_folder(&crate::paths::sessions_dir()) {
+            error_box(&format!("Could not open the session logs:\n\n{e}"));
         }
-        match pressed {
-            101 => { if let Err(e) = crate::sys::open_folder(&crate::paths::sessions_dir()) { error_box(&format!("Could not open the session logs:\n\n{e}")); } }
-            102 => { if let Err(e) = crate::sys::open_text(&crate::paths::log_file()) { error_box(&format!("Could not open the host log:\n\n{e}")); } }
-            _ => {}
+    } else if cmd == CMD_HOST_LOG {
+        if let Err(e) = crate::sys::open_text(&crate::paths::log_file()) {
+            error_box(&format!("Could not open the host log:\n\n{e}"));
         }
+    }
+}
+
+/// Also `aether-host about` (hidden), to preview the window.
+pub fn about(service_host: bool, service_installed: bool, addresses: &[String]) {
+    let runs_as = if service_host { "Windows service" } else if is_elevated() { "Administrator" } else { "Standard user" };
+    let service = if service_installed { crate::service::status_text() } else { "not installed".into() };
+    let service = { let mut c = service.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
+    let bitrate = Config::load().bitrate_mbps.map_or("Automatic".into(), |b| format!("{b} Mbit/s"));
+    unsafe {
+        let small = app_icon(GetSystemMetrics(SM_CXSMICON).max(16));
+        if !crate::menu::window(about_menu(app_icon, runs_as, &service, &bitrate, addresses), "About Aether", small, &open_logs) {
+            // A high-contrast theme: Windows draws it.
+            let v4: Vec<&str> = addresses.iter().filter(|a| !a.contains(':')).map(|a| a.as_str()).collect();
+            info_box(&format!("Aether {VERSION} for Windows\n\nStreams this PC to Zephyr on your iPad and iPhone.\n\nRuns as: {runs_as}\nService: {service}\nMaximum bitrate: {bitrate}\nAddresses: {}\nPort: UDP 9777\nLogs: {}", v4.join(", "), crate::paths::data_dir().display()));
+        }
+        let _ = DestroyIcon(small);
     }
 }
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -751,7 +712,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
-        WM_MEASUREITEM | WM_DRAWITEM | WM_MENUCHAR => crate::menu::message(msg, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
+        WM_MEASUREITEM | WM_DRAWITEM | WM_MENUCHAR | WM_ENTERIDLE => crate::menu::message(msg, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         m if m != 0 && m == TASKBAR_CREATED => {
             add_icon(hwnd);
             LRESULT(0)
@@ -1020,6 +981,67 @@ mod menu_tests {
             let at = POINT { x: GetSystemMetrics(SM_CXSCREEN) - 40, y: GetSystemMetrics(SM_CYSCREEN) - 60 };
             let picked = main_menu(&shown(true)).show(h, at, &|id| FLIPPED.store(id, std::sync::atomic::Ordering::Relaxed));
             assert_eq!((picked, FLIPPED.load(std::sync::atomic::Ordering::Relaxed)), (0, CMD_VIRTUAL_DISPLAY));
+        }
+    }
+
+    /// The real icon: a test program has none of its own.
+    fn test_icon(size: i32) -> HICON {
+        let file = wstr(concat!(env!("CARGO_MANIFEST_DIR"), "/../cli/assets/aether.ico"));
+        unsafe { LoadImageW(None, PCWSTR(file.as_ptr()), IMAGE_ICON, size, size, LR_LOADFROMFILE).map(|h| HICON(h.0)).unwrap() }
+    }
+
+    /// The About window, shown beside the screen so nobody is disturbed: its buttons, its keys, a picture.
+    #[test]
+    #[ignore]
+    fn about_window() {
+        use crate::menu::{chosen, hidden_window};
+        use windows::Win32::Graphics::Gdi::*;
+        use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+        unsafe fn pump(ms: u64) {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            let mut m = MSG::default();
+            while std::time::Instant::now() < until {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            for light in [false, true] {
+                let m = about_menu(test_icon, "Windows service", "Running", "Automatic", &["100.64.0.1".into(), "fd7a:115c:a1e0::1".into(), "192.168.1.20".into()]);
+                let h = hidden_window(m, "About Aether", test_icon(16), POINT::default(), light).unwrap();
+                SetWindowPos(h, None, -6000, 100, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW).unwrap();
+                pump(400);
+                let mut r = windows::Win32::Foundation::RECT::default();
+                GetWindowRect(h, &mut r).unwrap();
+                let (wide, high) = (r.right - r.left, r.bottom - r.top);
+                let mut info = BITMAPINFO::default();
+                info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: wide, biHeight: -high, biPlanes: 1, biBitCount: 32, ..Default::default() };
+                let mut bits = std::ptr::null_mut();
+                let dc = CreateCompatibleDC(None);
+                let map = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                SelectObject(dc, map.into());
+                assert!(PrintWindow(h, dc, PRINT_WINDOW_FLAGS(2)).as_bool());
+                let _ = GdiFlush();
+                save(if light { "light-about" } else { "dark-about" }, (wide, high, std::slice::from_raw_parts(bits as *const u32, (wide * high) as usize).to_vec()));
+                // What a screen reader and Tab find: two buttons, each with its name.
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow(h); // as a click or Tab finds it
+                let mut names = Vec::new();
+                let mut k = HWND::default();
+                while let Ok(next) = FindWindowExW(Some(h), Some(k), w!("BUTTON"), None) {
+                    let mut t = [0u16; 80];
+                    let n = GetWindowTextW(next, &mut t) as usize;
+                    names.push(String::from_utf16_lossy(&t[..n]));
+                    SendMessageW(next, BM_CLICK, None, None);
+                    names.push(chosen().to_string());
+                    k = next;
+                }
+                assert_eq!(names, ["Session logs, Each connection", "7", "Host log, What the host did", "8"]);
+                SendMessageW(h, WM_COMMAND, Some(WPARAM(2)), None); // Esc
+                assert!(!IsWindow(Some(h)).as_bool());
+            }
         }
     }
 

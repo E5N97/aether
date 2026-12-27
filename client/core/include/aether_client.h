@@ -67,6 +67,7 @@ typedef struct AetherOptions {
     bool virtual_display;   // host creates a display at width x height @ refresh_hz
     bool only_display;      // host turns its physical monitors off while streaming
     bool full_chroma;       // 4:4:4 colour from hosts whose info has "full_chroma": true; this device decodes it
+    uint32_t scale;         // how big things are on that display, in percent (Windows' "Scale"); 0 = as set there
     const char *host_pin;   // host fingerprint saved at pairing (64 hex chars), NULL if not paired yet
 } AetherOptions;
 

@@ -193,6 +193,8 @@ pub struct AetherOptions {
     pub only_display: bool,
     /// 4:4:4 colour from hosts that can (their info says `full_chroma`): this device decodes it.
     pub full_chroma: bool,
+    /// How big things are on the virtual display, in percent (Windows' "Scale"). 0: as set there.
+    pub scale: u32,
     /// The host's key fingerprint saved at pairing (64 hex characters, NUL-terminated), or NULL
     /// for a host not paired yet. Another key ends the session with AETHER_EVENT_HOST_CHANGED.
     pub host_pin: *const c_char,
@@ -226,6 +228,7 @@ pub unsafe extern "C" fn aether_connect(
         virtual_display: false,
         only_display: false,
         full_chroma: false,
+        scale: 0,
         host_pin: std::ptr::null(),
     });
     let pin = pin_arg(o.host_pin);
@@ -236,6 +239,7 @@ pub unsafe extern "C" fn aether_connect(
         virtual_display: o.virtual_display,
         only_display: o.only_display,
         full_chroma: o.full_chroma,
+        scale: o.scale,
     };
     let cfg = Config { addr, display: o.display, device_name, os: "iPadOS".into(), loss: None, mode, identity: identity(), pin };
     let on_audio = CbSlot::default();
@@ -692,7 +696,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"touch\":{},\"caret\":{},\"full_chroma\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"touch\":{},\"caret\":{},\"full_chroma\":{},\"scale\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
@@ -703,6 +707,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             i.touch,
             i.caret,
             i.full_chroma,
+            i.scale,
             i.gamepads,
             json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),

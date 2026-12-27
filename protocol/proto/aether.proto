@@ -70,6 +70,7 @@ message HostInfo {
   bool touch = 13;               // InputEvent.touch is a real touch screen
   bool caret = 14;               // TextFocus answers with the caret, and takes caret_only
   bool full_chroma = 15;         // can stream 4:4:4 (SessionStart.full_chroma)
+  bool scale = 16;               // can set how big things are (SessionStart.scale)
 }
 
 message HostAddress {
@@ -130,6 +131,8 @@ message SessionStart {
   bool virtual_display = 7;       // create a virtual display at width×height@refresh
   bool only_display = 8;          // turn the host's physical monitors off while streaming
   bool full_chroma = 9;           // 4:4:4 if the host can: the device decodes it
+  // How big things are on the virtual display, in percent (Windows' "Scale"). 0: as set there.
+  uint32 scale = 10;
 }
 
 message VideoConfig {

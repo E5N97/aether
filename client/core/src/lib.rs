@@ -55,6 +55,8 @@ pub struct Mode {
     pub only_display: bool,
     /// 4:4:4 colour, from hosts that can: the device must be able to decode it.
     pub full_chroma: bool,
+    /// How big things are on the virtual display, in percent. 0: as set there.
+    pub scale: u32,
 }
 
 /// What a probe learned.
@@ -400,6 +402,7 @@ async fn begin(cfg: &Config, client: &transport::Client, h: &mut impl Handler) -
         virtual_display: cfg.mode.virtual_display,
         only_display: cfg.mode.only_display,
         full_chroma: cfg.mode.full_chroma,
+        scale: cfg.mode.scale,
         ..Default::default()
     })).await?;
     // A paired device gets VideoConfig at once. An unknown one first hears that the PC is asking

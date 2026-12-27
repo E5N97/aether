@@ -8,8 +8,13 @@
 ### Touch screen (Windows)
 - The PC can take the iPad's fingers as a real touch screen, up to ten of them: pinch, two-finger turn, long press and swipes from the edge, as on a Surface. No extra driver.
 
+### iPhone (Windows)
+- Windows shows things larger on an iPhone's own display, so the taskbar and buttons are big enough for a finger. Only that display changes, not your monitors or the iPad's. In Zephyr you can choose another size, or leave it as set in Windows.
+
 ### Menu (Windows)
 - The Aether icon's menu has the look of Windows 11: your dark or light theme and accent colour, icons, and who is connected at the top. Settings are switches, and the menu stays open while you flip them. Things you rarely need moved to "More".
+- "About Aether" looks like the menu, with your addresses and both logs.
+- No light outline around the menu when Windows is dark.
 
 ### Menu (Mac)
 - The Aether icon's menu matches the one on Windows, in the Mac's own style: who is connected at the top, icons, addresses that copy with a click, and when each paired device was last used.

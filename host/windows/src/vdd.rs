@@ -22,7 +22,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
 };
 use windows::Win32::Devices::Display::{
-    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+    DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE,
     DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
     QDC_ONLY_ACTIVE_PATHS, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
 };
@@ -269,7 +270,7 @@ pub struct VirtualDisplay {
 impl VirtualDisplay {
     /// Create a `width`×`height`@`refresh` display; with `only`, turn every other display off.
     /// `device` names the monitor in Windows ("iPad Pro 13-inch (M4)").
-    pub fn create(width: u32, height: u32, refresh: u32, only: bool, device: &str) -> Result<VirtualDisplay> {
+    pub fn create(width: u32, height: u32, refresh: u32, only: bool, scale: u32, device: &str) -> Result<VirtualDisplay> {
         recover(); // a previous session that died mid-stream
         let mut driver = Driver::open()?;
         let naming = match name_monitor(&mut driver, device, width, height) {
@@ -320,6 +321,12 @@ impl VirtualDisplay {
                 None => eprintln!("virtual display not found in the active layout"),
             }
         }
+        if scale > 0 {
+            match Scale::of(&vd.device_name).and_then(|s| s.set(scale)) {
+                Ok(s) => println!("  things are shown at {}% (Windows recommends {}%)", s.percent(), s.recommended()),
+                Err(e) => eprintln!("could not set the display's scale to {scale}%: {e:#}"),
+            }
+        }
         // Let the desktop settle before capture starts.
         std::thread::sleep(Duration::from_millis(400));
         Ok(vd)
@@ -359,6 +366,87 @@ impl Drop for VirtualDisplay {
         if let Some(f) = restore_file() {
             let _ = std::fs::remove_file(f);
         }
+    }
+}
+
+/// How big Windows shows things on a display ("Scale" in Settings). Windows keeps it for each monitor,
+/// and ours is one of its own for each device: no other display changes. Settings uses these two
+/// requests, which have no name in the SDK but have been the same since Windows 10.
+struct Scale {
+    path: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    /// Steps in [`SCALES`] from the recommended one: the least, the present and the most.
+    least: i32,
+    now: i32,
+    most: i32,
+}
+
+const SCALES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+#[repr(C)]
+struct ScaleGet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    least: i32,
+    now: i32,
+    most: i32,
+}
+
+#[repr(C)]
+struct ScaleSet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    step: i32,
+}
+
+impl Scale {
+    fn of(gdi_name: &str) -> Result<Scale> {
+        let layout = Layout::current()?;
+        let p = layout.paths.iter().find(|p| Layout::source_name(p) == gdi_name).context("display not found")?;
+        Scale::read(DISPLAYCONFIG_DEVICE_INFO_HEADER { adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id, ..Default::default() })
+    }
+
+    fn read(path: DISPLAYCONFIG_DEVICE_INFO_HEADER) -> Result<Scale> {
+        let header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(-3), size: std::mem::size_of::<ScaleGet>() as u32, ..path };
+        let mut g = ScaleGet { header, least: 0, now: 0, most: 0 };
+        let r = unsafe { DisplayConfigGetDeviceInfo(&mut g as *mut _ as *mut _) };
+        if r != 0 {
+            bail!("Windows doesn't say what it is ({})", WIN32_ERROR(r as u32).0);
+        }
+        if g.least > 0 || g.most < 0 || (g.most - g.least) as usize >= SCALES.len() {
+            bail!("unexpected answer {} {} {}", g.least, g.now, g.most);
+        }
+        Ok(Scale { path, least: g.least, now: g.now.clamp(g.least, g.most), most: g.most })
+    }
+
+    fn recommended(&self) -> u32 {
+        SCALES[-self.least as usize]
+    }
+
+    fn percent(&self) -> u32 {
+        SCALES[(self.now - self.least) as usize]
+    }
+
+    /// The step that comes nearest to `percent`, of those this display can have.
+    fn step(&self, percent: u32) -> i32 {
+        (self.least..=self.most).min_by_key(|s| SCALES[(s - self.least) as usize].abs_diff(percent)).unwrap_or(0)
+    }
+
+    fn set(self, percent: u32) -> Result<Scale> {
+        let step = self.step(percent);
+        if step == self.now {
+            return Ok(self);
+        }
+        let header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(-4), size: std::mem::size_of::<ScaleSet>() as u32, ..self.path };
+        let ask = || desktop::on_input_desktop(|| unsafe { DisplayConfigSetDeviceInfo(&ScaleSet { header, step } as *const _ as *const _) });
+        let mut r = ask();
+        let mut s = Scale::read(self.path)?;
+        if s.now != step {
+            // It is the signed-in user's setting, and the service is somebody else.
+            crate::user_files::as_user(&mut || r = ask())?;
+            s = Scale::read(self.path)?;
+        }
+        if s.now != step {
+            bail!("Windows kept {}% ({})", s.percent(), WIN32_ERROR(r as u32).0);
+        }
+        Ok(s)
     }
 }
 
@@ -550,5 +638,71 @@ fn recover_naming() {
         _ => {
             let _ = std::fs::remove_file(f);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_scale() {
+        // Recommended 150%, at most 225%.
+        let s = |now| Scale { path: Default::default(), least: -2, now, most: 3 };
+        assert_eq!((s(0).recommended(), s(0).percent(), s(-2).percent(), s(3).percent()), (150, 150, 100, 225));
+        assert_eq!((s(0).step(200), s(0).step(150), s(0).step(100)), (2, 0, -2));
+        assert_eq!(s(0).step(300), 3, "no more than it can");
+        assert_eq!(s(0).step(1), -2);
+        // Recommended 100%.
+        assert_eq!(Scale { path: Default::default(), least: 0, now: 0, most: 5 }.step(200), 4);
+    }
+
+    /// What Windows says about the displays that are on. Changes nothing.
+    #[test]
+    #[ignore]
+    fn scales_now() {
+        for d in display::list().unwrap() {
+            let s = Scale::of(&d.device_name).unwrap();
+            eprintln!("{} {}x{}: {}%, recommended {}%, at most {}%", d.device_name, d.width, d.height, s.percent(), s.recommended(), SCALES[(s.most - s.least) as usize]);
+        }
+    }
+
+    /// A display as an iPhone asks for, at the scale it wants; the others stay as they are. Adds a
+    /// monitor for a few seconds. AETHER_SCALE_PICTURE: where to put what is on it (24-bit RGB).
+    #[test]
+    #[ignore]
+    fn an_iphone_gets_its_scale() {
+        use windows::Win32::Graphics::Gdi::*;
+        let all = || display::list().unwrap().into_iter().map(|d| (Scale::of(&d.device_name).unwrap().percent(), d.device_name)).collect::<Vec<_>>();
+        let before = all();
+        for scale in [100, 200] {
+            let vd = VirtualDisplay::create(2496, 1236, 60, false, scale, "iPhone Test").unwrap();
+            assert_eq!(Scale::of(&vd.device_name).unwrap().percent(), scale);
+            assert!(before.iter().all(|b| all().contains(b)), "another display changed");
+            std::thread::sleep(Duration::from_secs(3)); // its taskbar
+            if let Ok(dir) = std::env::var("AETHER_SCALE_PICTURE") {
+                let name: Vec<u16> = vd.device_name.encode_utf16().chain(Some(0)).collect();
+                unsafe {
+                    let screen = CreateDCW(PCWSTR(name.as_ptr()), PCWSTR(name.as_ptr()), None, None);
+                    let (w, h) = (GetDeviceCaps(Some(screen), HORZRES), GetDeviceCaps(Some(screen), VERTRES));
+                    let mut info = BITMAPINFO::default();
+                    info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+                    let mut bits = std::ptr::null_mut();
+                    let dc = CreateCompatibleDC(Some(screen));
+                    let map = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                    SelectObject(dc, map.into());
+                    BitBlt(dc, 0, 0, w, h, Some(screen), 0, 0, SRCCOPY).unwrap();
+                    let _ = GdiFlush();
+                    let px = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize);
+                    let rgb: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+                    let mut e = png::Encoder::new(std::fs::File::create(format!("{dir}/iphone-{scale}.png")).unwrap(), w as u32, h as u32);
+                    e.set_color(png::ColorType::Rgb);
+                    e.write_header().unwrap().write_image_data(&rgb).unwrap();
+                }
+            }
+            drop(vd);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        assert_eq!(all(), before, "all as it was");
     }
 }

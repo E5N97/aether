@@ -7,9 +7,9 @@
 
 use crate::sys::wstr;
 use std::cell::{Cell, RefCell};
-use windows::core::{w, PCSTR, PCWSTR};
+use windows::core::{w, BOOL, PCSTR, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, RRF_RT_ANY};
@@ -18,6 +18,11 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+mod panel;
+pub use panel::show as window;
+#[cfg(test)]
+pub(crate) use panel::{chosen, open as hidden_window};
 
 /// Glyphs of "Segoe Fluent Icons" (Windows 10: "Segoe MDL2 Assets", with the same numbers).
 pub mod icon {
@@ -45,10 +50,15 @@ pub mod icon {
     pub const INFO: u16 = 0xE946;
     pub const POWER: u16 = 0xE7E8;
     pub const REMOVE: u16 = 0xE74D;
+    pub const PORT: u16 = 0xE968;
     pub(super) const CHECK: u16 = 0xE73E;
 }
 
 enum Kind {
+    /// A large icon (given its size), name and version.
+    Title(fn(i32) -> HICON),
+    /// Something to read: `detail` at the right is what `title` asks.
+    Fact,
     /// Two lines and a dot: is a device connected?
     Header { live: bool },
     Item,
@@ -86,6 +96,14 @@ impl Menu {
 
     pub fn header(&mut self, live: bool, title: &str, detail: &str) {
         self.row(Kind::Header { live }, icon::NONE, title, detail, 0, false);
+    }
+
+    pub fn title(&mut self, icon: fn(i32) -> HICON, title: &str, detail: &str) {
+        self.row(Kind::Title(icon), icon::NONE, title, detail, 0, false);
+    }
+
+    pub fn fact(&mut self, icon: u16, title: &str, detail: &str) {
+        self.row(Kind::Fact, icon, title, detail, 0, false);
     }
 
     /// `detail` stands at the right, dimmed.
@@ -129,7 +147,8 @@ impl Menu {
         let look = if high_contrast() { None } else { Look::new(dpi_at(at), light_taskbar()) };
         let drawn = look.is_some();
         if let Some(l) = &look {
-            theme_menus(l.light);
+            // (The other way round in a test, as if Windows had not listened.)
+            theme_menus(l.light != (cfg!(test) && std::env::var_os("AETHER_MENU_WRONG_THEME").is_some()));
         }
         LOOK.set(look);
         let Ok(menu) = self.build(drawn) else { return 0 };
@@ -229,8 +248,7 @@ pub unsafe fn message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 if let Some(l) = l {
                     let own = WindowFromDC(d.hDC);
                     if !own.is_invalid() {
-                        let round = DWMWCP_ROUND;
-                        let _ = DwmSetWindowAttribute(own, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
+                        frame(own, l.back);
                     }
                     l.draw(d.hDC, d.rcItem, &*(d.itemData as *const Row), d.itemState.0 & ODS_SELECTED.0 != 0);
                     // Windows would draw its own arrow over ours.
@@ -238,6 +256,15 @@ pub unsafe fn message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 }
             });
             Some(LRESULT(1))
+        }
+        // Everything is drawn and the menu waits. (While it fades in, the rows are drawn elsewhere.)
+        WM_ENTERIDLE if wparam.0 == MSGF_MENU as usize => {
+            LOOK.with_borrow(|l| {
+                if let Some(l) = l {
+                    let _ = EnumThreadWindows(GetCurrentThreadId(), Some(frame_each), LPARAM(l.back as isize));
+                }
+            });
+            None
         }
         // A letter goes to the next row that starts with it, as in any menu.
         WM_MENUCHAR => {
@@ -251,6 +278,47 @@ pub unsafe fn message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         _ => None,
     }
+}
+
+unsafe extern "system" fn frame_each(own: HWND, back: LPARAM) -> BOOL {
+    if is_menu(own) && IsWindowVisible(own).as_bool() {
+        frame(own, back.0 as u32);
+    }
+    true.into()
+}
+
+/// Around the rows Windows leaves a thin frame that it paints itself, light when the host runs as a
+/// service whatever the theme, and an outline. Neither is wanted: the frame gets the rows' colour.
+unsafe fn frame(own: HWND, back: u32) {
+    let round = DWMWCP_ROUND;
+    let _ = DwmSetWindowAttribute(own, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
+    no_outline(own);
+    let (mut all, mut rows, mut at) = (RECT::default(), RECT::default(), POINT::default());
+    let _ = GetWindowRect(own, &mut all);
+    let _ = GetClientRect(own, &mut rows);
+    let _ = ClientToScreen(own, &mut at);
+    let (x, y) = (at.x - all.left, at.y - all.top);
+    let dc = GetWindowDC(Some(own));
+    ExcludeClipRect(dc, x, y, x + rows.right, y + rows.bottom);
+    fill(dc, &RECT { left: 0, top: 0, right: all.right - all.left, bottom: all.bottom - all.top }, back);
+    ReleaseDC(Some(own), dc);
+}
+
+unsafe fn no_outline(hwnd: HWND) {
+    let none = DWMWA_COLOR_NONE;
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &none as *const _ as *const _, 4);
+}
+
+unsafe fn fill(dc: HDC, r: &RECT, color: u32) {
+    let b = CreateSolidBrush(bgr(color));
+    FillRect(dc, r, b);
+    let _ = DeleteObject(b.into());
+}
+
+unsafe fn is_menu(hwnd: HWND) -> bool {
+    let mut class = [0u16; 8];
+    let n = GetClassNameW(hwnd, &mut class) as usize;
+    String::from_utf16_lossy(&class[..n]) == "#32768"
 }
 
 unsafe fn row<'a>(menu: HMENU, index: u32) -> Option<&'a Row> {
@@ -267,9 +335,7 @@ pub(crate) unsafe extern "system" fn clicked(code: i32, wparam: WPARAM, lparam: 
             return None;
         }
         let over = WindowFromPoint(m.pt);
-        let mut class = [0u16; 8];
-        let n = GetClassNameW(over, &mut class) as usize;
-        if String::from_utf16_lossy(&class[..n]) != "#32768" {
+        if !is_menu(over) {
             return None;
         }
         const MN_GETHMENU: u32 = 0x01E1;
@@ -303,6 +369,7 @@ struct Look {
     accent: u32,
     on_accent: u32,
     text: HFONT,
+    large: HFONT,
     strong: HFONT,
     small: HFONT,
     icons: HFONT,
@@ -310,7 +377,7 @@ struct Look {
 
 impl Drop for Look {
     fn drop(&mut self) {
-        for f in [self.text, self.strong, self.small, self.icons] {
+        for f in [self.text, self.large, self.strong, self.small, self.icons] {
             unsafe {
                 let _ = DeleteObject(f.into());
             }
@@ -327,6 +394,7 @@ impl Look {
     const PAD: f32 = 12.0;
     const TEXT_AT: f32 = Self::EDGE + Self::PAD + 16.0 + 12.0;
     const WIDTH: f32 = 316.0;
+    const BIG: f32 = 48.0;
 
     unsafe fn new(dpi: u32, light: bool) -> Option<Look> {
         let scale = dpi as f32 / 96.0;
@@ -350,15 +418,16 @@ impl Look {
         };
         let ui = ["Segoe UI Variable Text", "Segoe UI"];
         let (text, strong) = (font(ui, 14.0, 400), font(["Segoe UI Variable Text Semibold", "Segoe UI Semibold"], 14.0, 600));
+        let large = font(["Segoe UI Variable Display Semibold", "Segoe UI Semibold"], 20.0, 600);
         let (small, icons) = (font(["Segoe UI Variable Small", "Segoe UI"], 12.0, 400), font(["Segoe Fluent Icons", "Segoe MDL2 Assets"], 16.0, 400));
         let accent = accent(light);
         let l = if light {
-            Look { light, scale, back: 0xF9F9F9, ink: 0x1B1B1B, dim: 0x5F5F5F, off: 0xA0A0A0, hover: 0xF0F0F0, line: 0xE5E5E5, accent: accent.unwrap_or(0x005FB8), on_accent: 0xFFFFFF, text, strong, small, icons }
+            Look { light, scale, back: 0xF9F9F9, ink: 0x1B1B1B, dim: 0x5F5F5F, off: 0xA0A0A0, hover: 0xF0F0F0, line: 0xE5E5E5, accent: accent.unwrap_or(0x005FB8), on_accent: 0xFFFFFF, text, large, strong, small, icons }
         } else {
-            Look { light, scale, back: 0x2C2C2C, ink: 0xFFFFFF, dim: 0xC5C5C5, off: 0x787878, hover: 0x383838, line: 0x414141, accent: accent.unwrap_or(0x60CDFF), on_accent: 0x000000, text, strong, small, icons }
+            Look { light, scale, back: 0x2C2C2C, ink: 0xFFFFFF, dim: 0xC5C5C5, off: 0x787878, hover: 0x383838, line: 0x414141, accent: accent.unwrap_or(0x60CDFF), on_accent: 0x000000, text, large, strong, small, icons }
         };
         // Without its fonts: Windows' own look (`l` lets go of those it has).
-        (![text, strong, small, icons].iter().any(|f| f.is_invalid())).then_some(l)
+        (![text, large, strong, small, icons].iter().any(|f| f.is_invalid())).then_some(l)
     }
 
     fn px(&self, v: f32) -> i32 {
@@ -380,6 +449,7 @@ impl Look {
         let around = Self::TEXT_AT + Self::PAD + Self::EDGE;
         let (w, h) = match &r.kind {
             Kind::Line => return (0, self.px(9.0)),
+            Kind::Title(_) => (self.width(&r.title, self.large).max(self.width(&r.detail, self.small)) + self.px(Self::BIG + 14.0 + 2.0 * (Self::EDGE + Self::PAD)), 72.0),
             Kind::Header { .. } => (self.width(&r.title, self.strong).max(self.width(&r.detail, self.small)) + self.px(around), 56.0),
             Kind::Note => (self.width(&r.title, self.small) + self.px(2.0 * (Self::EDGE + Self::PAD)), 28.0),
             k => {
@@ -404,13 +474,22 @@ impl Look {
         if selected && r.enabled {
             c.round(p(Self::EDGE), p(2.0), fw - p(2.0 * Self::EDGE), fh - p(4.0), p(4.0), self.hover);
         }
-        let ink = if r.enabled { self.ink } else { self.off };
+        let ink = if r.enabled || matches!(r.kind, Kind::Fact) { self.ink } else { self.off };
         let (left, text_at, right) = (self.px(Self::EDGE + Self::PAD), self.px(Self::TEXT_AT), w - self.px(Self::EDGE + Self::PAD));
         let whole = |l: i32, r: i32| RECT { left: l, top: 0, right: r, bottom: h };
         const MIDDLE: DRAW_TEXT_FORMAT = DT_VCENTER;
         match &r.kind {
             Kind::Line => c.round(0.0, (fh / 2.0).floor(), fw, p(1.0).round().max(1.0), 0.0, self.line),
             Kind::Note => c.text(&r.title, self.small, self.dim, whole(left, right), MIDDLE),
+            Kind::Title(icon) => {
+                let (size, mid) = (self.px(Self::BIG), h / 2);
+                let picture = icon(size);
+                let _ = DrawIconEx(c.dc, left, (h - size) / 2, picture, size, size, 0, None, DI_NORMAL);
+                let _ = DestroyIcon(picture);
+                let x = left + size + self.px(14.0);
+                c.text(&r.title, self.large, self.ink, RECT { left: x, top: 0, right, bottom: mid + self.px(4.0) }, DT_BOTTOM);
+                c.text(&r.detail, self.small, self.dim, RECT { left: x, top: mid + self.px(6.0), right, bottom: h }, DT_TOP);
+            }
             Kind::Header { live } => {
                 let d = p(10.0);
                 let (x, y) = (left as f32 + (p(16.0) - d) / 2.0, (fh - d) / 2.0);
@@ -454,7 +533,7 @@ impl Look {
                 }
                 if !r.detail.is_empty() {
                     let need = self.width(&r.detail, self.small) + 2;
-                    c.text(&r.detail, self.small, if r.enabled { self.dim } else { self.off }, whole(end - need, end), MIDDLE);
+                    c.text(&r.detail, self.small, if r.enabled || matches!(k, Kind::Fact) { self.dim } else { self.off }, whole(end - need, end), MIDDLE);
                     end -= need + self.px(12.0);
                 }
                 c.text(&r.title, self.text, ink, whole(text_at, end), MIDDLE);
