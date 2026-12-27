@@ -98,6 +98,26 @@ pub fn spawn_as_console_user(command_line: &str) -> Result<(), String> {
     }
 }
 
+/// The signed-in user's SID ("S-1-5-21-…"), under which HKEY_USERS has their settings. Needs SYSTEM.
+pub fn console_user_sid() -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        WTSQueryUserToken(WTSGetActiveConsoleSessionId(), &mut token).ok()?;
+        let mut buf = [0u64; 32]; // aligned for TOKEN_USER; a SID has at most 68 bytes
+        let mut len = 0;
+        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut _), std::mem::size_of_val(&buf) as u32, &mut len);
+        let _ = CloseHandle(token);
+        got.ok()?;
+        let mut s = PWSTR::null();
+        ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, &mut s).ok()?;
+        let sid = s.to_string().ok();
+        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(s.0 as *mut _)));
+        sid
+    }
+}
+
 /// `name` in the System32 folder, located with GetSystemDirectoryW (not %SystemRoot%, which the
 /// user's environment can redefine). An elevated process must never run a tool by bare name:
 /// Windows would look in the process's own folder first (for the installer, often Downloads),

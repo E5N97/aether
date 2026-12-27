@@ -16,6 +16,7 @@ pub mod desktop;
 pub mod pairing;
 pub mod pads;
 pub mod paths;
+pub mod menu;
 pub mod pen;
 pub mod service;
 pub mod sys;

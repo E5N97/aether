@@ -8,6 +8,7 @@
 //! the host as a whole are handed to the `on_action` callback.
 
 use crate::config::{Config, BITRATES};
+use crate::menu::{icon, Menu};
 use crate::sys::wstr;
 use std::sync::{Arc, Mutex};
 use windows::core::{w, PCWSTR};
@@ -400,21 +401,6 @@ unsafe fn copy_to_clipboard(hwnd: HWND, text: &str) {
     let _ = CloseClipboard();
 }
 
-/// Keeps menu label strings alive until the menu is gone.
-struct Labels(Vec<Vec<u16>>);
-
-impl Labels {
-    fn add(&mut self, s: &str) -> PCWSTR {
-        self.0.push(wstr(s));
-        PCWSTR(self.0.last().unwrap().as_ptr())
-    }
-}
-
-fn public_label(adapters: &[String]) -> String {
-    // A single & would underline the next letter.
-    format!("⚠ {} set to Public: local devices may be blocked. Fix…", are(adapters)).replace('&', "&&")
-}
-
 fn are(adapters: &[String]) -> String {
     format!("{} {}", adapters.join(" and "), if adapters.len() == 1 { "is" } else { "are" })
 }
@@ -428,143 +414,172 @@ fn public_help(adapters: &[String]) -> String {
     )
 }
 
+/// Everything the menu shows.
+struct Shown {
+    status: Status,
+    live: Option<Live>,
+    addresses: Vec<String>,
+    public: Vec<String>,
+    update: Option<String>,
+    service_host: bool,
+    service_installed: bool,
+    elevated: bool,
+    startup: bool,
+    cfg: Config,
+    /// Name and when it was last used.
+    devices: Vec<(String, String)>,
+}
+
+fn bitrate_menu(s: &Shown) -> Menu {
+    let mut m = Menu::default();
+    m.note(&match (&s.status, s.live) {
+        (Status::Streaming { .. }, Some(lv)) if lv.max_mbps > 0.0 => {
+            let now = format!("Now {:.0} Mbit/s", lv.mbps);
+            if !lv.adaptive {
+                format!("{now} · adapting is off (AETHER_ADAPTIVE=off)")
+            } else if lv.target_mbps + 0.5 < lv.max_mbps {
+                format!("{now} · lowered to {:.0} of {:.0} for the connection", lv.target_mbps, lv.max_mbps)
+            } else {
+                format!("{now} · full rate ({:.0})", lv.max_mbps)
+            }
+        }
+        _ => "Lowered by itself when the connection struggles".to_string(),
+    });
+    m.choice("Automatic", "Fits the screen and network", s.cfg.bitrate_mbps.is_none(), CMD_BITRATE);
+    for (i, b) in BITRATES.iter().enumerate() {
+        m.choice(&format!("{b} Mbit/s"), "", s.cfg.bitrate_mbps == Some(*b), CMD_BITRATE + 1 + i);
+    }
+    m
+}
+
+fn devices_menu(s: &Shown) -> Menu {
+    let mut m = Menu::default();
+    m.note(if s.devices.is_empty() { "None yet: a new device asks for approval here" } else { "Click a device to remove it" });
+    for (i, (name, used)) in s.devices.iter().enumerate() {
+        m.item(icon::REMOVE, name, used, CMD_DEVICE + i);
+    }
+    m
+}
+
+fn more_menu(s: &Shown) -> Menu {
+    let mut m = Menu::default();
+    m.choice("Run as a service", "UAC prompts work remotely", s.service_installed, CMD_SERVICE);
+    if s.service_installed {
+        m.fixed(icon::START, "Start with Windows", "The service does", true);
+    } else {
+        m.choice("Start with Windows", "At sign-in", s.startup, CMD_STARTUP);
+    }
+    m.line();
+    m.switch(icon::CALENDAR, "Check for updates every day", s.cfg.check_updates, CMD_CHECK_DAILY);
+    m.item(icon::SEARCH, "Check for updates now", "", CMD_CHECK_NOW);
+    m.line();
+    m.item(icon::HISTORY, "Session logs", "", CMD_SESSION_LOGS);
+    m.item(icon::PAGE, "Host log", "", CMD_HOST_LOG);
+    m.line();
+    m.item(icon::RESTART, "Restart host", "", CMD_RESTART);
+    m.item(icon::INFO, "About Aether", VERSION, CMD_ABOUT);
+    m
+}
+
+fn main_menu(s: &Shown) -> Menu {
+    let mut m = Menu::default();
+    let (mut title, detail) = status_lines(&s.status, s.live);
+    if let Status::Streaming { client, .. } = &s.status {
+        title = client.clone(); // the green dot says that it is connected
+    }
+    let how = if s.service_host { "Runs as a service, so UAC prompts work too" } else if s.elevated { "Runs as administrator" } else { "Not administrator: device-sized display off" };
+    m.header(detail.is_some(), &title, detail.as_deref().unwrap_or(how));
+    if detail.is_some() && !s.service_host && !s.elevated {
+        m.note(how);
+    }
+    if let Some(v) = &s.update {
+        m.item(icon::UPDATE, &format!("Update to {v}…"), "", CMD_UPDATE);
+    }
+    m.line();
+
+    m.note(if s.addresses.is_empty() { "No network address" } else { "Addresses, click to copy" });
+    let mut long = Menu::default();
+    for (i, a) in s.addresses.iter().enumerate() {
+        let tailscale = a.starts_with("100.") || a.starts_with("fd7a:115c:a1e0:");
+        let (icon, net) = if tailscale { (icon::GLOBE, "Tailscale") } else { (icon::HOME, "Local network") };
+        if a.contains(':') { &mut long } else { &mut m }.item(icon, a, net, CMD_ADDR + i);
+    }
+    if s.addresses.iter().any(|a| a.contains(':')) {
+        m.sub(icon::COPY, "IPv6 addresses", "", long);
+    }
+    if !s.public.is_empty() {
+        m.item(icon::WARNING, "Local devices may be blocked", "Fix…", CMD_PUBLIC);
+    }
+    m.line();
+
+    if let Status::Streaming { client, .. } = &s.status {
+        m.item(icon::STOP, &format!("Disconnect {client}"), "", CMD_DISCONNECT);
+    }
+    m.sub(icon::SPEED, "Maximum bitrate", &s.cfg.bitrate_mbps.map_or("Automatic".into(), |b| format!("{b} Mbit/s")), bitrate_menu(s));
+    m.sub(icon::DEVICES, "Paired devices", &s.devices.len().to_string(), devices_menu(s));
+    m.line();
+
+    m.switch(icon::DISPLAY, "Display in the device's own size", s.cfg.virtual_display, CMD_VIRTUAL_DISPLAY);
+    m.switch(icon::MUTE, "Silence this PC while connected", s.cfg.mute_speakers, CMD_MUTE);
+    m.switch(icon::FILES, "File transfer", s.cfg.file_transfer, CMD_FILES);
+    if s.service_host {
+        m.switch(icon::LOCK, "Lock when a device disconnects", s.cfg.lock_on_disconnect, CMD_LOCK);
+    } else {
+        m.fixed(icon::LOCK, "Lock on disconnect", "Needs the service", false);
+    }
+    m.line();
+
+    m.sub(icon::SETTINGS, "More", "", more_menu(s));
+    m.item(icon::POWER, "Quit Aether", "", CMD_QUIT);
+    m
+}
+
+/// The settings that are a switch in the menu.
+fn flip(id: usize) {
+    save(|cfg| match id {
+        CMD_VIRTUAL_DISPLAY => cfg.virtual_display = !cfg.virtual_display,
+        CMD_MUTE => cfg.mute_speakers = !cfg.mute_speakers,
+        CMD_FILES => cfg.file_transfer = !cfg.file_transfer,
+        CMD_LOCK => cfg.lock_on_disconnect = !cfg.lock_on_disconnect,
+        CMD_CHECK_DAILY => cfg.check_updates = !cfg.check_updates,
+        _ => {}
+    });
+}
+
 unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
     let Some(tray) = state() else { return };
-    let (status, live, addresses, public, update) = {
-        let i = tray.0.inner.lock().unwrap();
-        (i.status.clone(), i.live, i.addresses.clone(), i.public.clone(), i.update.clone())
-    };
     let service_host = tray.0.service_host;
-    let cfg = Config::load();
     let service_installed = crate::service::installed();
     let startup = !service_host && startup_enabled();
-    let mut l = Labels(Vec::new());
-    let Ok(menu) = CreatePopupMenu() else { return };
-    let item = |flags: MENU_ITEM_FLAGS, id: usize, text: PCWSTR| {
-        let _ = AppendMenuW(menu, flags, id, text);
-    };
-    let sep = || {
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    };
-    let checked = |on: bool| if on { MF_STRING | MF_CHECKED } else { MF_STRING };
-
-    if let Some(v) = &update {
-        item(MF_STRING, CMD_UPDATE, l.add(&format!("Update to Aether {v}…")));
-        sep();
-    }
-
-    // Status
-    let (line1, line2) = status_lines(&status, live);
-    item(MF_STRING | MF_GRAYED, 0, l.add(&line1));
-    if let Some(s) = line2 {
-        item(MF_STRING | MF_GRAYED, 0, l.add(&format!("    {s}")));
-    }
-    if service_host {
-        item(MF_STRING | MF_GRAYED, 0, w!("Running as a service: UAC prompts work remotely"));
-    } else if !is_elevated() {
-        item(MF_STRING | MF_GRAYED, 0, w!("Not running as administrator: device-sized display off"));
-    }
-    sep();
-
-    // Addresses
-    item(MF_STRING | MF_GRAYED, 0, w!("Addresses (click to copy)"));
-    if addresses.is_empty() {
-        item(MF_STRING | MF_GRAYED, 0, w!("    no network address"));
-    }
-    for (i, a) in addresses.iter().enumerate() {
-        item(MF_STRING, CMD_ADDR + i, l.add(&format!("    {a}")));
-    }
-    if !public.is_empty() {
-        item(MF_STRING, CMD_PUBLIC, l.add(&public_label(&public)));
-    }
-    sep();
-
-    // Session and stream settings
-    match &status {
-        Status::Streaming { client, .. } => item(MF_STRING, CMD_DISCONNECT, l.add(&format!("Disconnect {client}"))),
-        Status::Waiting => item(MF_STRING | MF_GRAYED, CMD_DISCONNECT, w!("Disconnect")),
-    }
-    if let Ok(sub) = CreatePopupMenu() {
-        let note = match (&status, live) {
-            (Status::Streaming { .. }, Some(lv)) if lv.max_mbps > 0.0 => {
-                let now = format!("Streaming at {:.0} Mbit/s", lv.mbps);
-                if !lv.adaptive {
-                    format!("{now} · adapting is off (AETHER_ADAPTIVE=off)")
-                } else if lv.target_mbps + 0.5 < lv.max_mbps {
-                    format!("{now} · lowered to {:.0} of {:.0} for the connection", lv.target_mbps, lv.max_mbps)
-                } else {
-                    format!("{now} · full rate ({:.0})", lv.max_mbps)
-                }
-            }
-            _ => "Lowered automatically when the connection struggles".to_string(),
-        };
-        let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, l.add(&note));
-        let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps.is_none()), CMD_BITRATE, w!("Automatic (set at connect from resolution, refresh rate and network)"));
-        for (i, b) in BITRATES.iter().enumerate() {
-            let _ = AppendMenuW(sub, checked(cfg.bitrate_mbps == Some(*b)), CMD_BITRATE + 1 + i, l.add(&format!("{b} Mbit/s")));
-        }
-        let label = match cfg.bitrate_mbps {
-            None => "Maximum bitrate: Automatic".to_string(),
-            Some(b) => format!("Maximum bitrate: {b} Mbit/s"),
-        };
-        item(MF_STRING | MF_POPUP, sub.0 as usize, l.add(&label));
-    }
-    item(checked(cfg.virtual_display), CMD_VIRTUAL_DISPLAY, w!("Virtual display at the device's resolution"));
-    item(checked(cfg.mute_speakers), CMD_MUTE, w!("Silence this PC's speakers while a device is connected"));
-    item(checked(cfg.file_transfer), CMD_FILES, w!("File transfer with paired devices"));
-    if service_host {
-        item(checked(cfg.lock_on_disconnect), CMD_LOCK, w!("Lock this PC when a device disconnects"));
-    } else {
-        item(MF_STRING | MF_GRAYED, CMD_LOCK, w!("Lock this PC when a device disconnects (needs the service)"));
-    }
     let devices = crate::pairing::Allowlist::host().list();
-    if let Ok(sub) = CreatePopupMenu() {
-        if devices.is_empty() {
-            let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, w!("No paired devices yet: a new device asks for approval here"));
-        } else {
-            let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, w!("Click a device to remove it"));
+    let shown = {
+        let i = tray.0.inner.lock().unwrap();
+        Shown {
+            status: i.status.clone(),
+            live: i.live,
+            addresses: i.addresses.clone(),
+            public: i.public.clone(),
+            update: i.update.clone(),
+            service_host,
+            service_installed,
+            elevated: is_elevated(),
+            startup,
+            cfg: Config::load(),
+            devices: devices
+                .iter()
+                .map(|d| (d.name.clone(), if d.last_seen > 0 { format!("Last used {}", crate::pairing::date(d.last_seen)) } else { format!("Paired {}", crate::pairing::date(d.paired_at)) }))
+                .collect(),
         }
-        for (i, d) in devices.iter().enumerate() {
-            let seen = if d.last_seen > 0 { format!(", last used {}", crate::pairing::date(d.last_seen)) } else { String::new() };
-            let label = format!("{}    (paired {}{seen})", d.name, crate::pairing::date(d.paired_at));
-            let _ = AppendMenuW(sub, MF_STRING, CMD_DEVICE + i, l.add(&label));
-        }
-        item(MF_STRING | MF_POPUP, sub.0 as usize, l.add(&format!("Paired devices ({})", devices.len())));
-    }
-    sep();
-
-    // Logs
-    item(MF_STRING, CMD_SESSION_LOGS, w!("Open session logs"));
-    item(MF_STRING, CMD_HOST_LOG, w!("Open host log"));
-    sep();
-
-    // How the host runs
-    item(checked(service_installed), CMD_SERVICE, w!("Run as service (UAC prompts work remotely)"));
-    if service_installed {
-        item(MF_STRING | MF_GRAYED | MF_CHECKED, CMD_STARTUP, w!("Starts with Windows (the service does, before sign-in)"));
-    } else {
-        item(checked(startup), CMD_STARTUP, w!("Start with Windows (at sign-in)"));
-    }
-    item(MF_STRING, CMD_RESTART, w!("Restart host"));
-    sep();
-    item(checked(cfg.check_updates), CMD_CHECK_DAILY, w!("Check for updates every day"));
-    item(MF_STRING, CMD_CHECK_NOW, w!("Check for updates now"));
-    item(MF_STRING, CMD_ABOUT, l.add(&format!("About Aether host {VERSION}")));
-    item(MF_STRING, CMD_QUIT, w!("Quit Aether host"));
-
+    };
+    let (addresses, public) = (&shown.addresses, &shown.public);
     let pt = at.unwrap_or_else(|| {
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         p
     });
-    let _ = SetForegroundWindow(hwnd); // required so the menu closes when clicking elsewhere
-    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, hwnd, None);
-    let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-    let _ = DestroyMenu(menu); // also destroys the submenu
-    drop(l);
+    let cmd = main_menu(&shown).show(hwnd, pt, &flip);
     let act = |a: Action| (tray.0.on_action)(a);
-    match cmd.0 as usize {
+    match cmd {
         0 => {}
         c if (CMD_ADDR..CMD_ADDR + addresses.len()).contains(&c) => copy_to_clipboard(hwnd, &addresses[c - CMD_ADDR]),
         CMD_DISCONNECT => act(Action::Disconnect),
@@ -584,15 +599,10 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
             let b = if c == CMD_BITRATE { None } else { Some(BITRATES[c - CMD_BITRATE - 1]) };
             save(|cfg| cfg.bitrate_mbps = b);
         }
-        CMD_VIRTUAL_DISPLAY => save(|cfg| cfg.virtual_display = !cfg.virtual_display),
-        CMD_MUTE => save(|cfg| cfg.mute_speakers = !cfg.mute_speakers),
-        CMD_FILES => save(|cfg| cfg.file_transfer = !cfg.file_transfer),
-        CMD_LOCK => save(|cfg| cfg.lock_on_disconnect = !cfg.lock_on_disconnect),
         CMD_UPDATE => act(Action::Update),
         CMD_CHECK_NOW => act(Action::CheckUpdates),
-        CMD_CHECK_DAILY => save(|cfg| cfg.check_updates = !cfg.check_updates),
         CMD_PUBLIC => {
-            if confirm(&public_help(&public)) {
+            if confirm(&public_help(public)) {
                 if let Err(e) = crate::sys::run_for_user("explorer.exe", "ms-settings:network-status") {
                     error_box(&format!("Could not open Settings:\n\n{e}"));
                 }
@@ -615,7 +625,7 @@ unsafe fn show_menu(hwnd: HWND, at: Option<POINT>) {
             }
         }
         CMD_RESTART => act(Action::Restart),
-        CMD_ABOUT => about(service_host, service_installed, &addresses),
+        CMD_ABOUT => about(service_host, service_installed, addresses),
         CMD_QUIT => act(Action::Quit),
         _ => {}
     }
@@ -741,6 +751,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             LRESULT(0)
         }
+        WM_MEASUREITEM | WM_DRAWITEM | WM_MENUCHAR => crate::menu::message(msg, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
         m if m != 0 && m == TASKBAR_CREATED => {
             add_icon(hwnd);
             LRESULT(0)
@@ -923,5 +934,108 @@ pub fn set_startup(on: bool) -> Result<(), String> {
         Err("Run the Aether host as administrator first.".into())
     } else {
         Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    fn shown(streaming: bool) -> Shown {
+        Shown {
+            status: if streaming { Status::Streaming { client: "iPad Pro M4".into(), detail: "2752×2064 @ 120 Hz · HEVC".into() } } else { Status::Waiting },
+            live: streaming.then_some(Live { mbps: 34.0, fps: 120.0, latency_ms: 12.3, target_mbps: 60.0, max_mbps: 100.0, adaptive: true }),
+            addresses: vec!["100.64.0.1".into(), "192.168.1.20".into(), "fd7a:115c:a1e0::1234:5678".into()],
+            public: if streaming { vec![] } else { vec!["Wi-Fi".into()] },
+            update: (!streaming).then(|| "1.0.17".into()),
+            service_host: streaming,
+            service_installed: streaming,
+            elevated: true,
+            startup: false,
+            cfg: Config::default(),
+            devices: vec![("iPad Pro M4".into(), "Last used 2026-12-27".into()), ("iPhone 17 Pro Max".into(), "Last used 2026-12-26".into())],
+        }
+    }
+
+    fn save(name: &str, (w, h, px): (i32, i32, Vec<u32>)) {
+        let dir = std::env::var("AETHER_MENU_PICTURES").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+        let mut e = png::Encoder::new(std::fs::File::create(format!("{dir}/{name}.png")).unwrap(), w as u32, h as u32);
+        e.set_color(png::ColorType::Rgb);
+        let rgb: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+        e.write_header().unwrap().write_image_data(&rgb).unwrap();
+    }
+
+    unsafe extern "system" fn owner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        use windows::Win32::Graphics::Gdi::*;
+        static mut STEP: u32 = 0;
+        if msg != WM_TIMER {
+            return crate::menu::message(msg, wparam, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam));
+        }
+        STEP += 1;
+        let Ok(own) = FindWindowW(w!("#32768"), None) else { return LRESULT(0) };
+        match STEP {
+            1 => {
+                // As the menu's loop sees a click on the first switch.
+                let menu = HMENU(SendMessageW(own, 0x01E1, None, None).0 as *mut _);
+                let i = (0..GetMenuItemCount(Some(menu)) as u32).find(|i| GetMenuItemID(menu, *i as i32) == CMD_VIRTUAL_DISPLAY as u32).unwrap();
+                let mut r = windows::Win32::Foundation::RECT::default();
+                GetMenuItemRect(None, menu, i, &mut r).unwrap();
+                let click = MSG { hwnd: own, message: WM_LBUTTONUP, pt: POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }, ..Default::default() };
+                assert_eq!(crate::menu::clicked(MSGF_MENU as i32, WPARAM(0), LPARAM(&click as *const _ as isize)).0, 1, "the switch keeps the click");
+            }
+            2 => {
+                let mut r = windows::Win32::Foundation::RECT::default();
+                let _ = GetWindowRect(own, &mut r);
+                let (w, h) = (r.right - r.left + 24, r.bottom - r.top + 24);
+                let mut info = BITMAPINFO::default();
+                info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+                let mut bits = std::ptr::null_mut();
+                let (screen, dc) = (GetDC(None), CreateCompatibleDC(None));
+                let map = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                SelectObject(dc, map.into());
+                let _ = BitBlt(dc, 0, 0, w, h, Some(screen), r.left - 12, r.top - 12, SRCCOPY);
+                let _ = GdiFlush();
+                save("on-screen", (w, h, std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).to_vec()));
+                ReleaseDC(None, screen);
+            }
+            3 => {
+                let _ = EndMenu();
+            }
+            _ => {}
+        }
+        LRESULT(0)
+    }
+
+    /// The real menu, for a second: a switch flips, the menu stays, and a picture of it is taken.
+    #[test]
+    #[ignore]
+    fn menu_on_screen() {
+        static FLIPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let inst = GetModuleHandleW(None).unwrap();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(owner), hInstance: inst.into(), lpszClassName: w!("AetherMenuTest"), ..Default::default() });
+            let h = CreateWindowExW(Default::default(), w!("AetherMenuTest"), w!(""), WINDOW_STYLE::default(), 0, 0, 0, 0, None, None, Some(inst.into()), None).unwrap();
+            SetTimer(Some(h), 1, 350, None);
+            let at = POINT { x: GetSystemMetrics(SM_CXSCREEN) - 40, y: GetSystemMetrics(SM_CYSCREEN) - 60 };
+            let picked = main_menu(&shown(true)).show(h, at, &|id| FLIPPED.store(id, std::sync::atomic::Ordering::Relaxed));
+            assert_eq!((picked, FLIPPED.load(std::sync::atomic::Ordering::Relaxed)), (0, CMD_VIRTUAL_DISPLAY));
+        }
+    }
+
+    /// Pictures of every menu, into AETHER_MENU_PICTURES. Nothing appears on the screen.
+    #[test]
+    #[ignore]
+    fn menu_pictures() {
+        use crate::menu::tests::picture;
+        unsafe {
+            for (light, theme) in [(false, "dark"), (true, "light")] {
+                save(&format!("{theme}-streaming"), picture(&main_menu(&shown(true)), 144, light, 9));
+                save(&format!("{theme}-waiting"), picture(&main_menu(&shown(false)), 144, light, 13));
+                save(&format!("{theme}-bitrate"), picture(&bitrate_menu(&shown(true)), 144, light, 2));
+                save(&format!("{theme}-devices"), picture(&devices_menu(&shown(true)), 144, light, 1));
+                save(&format!("{theme}-more"), picture(&more_menu(&shown(light)), 144, light, 3));
+            }
+        }
     }
 }

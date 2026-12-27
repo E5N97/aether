@@ -2,6 +2,21 @@
 
 ## 1.0.17 (unreleased)
 
+### Lock screen (Windows)
+- Connecting to a PC that was asleep or locked no longer shows an empty lock screen. The host turns the screen on first, and goes straight to the box for the PIN or password.
+
+### Touch screen (Windows)
+- The PC can take the iPad's fingers as a real touch screen, up to ten of them: pinch, two-finger turn, long press and swipes from the edge, as on a Surface. No extra driver.
+
+### Menu (Windows)
+- The Aether icon's menu has the look of Windows 11: your dark or light theme and accent colour, icons, and who is connected at the top. Settings are switches, and the menu stays open while you flip them. Things you rarely need moved to "More".
+
+### Sharper text (Mac)
+- The Mac can send the picture with full colour detail (HEVC 4:4:4), so small coloured text and thin lines are as crisp as on its own screen. It takes about 3 ms more for each picture, and is only used with a device that can decode it.
+
+### Typing
+- The host can tell the app where the text cursor is and whether it stands in a password field, on Windows and Mac.
+
 ### Apple Pencil
 - Squeeze a Pencil Pro for a right-click where it points, on Windows and Mac. It follows the iPad's own setting: with Squeeze off or set to a shortcut, Zephyr leaves it alone.
 - Hold the tip still for a right-click on a Mac too, without clicking what is under it. A stroke still starts exactly where the tip came down. Settings > Apple Pencil turns it off. Windows has its own press and hold.

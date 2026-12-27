@@ -192,8 +192,9 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
 - **Stays connected.** The session reconnects by itself after a drop. Switch apps or minimise and the session and its sound keep going; the picture
   comes back on return. Another device can see a PC is in use and **End Session** to bring its
   monitors back.
-- **Tray menu.** Status, addresses, maximum bitrate (with the rate being sent live), virtual display,
-  file transfer, silent speakers or a locked PC around sessions, paired devices, logs, restart and About.
+- **Tray menu.** In the look of Windows 11, dark or light: status, addresses, maximum bitrate (with the rate
+  being sent live), virtual display, file transfer, silent speakers or a locked PC around sessions, paired
+  devices, logs, restart and About.
 
 ### macOS host (preview)
 
