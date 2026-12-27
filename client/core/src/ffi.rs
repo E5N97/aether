@@ -30,7 +30,7 @@ pub const AETHER_EVENT_ERROR: i32 = 5; //     text = error; final event
 pub const AETHER_EVENT_PAIRING: i32 = 6; //   text = pairing code ("123 456"): the PC is asking for approval
 pub const AETHER_EVENT_HOST_CHANGED: i32 = 7; // text = the key fingerprint the host presented (hex); final event
 pub const AETHER_EVENT_WINDOWS_CURSOR: i32 = 8; // text = "1" while Windows paints the cursor into the video, "0" after
-pub const AETHER_EVENT_TEXT_FOCUS: i32 = 10; // "1": a text field has the focus (answer to aether_ask_text_focus)
+pub const AETHER_EVENT_TEXT_FOCUS: i32 = 10; // what has the focus (answer to aether_ask_text_focus and aether_ask_caret)
 pub const AETHER_EVENT_STALLED: i32 = 11; // "1": nothing arrives from the host any more; "0": it is back
 pub const AETHER_EVENT_POINTER_TOP_EDGE: i32 = 9; // the captured pointer was pushed past the top of the PC screen: release it
 
@@ -148,7 +148,13 @@ impl Handler for FfiHandler {
             }
             Event::Pairing { code } => self.emit(AETHER_EVENT_PAIRING, &code, &self.last.clone()),
             Event::WindowsCursor(on) => self.emit(AETHER_EVENT_WINDOWS_CURSOR, if on { "1" } else { "0" }, &self.last.clone()),
-            Event::TextFocus(on) => self.emit(AETHER_EVENT_TEXT_FOCUS, if on { "1" } else { "0" }, &self.last.clone()),
+            Event::TextFocus(t) => {
+                let mut s = format!("{} {} {}", t.editable as u8, t.caret_only as u8, t.secure as u8);
+                if let Some(c) = t.caret {
+                    s += &format!(" {} {} {} {}", c.x, c.y, c.width, c.height);
+                }
+                self.emit(AETHER_EVENT_TEXT_FOCUS, &s, &self.last.clone())
+            }
             Event::Rumble(i, strong, weak) => self.emit(AETHER_EVENT_RUMBLE, &format!("{i} {strong} {weak}"), &self.last.clone()),
             Event::FilesOffer(o) => {
                 let mut t = o.seq.to_string();
@@ -185,6 +191,8 @@ pub struct AetherOptions {
     pub virtual_display: bool,
     /// Host turns its physical monitors off while streaming.
     pub only_display: bool,
+    /// 4:4:4 colour from hosts that can (their info says `full_chroma`): this device decodes it.
+    pub full_chroma: bool,
     /// The host's key fingerprint saved at pairing (64 hex characters, NUL-terminated), or NULL
     /// for a host not paired yet. Another key ends the session with AETHER_EVENT_HOST_CHANGED.
     pub host_pin: *const c_char,
@@ -217,6 +225,7 @@ pub unsafe extern "C" fn aether_connect(
         refresh_hz: 0,
         virtual_display: false,
         only_display: false,
+        full_chroma: false,
         host_pin: std::ptr::null(),
     });
     let pin = pin_arg(o.host_pin);
@@ -226,6 +235,7 @@ pub unsafe extern "C" fn aether_connect(
         refresh_hz: o.refresh_hz,
         virtual_display: o.virtual_display,
         only_display: o.only_display,
+        full_chroma: o.full_chroma,
     };
     let cfg = Config { addr, display: o.display, device_name, os: "iPadOS".into(), loss: None, mode, identity: identity(), pin };
     let on_audio = CbSlot::default();
@@ -433,8 +443,30 @@ pub unsafe extern "C" fn aether_send_secure_attention(s: *mut AetherSession) {
 #[no_mangle]
 pub unsafe extern "C" fn aether_ask_text_focus(s: *mut AetherSession) {
     if let Some(s) = s.as_ref() {
-        s.0.send(Msg::TextFocus(pb::TextFocus { editable: false }));
+        s.0.send(Msg::TextFocus(pb::TextFocus::default()));
     }
+}
+
+/// While typing: where is the caret now? Answered with `AETHER_EVENT_TEXT_FOCUS` too. Only for hosts
+/// whose info says `caret`.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_ask_caret(s: *mut AetherSession) {
+    if let Some(s) = s.as_ref() {
+        s.0.send(Msg::TextFocus(pb::TextFocus { caret_only: true, ..Default::default() }));
+    }
+}
+
+/// A finger as one on a touch screen (hosts whose info says `touch`). `id`: the same for as long as
+/// it is down. Phase: 0 begin, 1 move, 2 end, 3 cancel; position 0..1 of the streamed display.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_touch(s: *mut AetherSession, id: u32, phase: i32, x: f32, y: f32) {
+    input(s, pb::input_event::Event::Touch(pb::Touch { id, phase, x, y, ..Default::default() }));
 }
 
 /// Keyboard: USB HID usage (page 0x07), modifiers bitmask shift 1, ctrl 2, alt 4, cmd 8, caps 16.
@@ -660,7 +692,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"touch\":{},\"caret\":{},\"full_chroma\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
@@ -668,6 +700,9 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             i.text_input,
             i.text_focus,
             i.pen,
+            i.touch,
+            i.caret,
+            i.full_chroma,
             i.gamepads,
             json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),

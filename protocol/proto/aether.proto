@@ -67,6 +67,9 @@ message HostInfo {
   bool files = 10;               // takes and gives files (FilesOpen)
   bool pen = 11;                 // InputEvent.pencil is a real pen: pressure, tilt, hover
   uint32 gamepads = 12;          // how many controllers it can plug in (0: none)
+  bool touch = 13;               // InputEvent.touch is a real touch screen
+  bool caret = 14;               // TextFocus answers with the caret, and takes caret_only
+  bool full_chroma = 15;         // can stream 4:4:4 (SessionStart.full_chroma)
 }
 
 message HostAddress {
@@ -126,6 +129,7 @@ message SessionStart {
   uint32 refresh_hz = 6;
   bool virtual_display = 7;       // create a virtual display at width×height@refresh
   bool only_display = 8;          // turn the host's physical monitors off while streaming
+  bool full_chroma = 9;           // 4:4:4 if the host can: the device decodes it
 }
 
 message VideoConfig {
@@ -137,12 +141,22 @@ message VideoConfig {
   bool hdr = 6;
   uint32 fec_percent = 7;
   uint32 stream_id = 8;
+  bool full_chroma = 9;
 }
 
 // Client → host after a tap: did that put the focus in a text field? Host → client: the answer, once
 // the focus has settled. Only for hosts that say so in HostInfo.text_focus: others close the session
 // on a message they don't know.
-message TextFocus { bool editable = 1; }
+message TextFocus {
+  bool editable = 1;
+  // Client → host while typing: only where the caret is, at once. The answer has it set too.
+  bool caret_only = 2;
+  bool secure = 3;               // a password field
+  Caret caret = 4;               // absent when the app doesn't say
+}
+
+// Where the next character will appear, 0..1 of the streamed display.
+message Caret { float x = 1; float y = 2; float width = 3; float height = 4; }
 
 message KeyframeRequest { uint32 stream_id = 1; uint32 last_good_frame_id = 2; }
 

@@ -53,6 +53,8 @@ pub struct Mode {
     pub virtual_display: bool,
     /// Host turns its physical monitors off while streaming.
     pub only_display: bool,
+    /// 4:4:4 colour, from hosts that can: the device must be able to decode it.
+    pub full_chroma: bool,
 }
 
 /// What a probe learned.
@@ -114,8 +116,8 @@ pub enum Event<'a> {
     /// Nothing at all has arrived from the host for a while (`true`), or it is back (`false`). The
     /// connection may still recover by itself; if not, [`Event::Closed`] follows.
     Stalled(bool),
-    /// Answer to a text-focus question: the focus is (not) in a text field.
-    TextFocus(bool),
+    /// Answer to a text-focus question: is the focus in a text field, and where is its caret?
+    TextFocus(pb::TextFocus),
     /// A game shakes a controller: its number, heavy motor, light motor (0..1).
     Rumble(u32, f32, f32),
     /// Files were copied on the computer (clipboard sharing on): [`files::Files`] can fetch them.
@@ -151,7 +153,7 @@ enum Incoming {
     Ack(u64, bool),
     WindowsCursor(bool),
     TopEdge,
-    TextFocus(bool),
+    TextFocus(pb::TextFocus),
     Rumble(pb::GamepadRumble),
     Files(pb::FilesOffer),
 }
@@ -397,6 +399,7 @@ async fn begin(cfg: &Config, client: &transport::Client, h: &mut impl Handler) -
         refresh_hz: cfg.mode.refresh_hz,
         virtual_display: cfg.mode.virtual_display,
         only_display: cfg.mode.only_display,
+        full_chroma: cfg.mode.full_chroma,
         ..Default::default()
     })).await?;
     // A paired device gets VideoConfig at once. An unknown one first hears that the PC is asking
@@ -477,7 +480,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                     let _ = tx.send(Incoming::TopEdge);
                 }
                 Ok(Msg::TextFocus(t)) => {
-                    let _ = tx.send(Incoming::TextFocus(t.editable));
+                    let _ = tx.send(Incoming::TextFocus(t));
                 }
                 Ok(Msg::GamepadRumble(r)) => {
                     let _ = tx.send(Incoming::Rumble(r));
@@ -617,7 +620,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Incoming::Ack(seq, ok) => h.clipboard_ack(seq, ok),
                 Incoming::WindowsCursor(on) => h.event(Event::WindowsCursor(on)),
                 Incoming::TopEdge => h.event(Event::PointerTopEdge),
-                Incoming::TextFocus(on) => h.event(Event::TextFocus(on)),
+                Incoming::TextFocus(t) => h.event(Event::TextFocus(t)),
                 // Transfers run side by side; one that finishes after a newer copy is stale.
                 Incoming::Clipboard(c) if c.seq > newest_clip || newest_clip == 0 => {
                     newest_clip = c.seq;

@@ -26,7 +26,7 @@ fn live_bitrate_change_takes_effect() {
     let frames = Arc::new(Mutex::new(Vec::new()));
     let sink = frames.clone();
     let p = Pipeline::start(
-        PipelineConfig { display: 0, codec: Codec::Hevc, bitrate_bps: 120_000_000, idle_refresh_ms: 0, pin_ccd0: false },
+        PipelineConfig { display: 0, codec: Codec::Hevc, bitrate_bps: 120_000_000, idle_refresh_ms: 0, pin_ccd0: false, full_chroma: false },
         Box::new(move |f| sink.lock().unwrap().push((f.keyframe, f.data.len()))),
     )
     .expect("pipeline");

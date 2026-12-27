@@ -126,14 +126,61 @@ public func aether_mac_display_info(_ index: UInt32, _ w: UnsafeMutablePointer<U
 
 // MARK: encoder
 
+/// VideoToolbox takes it by name; its headers have no constant for it.
+private let hevc444 = "HEVC_Main444_AutoLevel" as CFString
+
+/// This Mac's encoder has 4:4:4 (Apple silicon).
+@_cdecl("aether_mac_full_chroma")
+public func aether_mac_full_chroma() -> Bool {
+    var s: VTCompressionSession?
+    let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
+    guard VTCompressionSessionCreate(allocator: nil, width: 1920, height: 1080, codecType: kCMVideoCodecType_HEVC,
+                                     encoderSpecification: spec, imageBufferAttributes: nil, compressedDataAllocator: nil,
+                                     outputCallback: nil, refcon: nil, compressionSessionOut: &s) == noErr, let s else { return false }
+    defer { VTCompressionSessionInvalidate(s) }
+    return VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: hevc444) == noErr
+}
+
+/// ScreenCaptureKit has no 8-bit 4:4:4, and the encoder takes five times as long over anything else:
+/// its pictures are converted here, by the media engine (3 ms for an iPad's 2752×2064).
+final class ChromaConverter {
+    private let transfer: VTPixelTransferSession
+    private let pool: CVPixelBufferPool
+
+    init?(width: Int, height: Int) {
+        var t: VTPixelTransferSession?
+        var p: CVPixelBufferPool?
+        let attrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+                                      kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
+                                      kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any]]
+        guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &t) == noErr, let t,
+              CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &p) == kCVReturnSuccess, let p else { return nil }
+        VTSessionSetProperty(t, key: kVTPixelTransferPropertyKey_RealTime, value: kCFBooleanTrue)
+        // Only the matrix: the picture's sRGB stays as it is, as with 4:2:0.
+        VTSessionSetProperty(t, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        transfer = t
+        pool = p
+    }
+
+    func convert(_ picture: CVPixelBuffer) -> CVPixelBuffer? {
+        var out: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let out,
+              VTPixelTransferSessionTransferImage(transfer, from: picture, to: out) == noErr else { return nil }
+        return out
+    }
+}
+
 final class Encoder: @unchecked Sendable {
     private var session: VTCompressionSession?
     private let ctx: UnsafeMutableRawPointer?
     private let onFrame: FrameCallback
     private var bitrate: UInt64
     let lowLatency: Bool
+    /// 4:4:4 as asked: colour as sharp as brightness. False when this Mac's encoder has none.
+    let fullChroma: Bool
 
-    init(width: Int, height: Int, fps: Int, bitrate: UInt64, ctx: UnsafeMutableRawPointer?, onFrame: @escaping FrameCallback) throws {
+    init(width: Int, height: Int, fps: Int, bitrate: UInt64, fullChroma: Bool, ctx: UnsafeMutableRawPointer?, onFrame: @escaping FrameCallback) throws {
         self.ctx = ctx
         self.onFrame = onFrame
         self.bitrate = bitrate
@@ -159,6 +206,7 @@ final class Encoder: @unchecked Sendable {
         guard status == noErr, let s else { throw NSError(domain: "VideoToolbox", code: Int(status)) }
         lowLatency = low
         session = s
+        self.fullChroma = fullChroma && VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: hevc444) == noErr
         func set(_ k: CFString, _ v: Any) { VTSessionSetProperty(s, key: k, value: v as CFTypeRef) }
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue!)
         set(kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanFalse!)
@@ -166,7 +214,7 @@ final class Encoder: @unchecked Sendable {
         // Fine Retina text needs the encoder's full quality; AETHER_SPEED=1 trades it for speed.
         let speed = ProcessInfo.processInfo.environment["AETHER_SPEED"] != nil
         set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, speed ? kCFBooleanTrue! : kCFBooleanFalse!)
-        set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel)
+        if !self.fullChroma { set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel) }
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
         set(kVTCompressionPropertyKey_MaxFrameDelayCount, 0 as CFNumber)
         // Keyframes only when asked for (loss recovery, a new client): an infinite GOP, as on AMF.
@@ -253,6 +301,8 @@ final class Encoder: @unchecked Sendable {
 
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let encoder: Encoder
+    /// Only for 4:4:4.
+    let converter: ChromaConverter?
     let videoQueue = DispatchQueue(label: "aether.capture", qos: .userInteractive)
     let audioQueue = DispatchQueue(label: "aether.audio", qos: .userInteractive)
     var stream: SCStream?
@@ -273,8 +323,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     private var isDead = false
     var died: Bool { dead.withLock { isDead } }
 
-    init(encoder: Encoder, fps: Int, idleRefreshMs: UInt64) {
+    init(encoder: Encoder, converter: ChromaConverter?, fps: Int, idleRefreshMs: UInt64) {
         self.encoder = encoder
+        self.converter = converter
         self.fps = fps
         self.idleRefreshMs = idleRefreshMs
     }
@@ -298,7 +349,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         // Only complete frames carry an image (idle / blank / suspended ones don't).
         guard let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
-              let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+              var pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
         let captureUs = pts.isValid ? UInt64(pts.seconds * 1_000_000) : nowUs()
         if timingDebug {
@@ -307,6 +358,10 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
                 let now = nowUs()
                 FileHandle.standardError.write("timing: frame arrived \(Int64(now) - Int64(captureUs)) us after its timestamp\n".data(using: .utf8)!)
             }
+        }
+        if let converter {
+            guard let p = converter.convert(pixels) else { return }
+            pixels = p
         }
         last = pixels
         send(pixels, pts: pts, captureUs: captureUs)
@@ -404,7 +459,7 @@ func blocking<T>(_ f: @escaping @Sendable () async throws -> T) throws -> T {
 /// Returns 0, or -1 with a message in `err`.
 @_cdecl("aether_mac_capture_start")
 public func aether_mac_capture_start(_ index: UInt32, _ width: UInt32, _ height: UInt32, _ fps: UInt32, _ bitrate: UInt64,
-                                     _ idleRefreshMs: UInt64, _ showCursor: Bool,
+                                     _ idleRefreshMs: UInt64, _ showCursor: Bool, _ fullChroma: Bool,
                                      _ ctx: UnsafeMutableRawPointer?, _ onFrame: FrameCallback,
                                      _ audioCtx: UnsafeMutableRawPointer?, _ onAudio: AudioCallback?,
                                      _ err: UnsafeMutablePointer<CChar>?, _ errLen: Int) -> Int32 {
@@ -431,8 +486,10 @@ public func aether_mac_capture_start(_ index: UInt32, _ width: UInt32, _ height:
             throw NSError(domain: "Aether", code: 2, userInfo: [NSLocalizedDescriptionKey: "display not shareable"])
         }
         let w = Int(width) & ~1, h = Int(height) & ~1
-        let encoder = try Encoder(width: w, height: h, fps: Int(fps), bitrate: bitrate, ctx: ctx, onFrame: onFrame)
-        let cap = Capture(encoder: encoder, fps: Int(fps), idleRefreshMs: idleRefreshMs)
+        let converter = fullChroma ? ChromaConverter(width: w, height: h) : nil
+        let encoder = try Encoder(width: w, height: h, fps: Int(fps), bitrate: bitrate, fullChroma: converter != nil, ctx: ctx, onFrame: onFrame)
+        let full = encoder.fullChroma
+        let cap = Capture(encoder: encoder, converter: full ? converter : nil, fps: Int(fps), idleRefreshMs: idleRefreshMs)
         cap.audioCtx = audioCtx
         cap.onAudio = onAudio
 
@@ -441,7 +498,8 @@ public func aether_mac_capture_start(_ index: UInt32, _ width: UInt32, _ height:
         cfg.height = h
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(fps, 30)))
         cfg.queueDepth = 4                        // shallow: never more than a frame or two behind
-        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange   // NV12, straight into the encoder
+        // NV12 goes straight into the encoder; 4:4:4 is made from the full colours.
+        cfg.pixelFormat = full ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         cfg.colorSpaceName = CGColorSpace.sRGB
         cfg.showsCursor = showCursor
@@ -463,7 +521,7 @@ public func aether_mac_capture_start(_ index: UInt32, _ width: UInt32, _ height:
         cap.config = cfg
         cap.startIdleRefresh()
         current = cap
-        FileHandle.standardError.write("capture: \(w)×\(h) @ \(fps) Hz, HEVC \(encoder.lowLatency ? "low-latency" : "standard") rate control\n".data(using: .utf8)!)
+        FileHandle.standardError.write("capture: \(w)×\(h) @ \(fps) Hz, HEVC\(full ? " 4:4:4" : "") \(encoder.lowLatency ? "low-latency" : "standard") rate control\n".data(using: .utf8)!)
         return 0
     } catch {
         holdDisplayAwake(false)

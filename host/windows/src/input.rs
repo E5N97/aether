@@ -6,6 +6,7 @@
 //! high-resolution wheel deltas are passed through. Everything held is released on drop.
 
 use aether_host_core::pen::{self, Sample, Step, Tracker};
+use aether_host_core::touch;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -46,6 +47,12 @@ pub struct Injector {
     pen_refused: Option<Instant>,
     /// Windows took no pen: this stroke is made with the mouse.
     pen_is_mouse: bool,
+    touch: Option<crate::touch::Device>,
+    fingers: touch::Tracker,
+    touch_sent: Option<Instant>,
+    /// Windows takes no fingers here (or refused to, a moment ago): the first one is the mouse.
+    touch_is_mouse: bool,
+    touch_refused: Option<Instant>,
     pads: Option<crate::pads::Pads>,
     rumble: Option<crate::pads::Rumble>,
 }
@@ -190,13 +197,14 @@ impl InputThread {
                 let mut checked = std::time::Instant::now();
                 let mut placed = std::time::Instant::now();
                 loop {
-                    let wait = if inj.pen_steps.near() { 20 } else { 250 };
+                    let wait = if inj.pen_steps.near() || inj.fingers.touching() { 20 } else { 250 };
                     match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
                         Ok(f) => f(&mut inj),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                     inj.pen_tick();
+                    inj.touch_tick();
                     // The streamed display moved or changed its mode: aim where it is now.
                     if placed.elapsed() >= std::time::Duration::from_secs(1) {
                         placed = std::time::Instant::now();
@@ -465,6 +473,89 @@ impl Injector {
         self.pen.as_ref().is_some_and(|d| d.send(step, s, at).is_ok())
     }
 
+    /// A finger on the device's glass, as one on a touch screen.
+    pub fn touch(&mut self, t: &touch::Message) {
+        let report = self.fingers.event(t);
+        self.touch_report(report);
+    }
+
+    /// Windows lets go of fingers it hears nothing of for a while, even ones that are held still.
+    pub(crate) fn touch_tick(&mut self) {
+        if self.fingers.touching() && !self.touch_is_mouse && self.touch_sent.is_some_and(|t| t.elapsed() > Duration::from_millis(40)) {
+            let report = self.fingers.report();
+            self.touch_report(report);
+        }
+    }
+
+    fn touch_report(&mut self, fingers: Vec<touch::Contact>) {
+        if fingers.is_empty() {
+            return;
+        }
+        self.touch_sent = Some(Instant::now());
+        // Windows has no way to take a finger back: lifting one is a tap, whatever it is told. So the
+        // whole touch screen goes, and with it every finger; the next touch gets a new one.
+        if !self.touch_is_mouse && fingers.iter().any(|f| f.step == touch::Step::Cancel) {
+            self.touch = None;
+            self.fingers = touch::Tracker::default();
+            return;
+        }
+        if !self.touch_is_mouse {
+            if self.touch_try(&fingers) {
+                return;
+            }
+            // Another desktop (a UAC prompt, the lock screen): a new touch screen there. It only
+            // knows fingers that go down on it.
+            self.touch = None;
+            if let Ok(Some(name)) = crate::desktop::follow_input_desktop() {
+                eprintln!("input: now on the {name} desktop");
+            }
+            let fresh = fingers.len() == 1 && fingers[0].step == touch::Step::Down;
+            if fresh && self.touch_try(&fingers) {
+                return;
+            }
+            if !fresh {
+                self.fingers = touch::Tracker::default();
+                return;
+            }
+            self.touch_is_mouse = true;
+        }
+        if let Some(f) = fingers.iter().find(|f| f.slot == 0) {
+            match f.step {
+                touch::Step::Down => {
+                    self.move_abs(f.x, f.y);
+                    self.button(0, true);
+                }
+                touch::Step::Move => self.move_abs(f.x, f.y),
+                touch::Step::Up | touch::Step::Cancel => self.button(0, false),
+            }
+        }
+        // The next touch tries the touch screen again.
+        self.touch_is_mouse = self.fingers.touching();
+    }
+
+    fn touch_try(&mut self, fingers: &[touch::Contact]) -> bool {
+        let Some(r) = self.rect else { return false };
+        if self.touch.is_none() {
+            if self.touch_refused.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                return false;
+            }
+            match crate::touch::Device::new() {
+                Ok(d) => self.touch = Some(d),
+                Err(e) => {
+                    eprintln!("input: no touch screen: {e}");
+                    self.touch_refused = Some(Instant::now());
+                    return false;
+                }
+            }
+        }
+        let at = |c: &touch::Contact| windows::Win32::Foundation::POINT {
+            x: r.x + (c.x * (r.width - 1) as f32).round() as i32,
+            y: r.y + (c.y * (r.height - 1) as f32).round() as i32,
+        };
+        let placed: Vec<_> = fingers.iter().map(|c| (*c, at(c))).collect();
+        self.touch.as_ref().is_some_and(|d| d.send(&placed).is_ok())
+    }
+
     /// Who to tell when a game shakes a controller.
     pub fn on_rumble(&mut self, f: impl Fn(u32, f32, f32) + Send + Sync + 'static) {
         self.rumble = Some(std::sync::Arc::new(f));
@@ -573,6 +664,8 @@ impl Injector {
         for (step, s) in self.pen_steps.lift() {
             self.pen_step(step, &s);
         }
+        let fingers = self.fingers.lift();
+        self.touch_report(fingers);
         self.pads = None;
         for k in self.keys.clone() {
             self.key(k, false);

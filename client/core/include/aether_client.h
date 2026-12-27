@@ -47,7 +47,7 @@ enum {
     AETHER_EVENT_PAIRING = 6,    // text: pairing code "123 456"; the PC is asking someone to approve this device
     AETHER_EVENT_HOST_CHANGED = 7, // text: fingerprint the host presented, not the pinned one (final event)
     AETHER_EVENT_WINDOWS_CURSOR = 8, // text: "1" while Windows paints the cursor into the video (window drag), "0" after
-    AETHER_EVENT_TEXT_FOCUS = 10,      // answer to aether_ask_text_focus: "1" a text field has the focus
+    AETHER_EVENT_TEXT_FOCUS = 10,      // "editable caret_only secure[ x y width height]": what has the focus, and its caret (0..1 of the stream)
     // Files were copied on the computer. text: the offer's number, then a line per file:
     // "size<tab>modified (Unix seconds)<tab>name". Fetch them with aether_files_fetch.
     AETHER_EVENT_FILES_OFFER = 12,
@@ -66,6 +66,7 @@ typedef struct AetherOptions {
     uint32_t refresh_hz;
     bool virtual_display;   // host creates a display at width x height @ refresh_hz
     bool only_display;      // host turns its physical monitors off while streaming
+    bool full_chroma;       // 4:4:4 colour from hosts whose info has "full_chroma": true; this device decodes it
     const char *host_pin;   // host fingerprint saved at pairing (64 hex chars), NULL if not paired yet
 } AetherOptions;
 
@@ -137,6 +138,8 @@ void aether_send_secure_attention(AetherSession *session);
 // After a tap: is a text field focused now? Only for hosts whose info has "text_focus": true (older
 // ones close the session on it).
 void aether_ask_text_focus(AetherSession *session);
+// While typing: where is the caret now? Only for hosts whose info has "caret": true.
+void aether_ask_caret(AetherSession *session);
 
 // Input. Keys are USB HID usages (page 0x07); modifiers: shift 1, ctrl 2, alt 4, cmd 8, caps 16.
 void aether_send_key(AetherSession *session, uint32_t hid_usage, bool down, uint32_t modifiers);
@@ -150,6 +153,8 @@ void aether_send_scroll_momentum(AetherSession *session, float dx, float dy);   
 // A pencil sample (hosts whose info says "pen"). phase: 0 begin, 1 move, 2 end, 3 cancel; angles in radians.
 void aether_send_pencil(AetherSession *session, int32_t phase, bool hovering, float x, float y, float pressure,
                         float altitude, float azimuth, float roll, float hover_z);
+// A finger as on a touch screen (hosts whose info has "touch"). id: the same while it is down; phase as above.
+void aether_send_touch(AetherSession *session, uint32_t id, int32_t phase, float x, float y);
 // A controller's whole state (hosts whose info has "gamepads"): XInput's button bits, sticks -1..1, triggers 0..1.
 void aether_send_gamepad(AetherSession *session, uint32_t index, uint32_t buttons, float lx, float ly, float rx, float ry,
                          float lt, float rt, bool gone);

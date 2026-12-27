@@ -11,6 +11,8 @@ pub mod pads;
 pub mod pen;
 pub mod sender;
 pub mod stats;
+pub mod text_focus;
+pub mod touch;
 pub mod transport;
 pub mod video_out;
 

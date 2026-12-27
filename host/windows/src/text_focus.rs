@@ -1,5 +1,6 @@
-//! Does the thing with keyboard focus accept typed text? Asked after a tap from an iPhone or
-//! iPad, to decide whether to bring up the on-screen keyboard.
+//! Does the thing with keyboard focus accept typed text, and where is its caret? Asked after a tap
+//! from an iPhone or iPad, to decide whether to bring up the on-screen keyboard, and while typing,
+//! so the picture can follow.
 //!
 //! Two sources, cheap one first: the Win32 caret of the foreground thread, then UI Automation's
 //! focused element (browsers, Electron, WinUI and most modern apps have no Win32 caret).
@@ -16,29 +17,37 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::core::Interface;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use aether_host_core::text_focus::on_display;
+pub use aether_host_core::text_focus::Focus;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GUITHREADINFO, GUI_CARETBLINKING, GWL_STYLE,
 };
 
 use crate::desktop;
+use crate::input::Rect;
 
 /// Longest a single UI Automation call may wait for the app that has the focus.
 const UIA_TIMEOUT_MS: u32 = 250;
-/// Longest `editable` blocks, whatever the worker is doing.
+/// Longest `look` blocks, whatever the worker is doing.
 const ANSWER_WITHIN: Duration = Duration::from_millis(400);
 /// Edit control style: read-only (same bit for Edit and RichEdit).
 const ES_READONLY: u32 = 0x0800;
+/// Edit control style: shows dots.
+const ES_PASSWORD: u32 = 0x0020;
 
-/// Does the element with keyboard focus accept typed text? Blocking; false when unknown.
-pub fn editable() -> bool {
+/// What has the keyboard focus, and where its caret is on the display `on`. Blocking; nothing when unknown.
+pub fn look(on: Option<Rect>) -> Focus {
     static WORKER: Mutex<Option<SyncSender<Request>>> = Mutex::new(None);
 
     let (reply, answer) = sync_channel(1);
-    let mut request = Request { reply, asked: Instant::now() };
+    let mut request = Request { on, reply, asked: Instant::now() };
     {
         let mut worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner);
         // Twice: the worker ends itself when it cannot follow a desktop switch.
@@ -46,10 +55,10 @@ pub fn editable() -> bool {
             if worker.is_none() {
                 *worker = spawn_worker();
             }
-            let Some(tx) = worker.as_ref() else { return false };
+            let Some(tx) = worker.as_ref() else { return Focus::default() };
             match tx.try_send(request) {
                 Ok(()) => break,
-                Err(TrySendError::Full(_)) => return false, // still stuck on earlier questions
+                Err(TrySendError::Full(_)) => return Focus::default(), // still stuck on earlier questions
                 Err(TrySendError::Disconnected(r)) => {
                     request = r;
                     *worker = None;
@@ -58,11 +67,12 @@ pub fn editable() -> bool {
         }
     }
     // If neither attempt was delivered the reply sender is gone and this returns at once.
-    answer.recv_timeout(ANSWER_WITHIN).unwrap_or(false)
+    answer.recv_timeout(ANSWER_WITHIN).unwrap_or_default()
 }
 
 struct Request {
-    reply: SyncSender<bool>,
+    on: Option<Rect>,
+    reply: SyncSender<Focus>,
     asked: Instant,
 }
 
@@ -86,17 +96,27 @@ fn work(requests: Receiver<Request>) {
             // The secure desktop is up and we are not SYSTEM, or this thread cannot move. A new
             // thread gets a clean try next time.
             Err(_) => {
-                let _ = r.reply.send(false);
+                let _ = r.reply.send(Focus::default());
                 return;
             }
         }
-        let yes = win32_focus().is_some_and(|w| w.accepts_text()) || {
+        let place = |c: RECT| r.on.and_then(|d| on_display((c.left, c.top, c.right, c.bottom), (d.x, d.y, d.width, d.height)));
+        let mut focus = Focus::default();
+        if let Some(w) = win32_focus().filter(|w| w.accepts_text()) {
+            focus = Focus { editable: true, secure: w.is_password(), caret: w.caret.and_then(place) };
+        }
+        // Terminals and the like say that they take text, but not where.
+        if !focus.editable || focus.caret.is_none() {
             if uia.is_none() {
                 uia = Uia::new().ok();
             }
-            uia.as_ref().and_then(|u| u.focused().ok()).is_some_and(|e| e.accepts_text())
-        };
-        let _ = r.reply.send(yes);
+            if let Some((u, (e, el))) = uia.as_ref().and_then(|u| Some((u, u.focused().ok()?))) {
+                if focus.editable || e.accepts_text() {
+                    focus = Focus { editable: true, secure: focus.secure || e.password, caret: u.caret(&el).and_then(place) };
+                }
+            }
+        }
+        let _ = r.reply.send(focus);
     }
 }
 
@@ -125,9 +145,15 @@ struct Win32Focus {
     focus_class: String,
     focus_style: u32,
     caret_visible: bool,
+    /// In pixels of the desktop.
+    caret: Option<RECT>,
 }
 
 impl Win32Focus {
+    fn is_password(&self) -> bool {
+        self.focus_class.to_ascii_lowercase().contains("edit") && self.focus_style & ES_PASSWORD != 0
+    }
+
     /// True is certain; false only means "ask UI Automation".
     fn accepts_text(&self) -> bool {
         // Terminals whose whole window is the text area. (Windows Terminal has tabs and settings
@@ -148,6 +174,7 @@ impl Win32Focus {
 struct Element {
     control_type: UIA_CONTROLTYPE_ID,
     enabled: bool,
+    password: bool,
     class: String,
     framework: String,
     has_text: bool,
@@ -218,12 +245,31 @@ fn win32_focus() -> Option<Win32Focus> {
     unsafe {
         let mut g = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         GetGUIThreadInfo(0, &mut g).ok()?; // 0: the foreground thread
+        let caret_visible = !g.hwndCaret.is_invalid() && g.flags.0 & GUI_CARETBLINKING.0 != 0;
         Some(Win32Focus {
+            caret: if caret_visible { on_desktop(g.hwndCaret, g.rcCaret) } else { None },
             foreground_class: class_of(GetForegroundWindow()),
             focus_class: class_of(g.hwndFocus),
             focus_style: if g.hwndFocus.is_invalid() { 0 } else { GetWindowLongW(g.hwndFocus, GWL_STYLE) as u32 },
-            caret_visible: !g.hwndCaret.is_invalid() && g.flags.0 & GUI_CARETBLINKING.0 != 0,
+            caret_visible,
         })
+    }
+}
+
+/// `r` in `w`'s own coordinates, as pixels of the desktop.
+fn on_desktop(w: HWND, r: RECT) -> Option<RECT> {
+    let mut p = POINT::default();
+    unsafe {
+        if !ClientToScreen(w, &mut p).as_bool() {
+            return None;
+        }
+        // An app that Windows enlarges counts in its own, smaller pixels.
+        let (own, mut real, mut y) = (GetDpiForWindow(w).max(1), 0, 0);
+        if GetDpiForMonitor(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut real, &mut y).is_err() || real < own {
+            real = own;
+        }
+        let k = |v: i32| (v as i64 * real as i64 / own as i64) as i32;
+        Some(RECT { left: p.x + k(r.left), top: p.y + k(r.top), right: p.x + k(r.right), bottom: p.y + k(r.bottom) })
     }
 }
 
@@ -249,6 +295,7 @@ impl Uia {
             for p in [
                 UIA_ControlTypePropertyId,
                 UIA_IsEnabledPropertyId,
+                UIA_IsPasswordPropertyId,
                 UIA_ClassNamePropertyId,
                 UIA_FrameworkIdPropertyId,
                 UIA_IsTextPatternAvailablePropertyId,
@@ -261,13 +308,14 @@ impl Uia {
         }
     }
 
-    fn focused(&self) -> windows::core::Result<Element> {
+    fn focused(&self) -> windows::core::Result<(Element, IUIAutomationElement)> {
         unsafe {
             let e = self.automation.GetFocusedElementBuildCache(&self.wanted)?;
             let flag = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| as_bool(&v));
             let mut facts = Element {
                 control_type: e.CachedControlType()?,
                 enabled: e.CachedIsEnabled()?.as_bool(),
+                password: flag(UIA_IsPasswordPropertyId) == Some(true),
                 class: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 framework: e.CachedFrameworkId().map(|s| s.to_string()).unwrap_or_default(),
                 has_text: flag(UIA_IsTextPatternAvailablePropertyId) == Some(true),
@@ -280,9 +328,44 @@ impl Uia {
             if facts.needs_text_check() {
                 facts.text_read_only = text_read_only(&e);
             }
-            Ok(facts)
+            Ok((facts, e))
         }
     }
+
+    /// Where the caret is, in pixels of the desktop; a one-line field whose app doesn't say, whole.
+    fn caret(&self, e: &IUIAutomationElement) -> Option<RECT> {
+        unsafe {
+            let field = || e.CurrentBoundingRectangle().ok().filter(|r| (1..=100).contains(&(r.bottom - r.top)));
+            let Some(range) = caret_range(e) else { return field() };
+            if let Some(r) = self.last_rect(&range) {
+                return Some(RECT { left: r.right, ..r }); // the end of what is selected
+            }
+            // A bare caret has no area: the character it stands at has.
+            range.ExpandToEnclosingUnit(TextUnit_Character).ok()?;
+            self.last_rect(&range).map(|r| RECT { right: r.left, ..r }).or_else(field)
+        }
+    }
+
+    unsafe fn last_rect(&self, range: &IUIAutomationTextRange) -> Option<RECT> {
+        let array = range.GetBoundingRectangles().ok().filter(|a| !a.is_null())?;
+        let mut rects = std::ptr::null_mut();
+        let n = self.automation.SafeArrayToRectNativeArray(array, &mut rects).unwrap_or(0);
+        let last = (n > 0 && !rects.is_null()).then(|| *rects.add(n as usize - 1)).filter(|r| r.bottom > r.top);
+        CoTaskMemFree(Some(rects as *const _));
+        let _ = SafeArrayDestroy(array);
+        last
+    }
+}
+
+unsafe fn caret_range(e: &IUIAutomationElement) -> Option<IUIAutomationTextRange> {
+    if let Ok(text) = e.GetCurrentPattern(UIA_TextPattern2Id).and_then(|p| p.cast::<IUIAutomationTextPattern2>()) {
+        let mut active = windows::core::BOOL::default();
+        if let Ok(r) = text.GetCaretRange(&mut active) {
+            return Some(r);
+        }
+    }
+    let text: IUIAutomationTextPattern = e.GetCurrentPattern(UIA_TextPatternId).ok()?.cast().ok()?;
+    text.GetSelection().and_then(|s| s.GetElement(0)).ok()
 }
 
 /// Is the text at the caret (or, without one, the whole text) read-only?
@@ -398,8 +481,9 @@ mod tests {
     fn show_current_focus() {
         for i in 1..=3 {
             let t = Instant::now();
-            let yes = editable();
-            println!("editable() call {i}: {yes} in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+            let on = crate::display::list().ok().and_then(|l| l.into_iter().find(|d| (d.x, d.y) == (0, 0)));
+            let f = look(on.map(|d| Rect { x: d.x, y: d.y, width: d.width as i32, height: d.height as i32 }));
+            println!("look() call {i}: {f:?} in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         }
         std::thread::spawn(|| {
             let _com = Com::init();
@@ -413,7 +497,7 @@ mod tests {
             let Ok(uia) = uia else { return println!("  failed: {:?}", uia.err()) };
             let t = Instant::now();
             let e = uia.focused();
-            println!("{e:#?}\n  in {:.1} ms, accepts: {:?}", t.elapsed().as_secs_f64() * 1e3, e.as_ref().map(|e| e.accepts_text()));
+            println!("{:#?}\n  in {:.1} ms, accepts: {:?}", e.as_ref().map(|e| &e.0), t.elapsed().as_secs_f64() * 1e3, e.as_ref().map(|e| e.0.accepts_text()));
         })
         .join()
         .unwrap();

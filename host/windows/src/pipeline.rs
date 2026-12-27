@@ -24,6 +24,8 @@ pub struct PipelineConfig {
     pub idle_refresh_ms: u64,
     /// Pin the media threads (see [`first_l3_mask`] for which CPUs).
     pub pin_ccd0: bool,
+    /// 4:4:4 colour: not on AMD's encoder, which has none for HEVC.
+    pub full_chroma: bool,
 }
 
 /// The CPUs the media threads are pinned to.

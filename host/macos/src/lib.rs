@@ -20,7 +20,7 @@ mod ffi {
         pub fn aether_mac_display_peek(i: u32, w: *mut u32, h: *mut u32, hz: *mut u32, id: *mut u32) -> bool;
         pub fn aether_mac_display_info(i: u32, w: *mut u32, h: *mut u32, hz: *mut u32, id: *mut u32) -> bool;
         #[allow(clippy::too_many_arguments)]
-        pub fn aether_mac_capture_start(index: u32, w: u32, h: u32, fps: u32, bitrate: u64, idle_ms: u64, cursor: bool,
+        pub fn aether_mac_capture_start(index: u32, w: u32, h: u32, fps: u32, bitrate: u64, idle_ms: u64, cursor: bool, full_chroma: bool,
                                         ctx: *mut c_void, on_frame: FrameCb, actx: *mut c_void, on_audio: Option<AudioCb>,
                                         err: *mut c_char, err_len: isize) -> i32;
         pub fn aether_mac_capture_stop();
@@ -40,7 +40,8 @@ mod ffi {
         pub fn aether_mac_text(utf8: *const c_char);
         pub fn aether_mac_release_all();
         pub fn aether_mac_input_allowed() -> bool;
-        pub fn aether_mac_text_editable() -> bool;
+        pub fn aether_mac_text_focus(secure: *mut bool, caret: *mut f32) -> bool;
+        pub fn aether_mac_full_chroma() -> bool;
         pub fn aether_mac_vd_create(w: u32, h: u32, hz: u32, only: bool, err: *mut c_char, err_len: isize) -> u32;
         pub fn aether_mac_vd_destroy();
         pub fn aether_mac_announce(name: *const c_char, port: u16, addresses: *const c_char);
@@ -184,6 +185,8 @@ pub mod pipeline {
         pub bitrate_bps: u64,
         pub idle_refresh_ms: u64,
         pub pin_ccd0: bool,
+        /// 4:4:4 colour, where the encoder has it.
+        pub full_chroma: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -231,6 +234,12 @@ pub mod pipeline {
         }
     }
 
+    /// This Mac's encoder has 4:4:4 (Apple silicon).
+    pub fn full_chroma() -> bool {
+        static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CAN.get_or_init(|| unsafe { ffi::aether_mac_full_chroma() })
+    }
+
     impl Pipeline {
         pub fn start(cfg: PipelineConfig, sink: FrameSink) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
             let displays = display::list()?;
@@ -249,7 +258,7 @@ pub mod pipeline {
             let idle = std::env::var("AETHER_IDLE_MS").ok().and_then(|v| v.parse().ok())
                 .unwrap_or(if cfg.idle_refresh_ms == 0 { 50 } else { cfg.idle_refresh_ms });
             let r = unsafe {
-                ffi::aether_mac_capture_start(cfg.display as u32, info.width, info.height, info.fps, cfg.bitrate_bps, idle, false,
+                ffi::aether_mac_capture_start(cfg.display as u32, info.width, info.height, info.fps, cfg.bitrate_bps, idle, false, cfg.full_chroma,
                                               sink as *mut c_void, on_frame, std::ptr::null_mut(), Some(super::audio::on_audio),
                                               err.as_mut_ptr(), err.len() as isize)
             };
@@ -498,6 +507,8 @@ pub mod input {
         }
         pub fn on_rumble(&mut self, _: impl Fn(u32, f32, f32) + Send + Sync + 'static) {}
         pub fn gamepad(&mut self, _: aether_host_core::pads::Message) {}
+        /// macOS has no touch screens.
+        pub fn touch(&mut self, _: &aether_host_core::touch::Message) {}
         pub fn take_top_edge(&mut self) -> bool {
             false
         }
@@ -576,9 +587,14 @@ pub mod input {
 }
 
 pub mod text_focus {
-    /// Does the element with keyboard focus accept typed text? Blocking; false when unknown.
-    pub fn editable() -> bool {
-        unsafe { super::ffi::aether_mac_text_editable() }
+    pub use aether_host_core::text_focus::Focus;
+
+    /// What has the keyboard focus. Blocking; nothing when unknown. The Mac knows by itself which
+    /// display is streamed.
+    pub fn look(_: Option<super::input::Rect>) -> Focus {
+        let (mut secure, mut c) = (false, [0f32; 4]);
+        let editable = unsafe { super::ffi::aether_mac_text_focus(&mut secure, c.as_mut_ptr()) };
+        Focus { editable, secure, caret: (editable && c[3] > 0.0).then_some(c) }
     }
 }
 
@@ -955,6 +971,12 @@ pub mod network {
     pub fn public(_lan: &[String]) -> Vec<String> {
         Vec::new()
     }
+}
+
+pub mod wake {
+    /// Turning the screen on and lifting the lock screen's picture are for Windows.
+    pub fn screen() {}
+    pub fn show_sign_in() {}
 }
 
 pub mod desktop {

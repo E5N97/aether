@@ -20,6 +20,7 @@ pub mod pen;
 pub mod service;
 pub mod sys;
 pub mod text_focus;
+pub mod touch;
 pub mod display;
 pub mod pipeline;
 pub mod tray;
@@ -29,6 +30,7 @@ pub mod network;
 pub mod resize_snap;
 pub mod vdd;
 pub mod vdd_setup;
+pub mod wake;
 pub mod edid;
 pub mod cursor;
 

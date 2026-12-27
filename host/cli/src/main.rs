@@ -24,7 +24,7 @@ pub(crate) use aether_host_windows as host_platform;
 #[cfg(target_os = "macos")]
 pub(crate) use aether_host_macos as host_platform;
 use host_platform::config::{auto_bitrate_mbps, Config};
-use host_platform::{clock, display, input, pairing, paths, service, tray, vdd, Pipeline, PipelineConfig};
+use host_platform::{clock, display, input, pairing, paths, service, tray, vdd, wake, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
 use aether_client::LossSim;
 use aether_protocol::Codec;
@@ -274,7 +274,7 @@ enum ServiceCmd {
 }
 
 fn pipeline_cfg(e: EncodeArgs, bitrate_mbps: u64) -> PipelineConfig {
-    PipelineConfig { display: e.display, codec: e.codec.amf(), bitrate_bps: bitrate_mbps * 1_000_000, idle_refresh_ms: 0, pin_ccd0: !e.no_pin }
+    PipelineConfig { display: e.display, codec: e.codec.amf(), bitrate_bps: bitrate_mbps * 1_000_000, idle_refresh_ms: 0, pin_ccd0: !e.no_pin, full_chroma: false }
 }
 
 fn to_core(f: host_platform::EncodedFrame, codec: Codec) -> EncodedFrame {
@@ -429,7 +429,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             if let Some(v) = virtual_display {
                 let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
                 let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
-                mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only };
+                mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only, ..mode };
             }
             recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, (test_input, test_pen), audio_out, test_clipboard, send, fetch)
         }
@@ -1069,6 +1069,10 @@ async fn session(
     let (enc, fec, fec_min) = (host.enc, host.fec, host.fec_min);
     let mut cfg = pipeline_cfg(enc, 0);
     cfg.display = start.selected_display as usize;
+    cfg.full_chroma = start.full_chroma && full_chroma();
+
+    // First, so the lock screen is awake when its display changes: asleep, it stays blank.
+    tokio::task::spawn_blocking(wake::screen).await?;
 
     // A display of the device's own size and refresh rate, so Windows lays out for it 1:1.
     let mut virtual_display = None;
@@ -1111,6 +1115,8 @@ async fn session(
             // about) at the base rate starves the encoder: the cursor leaves a faint trail.
             let lan = !aether_host_core::addrs::is_tailscale(&conn.remote_address().ip().to_canonical());
             let base = auto_bitrate_mbps(w, h, hz) as u64;
+            // Colour at full size is more to say.
+            let base = if cfg.full_chroma { base * 5 / 4 } else { base };
             (if lan { (base * 2).min(250) } else { base }, true)
         }
     };
@@ -1140,6 +1146,9 @@ async fn session(
         }
     };
 
+    // Only now: with the sign-in box up, a new display would have had to wait for it to go.
+    tokio::task::spawn_blocking(wake::show_sign_in);
+
     let vc = pb::VideoConfig {
         codec: enc.codec.pb() as i32,
         width: pipeline.info.width,
@@ -1149,10 +1158,11 @@ async fn session(
         hdr: false,
         fec_percent: fec as u32,
         stream_id: 1,
+        full_chroma: cfg.full_chroma,
     };
     println!(
-        "  streaming {} {}x{} @ {} fps, {} Mbit/s{}, FEC {}%",
-        enc.codec.name(), vc.width, vc.height, vc.fps, bitrate, if bitrate_auto { " (auto-negotiated)" } else { "" }, fec
+        "  streaming {}{} {}x{} @ {} fps, {} Mbit/s{}, FEC {}%",
+        enc.codec.name(), if vc.full_chroma { " 4:4:4" } else { "" }, vc.width, vc.height, vc.fps, bitrate, if bitrate_auto { " (auto-negotiated)" } else { "" }, fec
     );
     host.tray.set_status(tray::Status::Streaming {
         client: name.to_string(),
@@ -1262,6 +1272,7 @@ async fn session(
         let mut last_host_draws = None;
         // The newest text-focus question; older ones still being worked on give up.
         let focus_asked = Arc::new(AtomicU64::new(0));
+        let caret_asked = Arc::new(AtomicU64::new(0));
         loop {
             match ctl::read(&mut recv).await {
                 Ok(Msg::KeyframeRequest(r)) => {
@@ -1286,6 +1297,17 @@ async fn session(
                         }
                     }
                 }
+                Ok(Msg::TextFocus(t)) if t.caret_only => {
+                    let (asked, out) = (caret_asked.clone(), edge_out.clone());
+                    let mine = asked.fetch_add(1, Ordering::AcqRel) + 1;
+                    tokio::task::spawn_blocking(move || {
+                        // The app is still at work on the key that made the device ask.
+                        std::thread::sleep(Duration::from_millis(60));
+                        if asked.load(Ordering::Acquire) == mine {
+                            let _ = out.send(Msg::TextFocus(focus_message(host_platform::text_focus::look(rect), true)));
+                        }
+                    });
+                }
                 Ok(Msg::TextFocus(_)) => {
                     let (asked, out) = (focus_asked.clone(), edge_out.clone());
                     let mine = asked.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1297,12 +1319,13 @@ async fn session(
                             if asked.load(Ordering::Acquire) != mine {
                                 return;
                             }
-                            if host_platform::text_focus::editable() {
-                                let _ = out.send(Msg::TextFocus(pb::TextFocus { editable: true }));
+                            let focus = host_platform::text_focus::look(rect);
+                            if focus.editable {
+                                let _ = out.send(Msg::TextFocus(focus_message(focus, false)));
                                 return;
                             }
                         }
-                        let _ = out.send(Msg::TextFocus(pb::TextFocus { editable: false }));
+                        let _ = out.send(Msg::TextFocus(pb::TextFocus::default()));
                     });
                 }
                 Ok(Msg::SecureAttention(_)) => match host_platform::sas::send() {
@@ -1750,8 +1773,21 @@ fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
         E::Scroll(s) => inj.scroll((s.dx * 3.0).round() as i32, (s.dy * 3.0).round() as i32),
         E::Pencil(p) => inj.pen(&p),
         E::Gamepad(g) => inj.gamepad(g),
-        E::Touch(_) => {}
+        E::Touch(t) => inj.touch(&t),
     }
+}
+
+fn focus_message(f: host_platform::text_focus::Focus, caret_only: bool) -> pb::TextFocus {
+    let caret = f.caret.map(|[x, y, width, height]| pb::Caret { x, y, width, height });
+    pb::TextFocus { editable: f.editable, caret_only, secure: f.secure, caret }
+}
+
+/// Can this computer stream 4:4:4? AMD's HEVC encoder has none.
+fn full_chroma() -> bool {
+    #[cfg(target_os = "macos")]
+    return host_platform::pipeline::full_chroma();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 #[cfg(windows)]
@@ -1902,6 +1938,9 @@ fn host_info() -> pb::HostInfo {
         text_focus: true,
         files: true,
         pen: true,
+        touch: cfg!(windows),
+        caret: true,
+        full_chroma: full_chroma(),
         gamepads: if host_platform::pads::available() { aether_host_core::pads::MOST } else { 0 },
         virtual_display: vdd::available(),
         paired: false,
@@ -2068,8 +2107,8 @@ impl aether_client::Handler for RecvHandler {
             aether_client::Event::PointerTopEdge => {
                 if !s.quiet { println!("pointer pushed past the top edge"); }
             }
-            aether_client::Event::TextFocus(on) => {
-                if !s.quiet { println!("text field focused: {on}"); }
+            aether_client::Event::TextFocus(t) => {
+                if !s.quiet { println!("text field focused: {t:?}"); }
             }
             aether_client::Event::Pairing { code } => {
                 println!("not paired yet: the computer is asking for approval. Pairing code {code}");
