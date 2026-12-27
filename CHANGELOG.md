@@ -15,7 +15,7 @@
 - The Mac can send the picture with full colour detail (HEVC 4:4:4), so small coloured text and thin lines are as crisp as on its own screen. It takes about 3 ms more for each picture, and is only used with a device that can decode it.
 
 ### Typing
-- The host can tell the app where the text cursor is and whether it stands in a password field, on Windows and Mac.
+- The host can tell the app where the text cursor is and whether it stands in a password field, on Windows and Mac. Zephyr uses it to bring small text closer while you type, and to keep what you type during a short dropout. Password fields are left out.
 
 ### Apple Pencil
 - Squeeze a Pencil Pro for a right-click where it points, on Windows and Mac. It follows the iPad's own setting: with Squeeze off or set to a shortcut, Zephyr leaves it alone.

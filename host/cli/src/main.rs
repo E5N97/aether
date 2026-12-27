@@ -187,6 +187,12 @@ enum Cmd {
         /// Draw strokes with a pen that presses harder and harder, and move a controller's stick.
         #[arg(long, hide = true)]
         test_pen: bool,
+        /// Ask every second where the text cursor is.
+        #[arg(long, hide = true)]
+        ask_caret: bool,
+        /// Ask for the picture as 4:4:4.
+        #[arg(long, hide = true)]
+        full_chroma: bool,
         /// Write the received audio to this WAV file (48 kHz stereo s16), and report its level.
         #[arg(long, hide = true)]
         audio_out: Option<PathBuf>,
@@ -424,14 +430,15 @@ async fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Serve { enc, bind, fec, fec_min, service } => serve(enc, bind, fec, fec_min, service).await,
-        Cmd::Recv { addr, device, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, test_pen, audio_out, test_clipboard, send, fetch } => {
+        Cmd::Recv { addr, device, display, seconds, out, loss, burst, quiet, virtual_display, only, test_input, test_pen, ask_caret, full_chroma, audio_out, test_clipboard, send, fetch } => {
             let mut mode = aether_client::Mode::default();
             if let Some(v) = virtual_display {
                 let (wh, hz) = v.split_once('@').unwrap_or((&v, "60"));
                 let (w, h) = wh.split_once('x').ok_or_else(|| anyhow::anyhow!("use WxH@Hz"))?;
                 mode = aether_client::Mode { width: w.parse()?, height: h.parse()?, refresh_hz: hz.parse()?, virtual_display: true, only_display: only, ..mode };
             }
-            recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, (test_input, test_pen), audio_out, test_clipboard, send, fetch)
+            mode.full_chroma = full_chroma;
+            recv(addr, device, display, seconds, out, LossSim::new(loss, burst), quiet, mode, (test_input, test_pen, ask_caret), audio_out, test_clipboard, send, fetch)
         }
         Cmd::Send { addr, files, device } => send_files(addr, device, files),
     }
@@ -2083,7 +2090,7 @@ impl aether_client::Handler for RecvHandler {
             aether_client::Event::Video(vc) => {
                 // A gap longer than 2 frame intervals is a visible hitch.
                 s.stall_us = 2_000_000 / vc.fps.max(1) as u64;
-                println!("stream: {}×{} @ {} fps, {} kbit/s, FEC {}%", vc.width, vc.height, vc.fps, vc.bitrate_kbps, vc.fec_percent);
+                println!("stream: {}×{} @ {} fps{}, {} kbit/s, FEC {}%", vc.width, vc.height, vc.fps, if vc.full_chroma { " 4:4:4" } else { "" }, vc.bitrate_kbps, vc.fec_percent);
             }
             aether_client::Event::Stats(st) => {
                 let prev = s.last_stats;
@@ -2125,7 +2132,7 @@ impl aether_client::Handler for RecvHandler {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: (bool, bool), audio_out: Option<PathBuf>, test_clipboard: bool, send: Vec<PathBuf>, fetch: Option<PathBuf>) -> Result<()> {
+fn recv(addr: SocketAddr, device: DeviceArgs, display: u32, seconds: u64, out: Option<PathBuf>, loss: Option<LossSim>, quiet: bool, mode: aether_client::Mode, test_input: (bool, bool, bool), audio_out: Option<PathBuf>, test_clipboard: bool, send: Vec<PathBuf>, fetch: Option<PathBuf>) -> Result<()> {
     let transfers = if send.is_empty() && fetch.is_none() { None } else { Some(open_files(addr, &device)?) };
     let file = out.as_ref().map(std::fs::File::create).transpose()?.map(std::io::BufWriter::new);
     let state = Arc::new(Mutex::new(RecvState { file, quiet, stall_us: u64::MAX, audio: RecvAudio { keep: audio_out.is_some(), ..Default::default() }, ..Default::default() }));
@@ -2392,7 +2399,7 @@ fn test_clipboard_both_ways(session: &aether_client::Session, state: &Arc<Mutex<
 }
 
 /// Optional input test, then wait out the session (or until it fails).
-fn recv_body(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>, seconds: u64, (test_input, test_pen): (bool, bool)) {
+fn recv_body(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>, seconds: u64, (test_input, test_pen, ask_caret): (bool, bool, bool)) {
     if test_pen {
         use aether_protocol::control::pb::input_event::Event as E;
         let send = |e| {
@@ -2432,8 +2439,13 @@ fn recv_body(session: &aether_client::Session, state: &Arc<Mutex<RecvState>>, se
     }
     // Stop early if the session dies (host gone, connect failure).
     let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut asked = Instant::now();
     while Instant::now() < deadline && state.lock().unwrap().closed.is_none() {
         std::thread::sleep(Duration::from_millis(50));
+        if ask_caret && asked.elapsed() > Duration::from_secs(1) {
+            asked = Instant::now();
+            session.send(Msg::TextFocus(pb::TextFocus { caret_only: true, ..Default::default() }));
+        }
     }
 }
 

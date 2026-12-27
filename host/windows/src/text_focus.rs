@@ -46,7 +46,7 @@ const ES_PASSWORD: u32 = 0x0020;
 pub fn look(on: Option<Rect>) -> Focus {
     static WORKER: Mutex<Option<SyncSender<Request>>> = Mutex::new(None);
 
-    let (reply, answer) = sync_channel(1);
+    let (reply, answer) = sync_channel(2); // both answers fit: the worker never waits here
     let mut request = Request { on, reply, asked: Instant::now() };
     {
         let mut worker = WORKER.lock().unwrap_or_else(PoisonError::into_inner);
@@ -67,12 +67,21 @@ pub fn look(on: Option<Rect>) -> Focus {
         }
     }
     // If neither attempt was delivered the reply sender is gone and this returns at once.
-    answer.recv_timeout(ANSWER_WITHIN).unwrap_or_default()
+    let until = Instant::now() + ANSWER_WITHIN;
+    let mut focus = Focus::default();
+    while let Ok((f, more)) = answer.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        focus = f;
+        if !more {
+            break;
+        }
+    }
+    focus
 }
 
 struct Request {
     on: Option<Rect>,
-    reply: SyncSender<Focus>,
+    /// What is known, and whether more follows.
+    reply: SyncSender<(Focus, bool)>,
     asked: Instant,
 }
 
@@ -96,27 +105,32 @@ fn work(requests: Receiver<Request>) {
             // The secure desktop is up and we are not SYSTEM, or this thread cannot move. A new
             // thread gets a clean try next time.
             Err(_) => {
-                let _ = r.reply.send(Focus::default());
+                let _ = r.reply.send((Focus::default(), false));
                 return;
             }
         }
         let place = |c: RECT| r.on.and_then(|d| on_display((c.left, c.top, c.right, c.bottom), (d.x, d.y, d.width, d.height)));
         let mut focus = Focus::default();
+        let mut password = None;
         if let Some(w) = win32_focus().filter(|w| w.accepts_text()) {
-            focus = Focus { editable: true, secure: w.is_password(), caret: w.caret.and_then(place) };
+            password = w.is_password();
+            focus = Focus { editable: true, secure: password.unwrap_or(true), caret: w.caret.and_then(place) };
+            let _ = r.reply.send((focus, true)); // in case the app is slow to answer the rest
         }
-        // Terminals and the like say that they take text, but not where.
-        if !focus.editable || focus.caret.is_none() {
+        // Terminals and the like say that they take text, but not where; and only Windows' own edit
+        // controls say whether it is a password (Firefox and WPF have a caret too).
+        if !focus.editable || focus.caret.is_none() || password.is_none() {
             if uia.is_none() {
                 uia = Uia::new().ok();
             }
             if let Some((u, (e, el))) = uia.as_ref().and_then(|u| Some((u, u.focused().ok()?))) {
                 if focus.editable || e.accepts_text() {
-                    focus = Focus { editable: true, secure: focus.secure || e.password, caret: u.caret(&el).and_then(place) };
+                    let caret = focus.caret.or_else(|| u.caret(&el).and_then(place));
+                    focus = Focus { editable: true, secure: password == Some(true) || e.password, caret };
                 }
             }
         }
-        let _ = r.reply.send(focus);
+        let _ = r.reply.send((focus, false));
     }
 }
 
@@ -150,8 +164,9 @@ struct Win32Focus {
 }
 
 impl Win32Focus {
-    fn is_password(&self) -> bool {
-        self.focus_class.to_ascii_lowercase().contains("edit") && self.focus_style & ES_PASSWORD != 0
+    /// None: not an edit control, so its style says nothing about it.
+    fn is_password(&self) -> Option<bool> {
+        self.focus_class.to_ascii_lowercase().contains("edit").then_some(self.focus_style & ES_PASSWORD != 0)
     }
 
     /// True is certain; false only means "ask UI Automation".
@@ -340,9 +355,16 @@ impl Uia {
             if let Some(r) = self.last_rect(&range) {
                 return Some(RECT { left: r.right, ..r }); // the end of what is selected
             }
-            // A bare caret has no area: the character it stands at has.
-            range.ExpandToEnclosingUnit(TextUnit_Character).ok()?;
-            self.last_rect(&range).map(|r| RECT { right: r.left, ..r }).or_else(field)
+            // A bare caret has no area: the character it stands at has. At the end of the text there
+            // is none, but one before it.
+            let before = range.Clone().ok()?;
+            let next = range.ExpandToEnclosingUnit(TextUnit_Character).ok().and_then(|_| self.last_rect(&range));
+            next.map(|r| RECT { right: r.left, ..r })
+                .or_else(|| {
+                    before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1).ok().filter(|n| *n != 0)?;
+                    self.last_rect(&before).map(|r| RECT { left: r.right, ..r })
+                })
+                .or_else(field)
         }
     }
 
@@ -467,6 +489,10 @@ mod tests {
     fn carets() {
         let edit = Win32Focus { focus_class: "WindowsForms10.EDIT.app.0.1".into(), caret_visible: true, ..Default::default() };
         assert!(edit.accepts_text());
+        assert_eq!(edit.is_password(), Some(false));
+        assert_eq!(Win32Focus { focus_style: ES_PASSWORD, ..edit.clone() }.is_password(), Some(true));
+        // A caret alone doesn't say.
+        assert_eq!(Win32Focus { focus_class: "MozillaWindowClass".into(), ..edit.clone() }.is_password(), None);
         assert!(!Win32Focus { caret_visible: false, ..edit.clone() }.accepts_text());
         assert!(!Win32Focus { focus_style: ES_READONLY, ..edit }.accepts_text());
         // The bit means something else on other classes.
