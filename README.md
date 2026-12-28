@@ -286,8 +286,9 @@ M3 MacBook Air.
 - **Menu bar.** Status, addresses, Picture, paired devices, silent speakers, file transfer, Start at Login,
   Disconnect. New devices are approved in a
   box on the Mac with the same six-digit code.
-- **Lock screen.** From 1.0.17, Face ID signs you in to a locked Mac. Lock it with ⌃⌘Q. Don't log out (⇧⌘Q) or restart it while
-  you're away: Aether runs in your account, so it can't be reached again until somebody logs in at the Mac.
+- **Lock screen.** From 1.0.17, Face ID signs you in to a locked Mac. Lock it with ⌃⌘Q. Don't log out or restart it while
+  you're away: the Mac closes Aether and Tailscale, so it can't be reached again until somebody is at it. Zephyr asks first
+  when you press ⇧⌘Q.
 - Needs Screen Recording and Accessibility permission (asked on first run). The Mac's own screen stays on while you stream.
 
 ## GPU support
