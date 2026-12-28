@@ -10,8 +10,8 @@ On the `app-next` branch, for Windows and Mac.
 ### Touch screen (Windows)
 - The PC can take the iPad's fingers as a real touch screen, up to ten of them: pinch, two-finger turn, long press and swipes from the edge, as on a Surface. No extra driver.
 
-### iPhone (Windows)
-- Windows shows things larger on an iPhone's own display, so the taskbar and buttons are big enough for a finger. Only that display changes, not your monitors or the iPad's. In Zephyr you can choose another size, or leave it as set in Windows.
+### Sizes on iPhone and iPad (Windows)
+- Windows shows things larger on an iPhone's own display, so the taskbar and buttons are big enough for a finger. An iPad's starts at 200%, where Windows chose 300% for an iPad Pro. Only that display changes, not your monitors. In Zephyr you can choose another size, also during a session, or leave it as set in Windows.
 
 ### Menu (Windows)
 - The Aether icon's menu has the look of Windows 11: your dark or light theme and accent colour, icons, and who is connected at the top. Settings are switches, and the menu stays open while you flip them. Things you rarely need moved to "More".
