@@ -32,6 +32,7 @@ message Envelope {
     FileStatus file_status = 33;
     FileEnd file_end = 34;
     GamepadRumble gamepad_rumble = 35; // host → client, only to one that has sent a Gamepad
+    DisplayScale display_scale = 36;  // client → host, only if HostInfo.live_scale
   }
 }
 
@@ -71,6 +72,7 @@ message HostInfo {
   bool caret = 14;               // TextFocus answers with the caret, and takes caret_only
   bool full_chroma = 15;         // can stream 4:4:4 (SessionStart.full_chroma)
   bool scale = 16;               // can set how big things are (SessionStart.scale)
+  bool live_scale = 17;          // and change it during a session (DisplayScale)
 }
 
 message HostAddress {
@@ -134,6 +136,9 @@ message SessionStart {
   // How big things are on the virtual display, in percent (Windows' "Scale"). 0: as set there.
   uint32 scale = 10;
 }
+
+// How big things are on the display made for this device, in percent, from now on.
+message DisplayScale { uint32 percent = 1; }
 
 message VideoConfig {
   Codec codec = 1;

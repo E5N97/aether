@@ -322,8 +322,8 @@ impl VirtualDisplay {
             }
         }
         if scale > 0 {
-            match Scale::of(&vd.device_name).and_then(|s| s.set(scale)) {
-                Ok(s) => println!("  things are shown at {}% (Windows recommends {}%)", s.percent(), s.recommended()),
+            match set_scale(&vd.device_name, scale) {
+                Ok((now, recommended)) => println!("  things are shown at {now}% (Windows recommends {recommended}%)"),
                 Err(e) => eprintln!("could not set the display's scale to {scale}%: {e:#}"),
             }
         }
@@ -367,6 +367,13 @@ impl Drop for VirtualDisplay {
             let _ = std::fs::remove_file(f);
         }
     }
+}
+
+/// Show things at `percent` (or the nearest Windows has) on this display from now on. What it is then,
+/// and what Windows recommends.
+pub fn set_scale(device_name: &str, percent: u32) -> Result<(u32, u32)> {
+    let s = Scale::of(device_name)?.set(percent)?;
+    Ok((s.percent(), s.recommended()))
 }
 
 /// How big Windows shows things on a display ("Scale" in Settings). Windows keeps it for each monitor,
@@ -667,7 +674,8 @@ mod tests {
         }
     }
 
-    /// A display as an iPhone asks for, at the scale it wants; the others stay as they are. Adds a
+    /// A display as an iPhone asks for, at the scale it wants, and at another while it is in use; the
+    /// others stay as they are. Adds a
     /// monitor for a few seconds. AETHER_SCALE_PICTURE: where to put what is on it (24-bit RGB).
     #[test]
     #[ignore]
@@ -700,9 +708,18 @@ mod tests {
                     e.write_header().unwrap().write_image_data(&rgb).unwrap();
                 }
             }
+            // Changed from the device during a session, there and back.
+            for other in [150, 250, scale] {
+                assert_eq!(set_scale(&vd.device_name, other).unwrap().0, other);
+                assert_eq!(Scale::of(&vd.device_name).unwrap().percent(), other);
+                let now = vd.info().unwrap();
+                assert_eq!((now.width, now.height), (2496, 1236), "the picture keeps its size");
+                assert!(before.iter().all(|b| all().contains(b)), "another display changed");
+            }
             drop(vd);
             std::thread::sleep(Duration::from_secs(1));
         }
         assert_eq!(all(), before, "all as it was");
+        assert!(set_scale("no such display", 200).is_err());
     }
 }

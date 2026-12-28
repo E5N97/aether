@@ -1081,6 +1081,11 @@ pub mod vdd {
     }
     pub fn recover() {}
 
+    /// Windows only: a Mac's display has points and pixels, and no percentage.
+    pub fn set_scale(_device_name: &str, _percent: u32) -> anyhow::Result<(u32, u32)> {
+        anyhow::bail!("not on a Mac")
+    }
+
     pub struct VirtualDisplay {
         pub device_name: String,
         pub alone: bool,

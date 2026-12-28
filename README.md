@@ -85,9 +85,9 @@ Finished and being tested. It isn't in the download yet; the code is on the
       a Surface. No extra driver.
     </td>
     <td width="33%" valign="top">
-      <h4>📱 The right size for an iPhone</h4>
-      The taskbar and buttons are big enough for a finger on an iPhone's own display. Your monitors and the iPad's
-      display stay as they are.
+      <h4>📱 The right size on each device</h4>
+      On an iPhone the taskbar and buttons are big enough for a finger, and an iPad starts at 200%. Or choose a size
+      in the app. Your monitors stay as they are.
     </td>
     <td width="33%" valign="top">
       <h4>🔓 A lock screen that shows</h4>

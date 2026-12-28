@@ -439,6 +439,18 @@ pub unsafe extern "C" fn aether_send_secure_attention(s: *mut AetherSession) {
     }
 }
 
+/// How big things are on the display made for this device, in percent, from now on. Only for hosts
+/// whose info says `live_scale`; older ones would close the session.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_set_scale(s: *mut AetherSession, percent: u32) {
+    if let Some(s) = s.as_ref() {
+        s.0.send(Msg::DisplayScale(pb::DisplayScale { percent }));
+    }
+}
+
 /// After a tap: is a text field focused now? Answered with `AETHER_EVENT_TEXT_FOCUS`. Only for hosts
 /// whose info says `text_focus`; older ones would close the session.
 ///
@@ -696,7 +708,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"touch\":{},\"caret\":{},\"full_chroma\":{},\"scale\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"touch\":{},\"caret\":{},\"full_chroma\":{},\"scale\":{},\"live_scale\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
@@ -708,6 +720,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             i.caret,
             i.full_chroma,
             i.scale,
+            i.live_scale,
             i.gamepads,
             json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),

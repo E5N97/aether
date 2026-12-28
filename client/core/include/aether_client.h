@@ -136,6 +136,10 @@ void aether_set_host_cursor(AetherSession *session, bool host_draws);
 // Ctrl+Alt+Del on the PC (Windows' secure attention sequence; the host calls SendSAS).
 void aether_send_secure_attention(AetherSession *session);
 
+// How big things are on the display made for this device, in percent, from now on. Only for hosts
+// whose info has "live_scale": true (older ones close the session on it).
+void aether_set_scale(AetherSession *session, uint32_t percent);
+
 // After a tap: is a text field focused now? Only for hosts whose info has "text_focus": true (older
 // ones close the session on it).
 void aether_ask_text_focus(AetherSession *session);

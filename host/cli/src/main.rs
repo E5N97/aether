@@ -1267,6 +1267,7 @@ async fn session(
     let idr_seen = last_idr.clone();
     let (ev_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<ControlEvent>();
     let edge_out = out_tx.clone();
+    let own_display = virtual_display.as_ref().map(|v| v.device_name.clone());
     let control = tokio::spawn(async move {
         // Injection runs on its own thread, which follows the input desktop (UAC prompts).
         let input = input::InputThread::spawn(rect);
@@ -1280,6 +1281,7 @@ async fn session(
         // The newest text-focus question; older ones still being worked on give up.
         let focus_asked = Arc::new(AtomicU64::new(0));
         let caret_asked = Arc::new(AtomicU64::new(0));
+        let (scale_asked, scale_turn) = (Arc::new(AtomicU64::new(0)), Arc::new(std::sync::Mutex::new(())));
         loop {
             match ctl::read(&mut recv).await {
                 Ok(Msg::KeyframeRequest(r)) => {
@@ -1334,6 +1336,23 @@ async fn session(
                         }
                         let _ = out.send(Msg::TextFocus(pb::TextFocus::default()));
                     });
+                }
+                // Only on the display made for the device: the computer's own monitors stay as they are.
+                Ok(Msg::DisplayScale(d)) => {
+                    if let (Some(name), 100..=500) = (own_display.clone(), d.percent) {
+                        let (asked, turn) = (scale_asked.clone(), scale_turn.clone());
+                        let mine = asked.fetch_add(1, Ordering::AcqRel) + 1;
+                        tokio::task::spawn_blocking(move || {
+                            // One at a time, and of several only the last.
+                            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+                            if asked.load(Ordering::Acquire) == mine {
+                                match vdd::set_scale(&name, d.percent) {
+                                    Ok((now, _)) => println!("  things are shown at {now}% from now on"),
+                                    Err(e) => println!("  could not set the display's scale to {}%: {e:#}", d.percent),
+                                }
+                            }
+                        });
+                    }
                 }
                 Ok(Msg::SecureAttention(_)) => match host_platform::sas::send() {
                     Ok(()) => println!("Ctrl+Alt+Del from the device"),
@@ -1949,6 +1968,7 @@ fn host_info() -> pb::HostInfo {
         caret: true,
         full_chroma: full_chroma(),
         scale: cfg!(windows),
+        live_scale: cfg!(windows),
         gamepads: if host_platform::pads::available() { aether_host_core::pads::MOST } else { 0 },
         virtual_display: vdd::available(),
         paired: false,
