@@ -961,7 +961,8 @@ fn lock_when_gone(host: Arc<Host>) {
         tokio::time::sleep(Duration::from_secs(20)).await;
         let away = host.current.lock().unwrap().is_none() && !host.shutting_down.load(Ordering::SeqCst);
         if away && host_platform::config::Config::load().lock_on_disconnect {
-            match host_platform::sys::lock() {
+            let locked = tokio::task::spawn_blocking(host_platform::sys::lock).await;
+            match locked.unwrap_or_else(|e| Err(e.to_string())) {
                 Ok(()) => println!("locked: the device has disconnected"),
                 Err(e) => eprintln!("could not lock after the device disconnected: {e}"),
             }

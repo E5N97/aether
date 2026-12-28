@@ -252,6 +252,11 @@ impl Drop for InputThread {
 /// Longest text typed from one message.
 const MAX_TEXT: usize = 4096;
 
+/// Win+L and nothing else held: the shortcut that locks.
+fn is_win_l(usage: u32, held: &HashSet<u32>) -> bool {
+    usage == 0x0F && held.iter().all(|k| [0x0F, 0xE3, 0xE7].contains(k)) && held.len() > 1
+}
+
 fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -358,12 +363,24 @@ impl Injector {
         } else {
             return;
         };
-        if down {
-            self.keys.insert(usage);
+        let pressed = if down {
+            self.keys.insert(usage)
         } else {
             self.keys.remove(&usage);
-        }
+            false
+        };
         send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
+        // Windows doesn't lock for a Win+L that a program sent. The keys still go in, so that letting
+        // go of Win doesn't open Start.
+        if pressed && is_win_l(usage, &self.keys) {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(150)); // both keys come up on this desktop first
+                match crate::sys::lock() {
+                    Ok(()) => println!("  locked from the device"),
+                    Err(e) => println!("  could not lock from the device: {e}"),
+                }
+            });
+        }
     }
 
     /// Type characters. Letters, digits and space are pressed as real keys of the layout the app in
@@ -763,6 +780,18 @@ mod tests {
 
     fn layout() -> HKL {
         unsafe { GetKeyboardLayout(0) }
+    }
+
+    #[test]
+    fn only_win_l_locks() {
+        let held = |k: &[u32]| k.iter().copied().collect::<HashSet<u32>>();
+        assert!(is_win_l(0x0F, &held(&[0xE3, 0x0F])));
+        assert!(is_win_l(0x0F, &held(&[0xE7, 0x0F])));
+        assert!(!is_win_l(0x0F, &held(&[0x0F]))); // an ordinary L
+        assert!(!is_win_l(0x0F, &held(&[0xE0, 0x0F]))); // Ctrl+L
+        assert!(!is_win_l(0x0F, &held(&[0xE3, 0xE0, 0x0F]))); // Win+Ctrl+L is another shortcut
+        assert!(!is_win_l(0x07, &held(&[0xE3, 0x07]))); // Win+D
+        assert!(!is_win_l(0xE3, &held(&[0xE3, 0x0F]))); // L first, then Win
     }
 
     #[test]

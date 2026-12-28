@@ -33,12 +33,35 @@ pub fn is_system() -> bool {
     })
 }
 
-/// The Windows session this process runs in (1+ for a signed-in console, 0 for services).
-/// Lock Windows, as Win+L does. Only from a host in the signed-in session.
+/// Lock Windows, as Win+L does, and see that it is. Only from a host in the signed-in session.
+/// Takes up to a few seconds.
 pub fn lock() -> Result<(), String> {
-    unsafe { windows::Win32::System::Shutdown::LockWorkStation() }.map_err(|e| e.to_string())
+    use crate::wake::{locked, nobody};
+    if locked() == Some(true) || nobody() {
+        return Ok(());
+    }
+    // LockWorkStation only asks for it, and says yes before anything has happened.
+    let happened = || {
+        (0..20).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            locked() == Some(true)
+        })
+    };
+    let asked = unsafe { windows::Win32::System::Shutdown::LockWorkStation() }.map_err(|e| e.to_string());
+    if asked.is_ok() && happened() {
+        return Ok(());
+    }
+    // It is meant for the person's own programs, and the service's host isn't one: let one of theirs ask.
+    if is_system() {
+        spawn_as_console_user(&format!("\"{}\" user32.dll,LockWorkStation", system32_exe("rundll32.exe").display()))?;
+        if happened() {
+            return Ok(());
+        }
+    }
+    asked.and(Err("Windows did not lock".into()))
 }
 
+/// The Windows session this process runs in (1+ for a signed-in console, 0 for services).
 pub fn session_id() -> u32 {
     let mut id = 0;
     unsafe {
