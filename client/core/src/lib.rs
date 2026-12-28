@@ -394,6 +394,7 @@ async fn begin(cfg: &Config, client: &transport::Client, h: &mut impl Handler) -
         device_name: cfg.device_name.clone(),
         os: cfg.os.clone(),
         decode_codecs: vec![pb::Codec::Hevc as i32, pb::Codec::H264 as i32],
+        pair_nonce: true,
         ..Default::default()
     }))
     .await?;
@@ -422,12 +423,10 @@ async fn begin(cfg: &Config, client: &transport::Client, h: &mut impl Handler) -
             Msg::VideoConfig(vc) => break vc,
             Msg::PairResponse(p) if p.pending && !pairing => {
                 pairing = true;
+                let (Some(host), Some(me)) = (&host_fp, &cfg.identity) else { bail!("this device has no key to pair with") };
+                let code = aether_host_core::pairing::as_device(&mut send, &mut recv, &p, host, &me.fingerprint).await?;
                 // The PC's prompt times out after 2 minutes.
                 deadline = tokio::time::Instant::now() + Duration::from_secs(150);
-                let code = match (&host_fp, &cfg.identity) {
-                    (Some(host), Some(me)) => transport::pairing_code(host, &me.fingerprint),
-                    _ => String::new(),
-                };
                 h.event(Event::Pairing { code });
             }
             Msg::PairResponse(_) => {}

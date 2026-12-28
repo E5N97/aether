@@ -50,6 +50,7 @@ message Hello {
   uint32 max_fps = 7;
   bool hdr = 8;
   bool probe = 9;                // only checking the host is up: reply HostInfo, no session
+  bool pair_nonce = 10;          // pairs with PairResponse.commitment (since 1.0.18; without it: refused)
 }
 
 // Host → client, in reply to a probe Hello (and at session start).
@@ -103,16 +104,23 @@ message PointerEdge {}
 
 // Pairing. A device presents its own certificate (mutual TLS); the host keeps a list of approved
 // devices by the SHA-256 of their public key (SPKI). An unknown device that asks for a session
-// gets PairResponse{pending} at once, the PC shows an Approve/Deny prompt, and both screens show
-// the same six-digit code, computed from the two public keys. Then PairResponse{accepted} and the
-// session goes on, or Disconnect. Paired devices go straight to VideoConfig. (PairRequest is
-// reserved; the host learns everything it needs from the handshake and Hello.)
-message PairRequest { bytes client_spki_sha256 = 1; string tailnet_login = 2; }
+// gets PairResponse{pending, commitment} at once, answers with PairRequest{nonce}, and hears the
+// host's PairResponse{pending, nonce}. The PC shows an Approve/Deny prompt, and both screens show
+// the same six-digit code, computed from the two public keys and the two nonces
+// (host/core/src/pairing.rs). Then PairResponse{accepted} and the session goes on, or Disconnect.
+// Paired devices go straight to VideoConfig.
+message PairRequest {
+  bytes client_spki_sha256 = 1;  // not used
+  string tailnet_login = 2;      // not used
+  bytes nonce = 3;               // 32 random bytes
+}
 message PairResponse {
   bool accepted = 1;
   bytes host_spki_sha256 = 2;
   string reason = 3;
   bool pending = 4;              // waiting for someone at the PC to approve
+  bytes commitment = 5;          // a hash of the nonce that follows, and both keys
+  bytes nonce = 6;               // 32 random bytes, once the device has sent its own
 }
 
 message Display {

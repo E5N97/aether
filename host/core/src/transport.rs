@@ -158,19 +158,6 @@ pub fn cert_fingerprint(cert: &[u8]) -> Option<[u8; 32]> {
     cert_spki(cert).map(sha256)
 }
 
-/// The short code both screens show while a device is being paired. Both sides compute it from
-/// the two public keys they saw in the handshake, so a matching code means nobody sits between
-/// them. Six digits, "123 456".
-pub fn pairing_code(host: &[u8; 32], client: &[u8; 32]) -> String {
-    let mut b = Vec::with_capacity(14 + 64);
-    b.extend_from_slice(b"aether-pair-v1");
-    b.extend_from_slice(host);
-    b.extend_from_slice(client);
-    let d = sha256(&b);
-    let n = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000;
-    format!("{:03} {:03}", n / 1000, n % 1000)
-}
-
 /// A long-lived key (PKCS#8 DER, ECDSA P-256) and a self-signed certificate made from it.
 /// The host keeps its key in its data directory; a device keeps its own in the Keychain.
 pub struct Identity {
@@ -444,16 +431,6 @@ mod tests {
         assert_eq!(parse_fingerprint(&fingerprint_hex(&id.fingerprint)), Some(id.fingerprint));
         assert_eq!(parse_fingerprint("zz"), None);
         assert_eq!(parse_fingerprint(&"g".repeat(64)), None);
-    }
-
-    #[test]
-    fn pairing_code_is_six_digits_and_order_matters() {
-        let (h, c) = (identity().fingerprint, identity().fingerprint);
-        let code = pairing_code(&h, &c);
-        assert_eq!(code.len(), 7);
-        assert!(code.chars().enumerate().all(|(i, ch)| if i == 3 { ch == ' ' } else { ch.is_ascii_digit() }));
-        assert_eq!(code, pairing_code(&h, &c));
-        assert_ne!(pairing_code(&h, &c), pairing_code(&c, &h));
     }
 
     fn check(v: &HostVerifier, id: &Identity) -> bool {

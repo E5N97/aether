@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.18 (unreleased)
+
+### Pairing
+- The six digits now also come from fresh random numbers that both sides exchange, so they are new each time and nobody on the same network can prepare keys that lead to matching digits. Devices you have paired stay paired. To pair a new one, both Zephyr and the host need this version; the older way is refused with a message that says what to update.
+
 ## 1.0.17 (2026-12-28)
 
 For Windows. The Mac host stays at 1.0.16 for now; its update, with everything marked Mac below, follows.

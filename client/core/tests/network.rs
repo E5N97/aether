@@ -8,7 +8,8 @@
 use aether_client::{Config, Event, Frame, Handler, Mode, Session};
 use aether_host_core::adapt::{Adapt, Limits, PathSample};
 use aether_host_core::control as ctl;
-use aether_host_core::{sender::VideoSender, transport, video_out::VideoOut, EncodedFrame};
+use aether_host_core::quinn::{Connection, RecvStream, SendStream};
+use aether_host_core::{pairing, sender::VideoSender, transport, video_out::VideoOut, EncodedFrame};
 use aether_protocol::control::{pb, Msg};
 use aether_protocol::Codec;
 use std::net::SocketAddr;
@@ -313,6 +314,7 @@ struct Seen {
     /// Keyframes asked for, as of the last second.
     asked: u64,
     closed: Option<String>,
+    code: Option<String>,
 }
 
 struct Device(Arc<Mutex<Seen>>);
@@ -329,6 +331,7 @@ impl Handler for Device {
             Event::Stalled(on) => s.stalls.push(on),
             Event::Stats(st) => s.asked = st.keyframe_requests as u64,
             Event::Closed { reason, .. } => s.closed = Some(reason),
+            Event::Pairing { code } => s.code = Some(code),
             _ => {}
         }
     }
@@ -343,16 +346,14 @@ async fn cancelling_while_waiting_for_approval_is_immediate() {
     let (asked, hung_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (a, u) = (asked.clone(), hung_up.clone());
     tokio::spawn(async move {
-        let conn = srv.endpoint.accept().await.unwrap().await.unwrap();
-        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-        ctl::read(&mut recv).await.unwrap();
-        ctl::read(&mut recv).await.unwrap();
-        ctl::write(&mut send, Msg::PairResponse(pb::PairResponse { pending: true, ..Default::default() })).await.unwrap();
+        let (conn, mut send, mut recv) = asks_to_pair(&srv).await;
+        let device = transport::peer_fingerprint(&conn).unwrap();
+        pairing::as_host(&mut send, &mut recv, &id.fingerprint, &device).await.unwrap();
         a.store(true, SeqCst);
         conn.closed().await;
         u.store(true, SeqCst);
     });
-    let (session, seen) = connect(addr);
+    let (session, seen) = connect_as(addr, Some(new_key("device")));
     wait("the question", Duration::from_secs(4), || asked.load(SeqCst)).await;
     let t = Instant::now();
     tokio::task::spawn_blocking(move || session.stop()).await.unwrap();
@@ -361,9 +362,95 @@ async fn cancelling_while_waiting_for_approval_is_immediate() {
     assert_eq!(seen.lock().unwrap().closed.as_deref(), Some("disconnected"));
 }
 
+fn new_key(name: &str) -> transport::Identity {
+    transport::Identity::from_pkcs8(&transport::Identity::generate_key().unwrap(), name).unwrap()
+}
+
+/// A device that isn't paired yet, up to where the host would ask.
+async fn asks_to_pair(srv: &transport::Server) -> (Connection, SendStream, RecvStream) {
+    let conn = srv.endpoint.accept().await.unwrap().await.unwrap();
+    let (send, mut recv) = conn.accept_bi().await.unwrap();
+    assert!(matches!(ctl::read(&mut recv).await.unwrap(), Msg::Hello(h) if h.pair_nonce));
+    assert!(matches!(ctl::read(&mut recv).await.unwrap(), Msg::SessionStart(_)));
+    (conn, send, recv)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_screens_show_the_same_new_code_each_time() {
+    let id = new_key("host");
+    let srv = transport::server("127.0.0.1:0".parse().unwrap(), &id).unwrap();
+    let addr = srv.endpoint.local_addr().unwrap();
+    let key = transport::Identity::generate_key().unwrap();
+    let mut codes = Vec::new();
+    for _ in 0..3 {
+        let (session, seen) = connect_as(addr, Some(transport::Identity::from_pkcs8(&key, "device").unwrap()));
+        let (conn, mut send, mut recv) = asks_to_pair(&srv).await;
+        let code = pairing::as_host(&mut send, &mut recv, &id.fingerprint, &transport::peer_fingerprint(&conn).unwrap()).await.unwrap();
+        wait("the code", Duration::from_secs(2), || seen.lock().unwrap().code.is_some()).await;
+        assert_eq!(seen.lock().unwrap().code.as_deref(), Some(code.as_str()));
+        codes.push(code);
+        tokio::task::spawn_blocking(move || session.stop()).await.unwrap();
+    }
+    codes.dedup();
+    assert!(codes.len() > 1, "the same keys must not mean the same code");
+}
+
+/// Someone between the two, with keys of their own. Passing the real host's messages on is
+/// noticed, as they are bound to the keys, and nothing is shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_in_the_middle_is_noticed() {
+    let (real, fake) = (new_key("host"), new_key("host"));
+    let host = transport::server("127.0.0.1:0".parse().unwrap(), &real).unwrap();
+    let middle = transport::server("127.0.0.1:0".parse().unwrap(), &fake).unwrap();
+    let (host_addr, middle_addr) = (host.endpoint.local_addr().unwrap(), middle.endpoint.local_addr().unwrap());
+    let (session, seen) = connect_as(middle_addr, Some(new_key("device")));
+    let real_host = tokio::spawn(async move {
+        let (conn, mut send, mut recv) = asks_to_pair(&host).await;
+        let _ = pairing::as_host(&mut send, &mut recv, &real.fingerprint, &transport::peer_fingerprint(&conn).unwrap()).await;
+        conn.closed().await;
+    });
+    let (_device, mut to_device, mut from_device) = asks_to_pair(&middle).await;
+    let client = transport::client(Some(&new_key("device")), None).unwrap();
+    let conn = client.endpoint.connect(host_addr, "aether").unwrap().await.unwrap();
+    let (mut to_host, mut from_host) = conn.open_bi().await.unwrap();
+    ctl::write(&mut to_host, Msg::Hello(pb::Hello { pair_nonce: true, ..Default::default() })).await.unwrap();
+    ctl::write(&mut to_host, Msg::SessionStart(Default::default())).await.unwrap();
+    ctl::write(&mut to_device, ctl::read(&mut from_host).await.unwrap()).await.unwrap();
+    ctl::write(&mut to_host, ctl::read(&mut from_device).await.unwrap()).await.unwrap();
+    ctl::write(&mut to_device, ctl::read(&mut from_host).await.unwrap()).await.unwrap();
+    wait("the device refusing", Duration::from_secs(2), || seen.lock().unwrap().closed.is_some()).await;
+    let s = seen.lock().unwrap();
+    assert!(s.closed.as_ref().unwrap().contains("Pairing stopped") && s.code.is_none(), "{:?}", s.closed);
+    drop(s);
+    conn.close(0u32.into(), b"");
+    real_host.await.unwrap();
+    tokio::task::spawn_blocking(move || session.stop()).await.unwrap();
+}
+
+/// Up to 1.0.17 the code came from the keys alone. Going along with that would let someone in the
+/// middle ask for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_way_of_pairing_is_refused() {
+    let id = new_key("host");
+    let srv = transport::server("127.0.0.1:0".parse().unwrap(), &id).unwrap();
+    let (session, seen) = connect_as(srv.endpoint.local_addr().unwrap(), Some(new_key("device")));
+    let (_conn, mut send, _recv) = asks_to_pair(&srv).await;
+    let old = pb::PairResponse { pending: true, host_spki_sha256: id.fingerprint.to_vec(), ..Default::default() };
+    ctl::write(&mut send, Msg::PairResponse(old)).await.unwrap();
+    wait("the refusal", Duration::from_secs(2), || seen.lock().unwrap().closed.is_some()).await;
+    let s = seen.lock().unwrap();
+    assert!(s.closed.as_ref().unwrap().contains("too old to pair safely") && s.code.is_none(), "{:?}", s.closed);
+    drop(s);
+    tokio::task::spawn_blocking(move || session.stop()).await.unwrap();
+}
+
 fn connect(addr: impl ToString) -> (Session, Arc<Mutex<Seen>>) {
+    connect_as(addr, None)
+}
+
+fn connect_as(addr: impl ToString, identity: Option<transport::Identity>) -> (Session, Arc<Mutex<Seen>>) {
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let cfg = Config { addr: addr.to_string(), display: 0, device_name: "test".into(), os: "test".into(), loss: None, mode: Mode::default(), identity: None, pin: None };
+    let cfg = Config { addr: addr.to_string(), display: 0, device_name: "test".into(), os: "test".into(), loss: None, mode: Mode::default(), identity: identity.map(Into::into), pin: None };
     (Session::start(cfg, Device(seen.clone())), seen)
 }
 

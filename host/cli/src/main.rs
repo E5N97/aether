@@ -908,7 +908,7 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         (Some(fp), Some(_)) => pairing::Allowlist::host().touch(&fp),
         _ => {
             // Not paired: ask at the PC. An unknown device never takes over a running session.
-            if let Err(reason) = pair(&conn, &mut send, &host, device, &name, &os).await {
+            if let Err(reason) = pair(&conn, &mut send, &mut recv, &host, device.filter(|_| hello.pair_nonce), &name, &os).await {
                 println!("{} {name} ({os}) from {}: not paired: {reason}", host_platform::sys::local_time_string(), conn.remote_address());
                 let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason, keep_session: false })).await;
                 let _ = send.finish();
@@ -1911,13 +1911,14 @@ impl Host {
 async fn pair(
     conn: &aether_host_core::quinn::Connection,
     send: &mut aether_host_core::quinn::SendStream,
+    recv: &mut aether_host_core::quinn::RecvStream,
     host: &Host,
     device: Option<[u8; 32]>,
     name: &str,
     os: &str,
 ) -> std::result::Result<(), String> {
     let Some(fp) = device else {
-        return Err("This PC needs devices to pair first, and this version of the app cannot. Update the app.".into());
+        return Err(format!("This version of Zephyr is too old to pair safely with this {COMPUTER}. Update Zephyr, then connect again."));
     };
     let ip = conn.remote_address().ip().to_canonical();
     {
@@ -1947,15 +1948,13 @@ async fn pair(
     }
     let _busy = Busy(&host.pairing);
 
-    let code = transport::pairing_code(&host.fingerprint, &fp);
+    let code = aether_host_core::pairing::as_host(send, recv, &host.fingerprint, &fp).await.map_err(|e| e.to_string())?;
     println!(
         "{} {name} ({os}) from {} asks to pair: code {code}, device key {}",
         host_platform::sys::local_time_string(),
         conn.remote_address(),
         &transport::fingerprint_hex(&fp)[..16]
     );
-    let pending = pb::PairResponse { pending: true, host_spki_sha256: host.fingerprint.to_vec(), ..Default::default() };
-    ctl::write(send, Msg::PairResponse(pending)).await.map_err(|e| e.to_string())?;
     host.tray.toast(&format!("{name} wants to connect"), &format!("Pairing code {code}. Approve or deny it on this {COMPUTER}."));
 
     let (tx, rx) = tokio::sync::oneshot::channel();
