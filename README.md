@@ -92,7 +92,7 @@ Finished and being tested. It isn't in the download yet; the code is on the
     <td width="33%" valign="top">
       <h4>🔓 A lock screen that shows</h4>
       Connecting to a PC that was asleep or locked turns its screen on first and goes straight to the box for the
-      PIN or password.
+      PIN or password. Face ID on your iPad or iPhone can fill that in, on a PC or a Mac.
     </td>
   </tr>
   <tr>

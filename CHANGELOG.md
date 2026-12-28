@@ -7,6 +7,9 @@ On the `app-next` branch, for Windows and Mac.
 ### Lock screen (Windows)
 - Connecting to a PC that was asleep or locked no longer shows an empty lock screen. The host turns the screen on first, and goes straight to the box for the PIN or password.
 
+### Sign in with Face ID (Windows and Mac)
+- Zephyr can keep a computer's PIN or password behind Face ID and type it at the lock screen. The host types it only while the computer is waiting for one, never on the desktop or into a UAC prompt, forgets it at once and never logs it. Windows needs the host to run as a service, as the installer sets it up.
+
 ### Touch screen (Windows)
 - The PC can take the iPad's fingers as a real touch screen, up to ten of them: pinch, two-finger turn, long press and swipes from the edge, as on a Surface. No extra driver.
 
