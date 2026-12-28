@@ -1,0 +1,86 @@
+# The Windows installer for a release, signed by the SignPath Foundation. Started by hand; it publishes
+# nothing: the signed installer is this run's download, to be tried and then added to the release.
+#
+# Two signatures, as the installer carries the host inside: sign the host, build the installer around
+# it, sign that. SignPath asks for an approval by hand each time.
+#
+# Needs, once SignPath has accepted Aether: the secret SIGNPATH_API_TOKEN, and the variables
+# SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT and SIGNPATH_POLICY. Until then nothing is signed.
+name: Signed installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 350 # most of it is waiting for the approvals
+    env:
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache: a release is built from the source alone.
+      - run: cargo build --release --locked -p aether-host
+        env:
+          RUSTFLAGS: --remap-path-prefix=C:\Users\runneradmin\.cargo=cargo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: host
+        with:
+          name: aether-host-unsigned
+          path: target/release/aether-host.exe
+          if-no-files-found: error
+          retention-days: 7
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        if: env.SIGN == 'true'
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: host
+          github-artifact-id: ${{ steps.host.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: signed-host
+
+      - name: Build the installer around the host
+        run: host\installer\build.ps1 -HostExe $(if ($env:SIGN -eq 'true') { 'signed-host\aether-host.exe' } else { 'target\release\aether-host.exe' })
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: setup
+        with:
+          name: Aether-Setup-unsigned
+          path: dist/Aether-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 7
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        if: env.SIGN == 'true'
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 9000
+          output-artifact-directory: signed-setup
+
+      - name: Check both signatures
+        if: env.SIGN == 'true'
+        run: |
+          foreach ($f in 'signed-host\aether-host.exe', (Get-Item signed-setup\Aether-Setup-*.exe).FullName) {
+            $s = Get-AuthenticodeSignature $f
+            "$f`: $($s.Status), $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { throw "$f is not signed properly" }
+            "SHA-256 $((Get-FileHash $f).Hash.ToLower())"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.SIGN == 'true'
+        with:
+          name: Aether-Setup-signed
+          path: signed-setup/Aether-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 30
