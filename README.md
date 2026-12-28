@@ -324,8 +324,8 @@ internet**, open the network and choose **Private network**.
 At the end it shows the PC's addresses to type into the app.
 
 > [!IMPORTANT]
-> The installer isn't code-signed yet, so SmartScreen shows **"Windows protected your PC"**: choose
-> **More info ▸ Run anyway**. Some antivirus engines flag new unsigned remote-desktop tools by mistake;
+> The installer isn't code-signed yet ([code signing policy](#code-signing-policy)), so SmartScreen shows
+> **"Windows protected your PC"**: choose **More info ▸ Run anyway**. Some antivirus engines flag new unsigned remote-desktop tools by mistake;
 > it has been reported to Microsoft as a false positive.
 
 **iPad / iPhone.** Zephyr will ship through the App Store. (Up to 1.0.15 the app was also called Aether.)
@@ -417,6 +417,23 @@ Notarized Mac host · the Mac's login window (after a restart or logging out) ·
 
 Already done: NVIDIA (NVENC), several PCs at once, adaptive bitrate and FEC, automatic reconnect,
 discovery on the local network, and files both ways.
+
+## Code signing policy
+
+The Windows downloads aren't signed yet. Aether is applying to the SignPath Foundation, which signs open source
+projects at no cost. From the first signed version on:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- **What is signed:** the installer, `Aether-Setup-<version>.exe`, and the `aether-host.exe` inside it. GitHub builds
+  both from the source code in this repository. The virtual display driver that comes with it is
+  [another project's](https://github.com/qiin2333/zako-vdd) and is passed on unchanged.
+- **Who:** [E5N97](https://github.com/E5N97) is author, reviewer and approver. Every version is approved by hand
+  before it is signed.
+- **Privacy:** Apart from a daily check for new versions, which you can turn off, this program will not transfer any
+  information to other networked systems unless specifically requested by the user or the person installing or
+  operating it. The details are in the [privacy policy](PRIVACY.md).
 
 ## License
 Aether, the Windows and Mac host and everything else in this repo, is open source under either the
