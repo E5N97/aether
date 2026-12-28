@@ -5,6 +5,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import IOKit.hidsystem
+import IOKit.pwr_mgt
 
 final class Injector: @unchecked Sendable {
     let source = CGEventSource(stateID: .hidSystemState)
@@ -493,6 +494,42 @@ public func aether_mac_scroll_points(_ dx: Float, _ dy: Float, _ momentum: Bool)
 
 @_cdecl("aether_mac_key")
 public func aether_mac_key(_ usage: UInt32, _ down: Bool) { injectLock.withLock { injector.key(usage, down) } }
+
+/// This user's screen is locked, and it is the one on the display.
+@_cdecl("aether_mac_locked")
+public func aether_mac_locked() -> Bool {
+    guard let s = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return s["CGSSessionScreenIsLocked"] as? Int == 1 && s[kCGSessionOnConsoleKey as String] as? Int == 1
+}
+
+/// Type the password at the lock screen and press Return. False, with no more typed, once it is not
+/// (or no longer) locked: somebody may have unlocked it at the Mac.
+@_cdecl("aether_mac_sign_in")
+public func aether_mac_sign_in(_ s: UnsafePointer<CChar>) -> Bool {
+    let password = String(cString: s)
+    func tap(_ usage: UInt32) { injectLock.withLock { injector.key(usage, true); injector.key(usage, false) } }
+    guard aether_mac_locked() else { return false }
+    var awake = IOPMAssertionID(0)
+    IOPMAssertionDeclareUserActivity("Signing in from Zephyr" as CFString, kIOPMUserActiveRemote, &awake)
+    // Any key brings up the password field; delete does nothing to an empty one.
+    let delete: UInt32 = 0x2A, enter: UInt32 = 0x28
+    tap(delete)
+    usleep(900_000)
+    for _ in 0..<64 {   // what somebody began to type
+        guard aether_mac_locked() else { return false }
+        tap(delete)
+        usleep(2_000)
+    }
+    usleep(100_000)
+    for c in password {
+        guard aether_mac_locked() else { return false }
+        injectLock.withLock { injector.text(String(c)) }
+    }
+    usleep(100_000)
+    guard aether_mac_locked() else { return false }
+    tap(enter)
+    return true
+}
 
 @_cdecl("aether_mac_text")
 public func aether_mac_text(_ s: UnsafePointer<CChar>) {

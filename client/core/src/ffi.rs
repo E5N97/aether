@@ -36,6 +36,7 @@ pub const AETHER_EVENT_POINTER_TOP_EDGE: i32 = 9; // the captured pointer was pu
 
 /// Files were copied on the computer. text: the offer's number, then a line "size<tab>modified<tab>name" for each.
 pub const AETHER_EVENT_FILES_OFFER: i32 = 12;
+pub const AETHER_EVENT_LOCK_SCREEN: i32 = 14; // "locked refused", each 0 or 1 (after aether_watch_lock_screen)
 pub const AETHER_EVENT_RUMBLE: i32 = 13; // "index strong weak": a game shakes a controller (motors 0..1)
 
 pub type FrameCb = extern "C" fn(ctx: *mut c_void, frame: *const AetherFrame);
@@ -155,6 +156,7 @@ impl Handler for FfiHandler {
                 }
                 self.emit(AETHER_EVENT_TEXT_FOCUS, &s, &self.last.clone())
             }
+            Event::LockScreen(l) => self.emit(AETHER_EVENT_LOCK_SCREEN, &format!("{} {}", l.locked as u8, l.refused as u8), &self.last.clone()),
             Event::Rumble(i, strong, weak) => self.emit(AETHER_EVENT_RUMBLE, &format!("{i} {strong} {weak}"), &self.last.clone()),
             Event::FilesOffer(o) => {
                 let mut t = o.seq.to_string();
@@ -451,6 +453,32 @@ pub unsafe extern "C" fn aether_set_scale(s: *mut AetherSession, percent: u32) {
     }
 }
 
+/// Tell me when the lock screen comes and goes: `AETHER_EVENT_LOCK_SCREEN`, the first at once. Only for
+/// hosts whose info says `sign_in`; older ones would close the session.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_watch_lock_screen(s: *mut AetherSession) {
+    if let Some(s) = s.as_ref() {
+        s.0.send(Msg::LockScreen(pb::LockScreen::default()));
+    }
+}
+
+/// Type the PIN or password at the lock screen, and nowhere else, and press Enter. Same hosts. Whether
+/// it worked comes as `AETHER_EVENT_LOCK_SCREEN`.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected; `secret` is NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn aether_sign_in(s: *mut AetherSession, secret: *const c_char) {
+    if let (Some(s), false) = (s.as_ref(), secret.is_null()) {
+        if let Ok(secret) = CStr::from_ptr(secret).to_str() {
+            s.0.send(Msg::SignIn(pb::SignIn { secret: secret.into() }));
+        }
+    }
+}
+
 /// After a tap: is a text field focused now? Answered with `AETHER_EVENT_TEXT_FOCUS`. Only for hosts
 /// whose info says `text_focus`; older ones would close the session.
 ///
@@ -708,7 +736,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             .map(|a| format!("{{\"ip\":{},\"kind\":{},\"interface\":{},\"mac\":{}}}", json_str(&a.ip), json_str(&a.kind), json_str(&a.interface), json_str(&a.mac)))
             .collect();
         let j = format!(
-            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"touch\":{},\"caret\":{},\"full_chroma\":{},\"scale\":{},\"live_scale\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
+            "{{\"name\":{},\"os\":{},\"virtual_display\":{},\"paired\":{},\"text_input\":{},\"text_focus\":{},\"pen\":{},\"touch\":{},\"caret\":{},\"full_chroma\":{},\"scale\":{},\"live_scale\":{},\"sign_in\":{},\"gamepads\":{},\"session_device\":{},\"fingerprint\":{},\"addresses\":[{}]}}",
             json_str(&i.name),
             json_str(&i.os),
             i.virtual_display,
@@ -721,6 +749,7 @@ pub unsafe extern "C" fn aether_probe(addr: *const c_char, host_pin: *const c_ch
             i.full_chroma,
             i.scale,
             i.live_scale,
+            i.sign_in,
             i.gamepads,
             json_str(&i.session_device),
             json_str(&p.fingerprint.map(|f| fingerprint_hex(&f)).unwrap_or_default()),

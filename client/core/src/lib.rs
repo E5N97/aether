@@ -120,6 +120,8 @@ pub enum Event<'a> {
     Stalled(bool),
     /// Answer to a text-focus question: is the focus in a text field, and where is its caret?
     TextFocus(pb::TextFocus),
+    /// The computer's lock screen came up or went, or a sign-in did not work (only after asking).
+    LockScreen(pb::LockScreen),
     /// A game shakes a controller: its number, heavy motor, light motor (0..1).
     Rumble(u32, f32, f32),
     /// Files were copied on the computer (clipboard sharing on): [`files::Files`] can fetch them.
@@ -156,6 +158,7 @@ enum Incoming {
     WindowsCursor(bool),
     TopEdge,
     TextFocus(pb::TextFocus),
+    LockScreen(pb::LockScreen),
     Rumble(pb::GamepadRumble),
     Files(pb::FilesOffer),
 }
@@ -485,6 +488,9 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Ok(Msg::TextFocus(t)) => {
                     let _ = tx.send(Incoming::TextFocus(t));
                 }
+                Ok(Msg::LockScreen(l)) => {
+                    let _ = tx.send(Incoming::LockScreen(l));
+                }
                 Ok(Msg::GamepadRumble(r)) => {
                     let _ = tx.send(Incoming::Rumble(r));
                 }
@@ -624,6 +630,7 @@ async fn run(mut cfg: Config, h: &mut impl Handler, mut cmds: mpsc::UnboundedRec
                 Incoming::WindowsCursor(on) => h.event(Event::WindowsCursor(on)),
                 Incoming::TopEdge => h.event(Event::PointerTopEdge),
                 Incoming::TextFocus(t) => h.event(Event::TextFocus(t)),
+                Incoming::LockScreen(l) => h.event(Event::LockScreen(l)),
                 // Transfers run side by side; one that finishes after a newer copy is stale.
                 Incoming::Clipboard(c) if c.seq > newest_clip || newest_clip == 0 => {
                     newest_clip = c.seq;

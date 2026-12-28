@@ -31,6 +31,7 @@ pub mod network;
 pub mod resize_snap;
 pub mod vdd;
 pub mod vdd_setup;
+pub mod sign_in;
 pub mod wake;
 pub mod edid;
 pub mod cursor;

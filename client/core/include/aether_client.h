@@ -51,6 +51,7 @@ enum {
     // Files were copied on the computer. text: the offer's number, then a line per file:
     // "size<tab>modified (Unix seconds)<tab>name". Fetch them with aether_files_fetch.
     AETHER_EVENT_FILES_OFFER = 12,
+    AETHER_EVENT_LOCK_SCREEN = 14,     // "locked refused", each 0 or 1 (after aether_watch_lock_screen)
     AETHER_EVENT_RUMBLE = 13,          // "index strong weak": a game shakes a controller (motors 0..1)
     AETHER_EVENT_STALLED = 11,         // "1": nothing arrives from the host any more (it may recover); "0": it is back
     AETHER_EVENT_POINTER_TOP_EDGE = 9, // the captured pointer was pushed past the top of the PC screen: release it
@@ -139,6 +140,12 @@ void aether_send_secure_attention(AetherSession *session);
 // How big things are on the display made for this device, in percent, from now on. Only for hosts
 // whose info has "live_scale": true (older ones close the session on it).
 void aether_set_scale(AetherSession *session, uint32_t percent);
+
+// The computer's lock screen: tell me when it comes and goes (AETHER_EVENT_LOCK_SCREEN, the first at
+// once), and type the PIN or password there, and nowhere else. Only for hosts whose info has
+// "sign_in": true (older ones close the session on it).
+void aether_watch_lock_screen(AetherSession *session);
+void aether_sign_in(AetherSession *session, const char *secret);
 
 // After a tap: is a text field focused now? Only for hosts whose info has "text_focus": true (older
 // ones close the session on it).

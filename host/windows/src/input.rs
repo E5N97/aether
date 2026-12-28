@@ -274,6 +274,31 @@ fn plain_key(c: char, layout: HKL) -> Option<(u16, bool)> {
     (sc != 0).then_some((sc, state == 1))
 }
 
+/// The key presses that type `text` in the app in front, on this thread's desktop.
+pub(crate) fn typing(text: &str) -> Vec<INPUT> {
+    let layout = unsafe {
+        GetKeyboardLayout(windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+            windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
+            None,
+        ))
+    };
+    // Caps Lock on at the PC would turn every letter's case around.
+    let caps = caps_lock();
+    let mut out = Vec::new();
+    for c in text.chars().filter(|c| !c.is_control()).take(MAX_TEXT) {
+        match plain_key(c, layout) {
+            Some((sc, shift)) => push_key(&mut out, sc, shift != (caps && c.is_ascii_alphabetic())),
+            None => push_unicode(&mut out, c),
+        }
+    }
+    out
+}
+
+/// One key pressed and let go, by its scancode.
+pub(crate) fn tap(scan: u16) -> [INPUT; 2] {
+    [key_input(0, scan, KEYEVENTF_SCANCODE), key_input(0, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)]
+}
+
 fn caps_lock() -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
     unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
@@ -345,23 +370,8 @@ impl Injector {
     /// front uses, so shortcuts, games and password screens see ordinary typing; everything else
     /// goes in as Unicode, which no layout can turn into another character.
     pub fn text(&mut self, text: &str) {
-        let layout = unsafe {
-            GetKeyboardLayout(windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
-                windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow(),
-                None,
-            ))
-        };
-        // Caps Lock on at the PC would turn every letter's case around.
-        let caps = caps_lock();
-        let mut out = Vec::new();
-        for c in text.chars().filter(|c| !c.is_control()).take(MAX_TEXT) {
-            match plain_key(c, layout) {
-                Some((sc, shift)) => push_key(&mut out, sc, shift != (caps && c.is_ascii_alphabetic())),
-                None => push_unicode(&mut out, c),
-            }
-        }
         // In small batches: some apps drop input that arrives thousands of events at once.
-        for batch in out.chunks(64) {
+        for batch in typing(text).chunks(64) {
             send(batch);
         }
     }

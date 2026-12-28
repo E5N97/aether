@@ -24,7 +24,7 @@ pub(crate) use aether_host_windows as host_platform;
 #[cfg(target_os = "macos")]
 pub(crate) use aether_host_macos as host_platform;
 use host_platform::config::{auto_bitrate_mbps, Config};
-use host_platform::{clock, display, input, pairing, paths, service, tray, vdd, wake, Pipeline, PipelineConfig};
+use host_platform::{clock, display, input, pairing, paths, service, sign_in, tray, vdd, wake, Pipeline, PipelineConfig};
 use aether_protocol::control::{pb, Msg};
 use aether_client::LossSim;
 use aether_protocol::Codec;
@@ -1281,6 +1281,7 @@ async fn session(
         // The newest text-focus question; older ones still being worked on give up.
         let focus_asked = Arc::new(AtomicU64::new(0));
         let caret_asked = Arc::new(AtomicU64::new(0));
+        let (mut lock_watched, signing_in) = (false, Arc::new(AtomicBool::new(false)));
         let (scale_asked, scale_turn) = (Arc::new(AtomicU64::new(0)), Arc::new(std::sync::Mutex::new(())));
         loop {
             match ctl::read(&mut recv).await {
@@ -1351,6 +1352,45 @@ async fn session(
                                     Err(e) => println!("  could not set the display's scale to {}%: {e:#}", d.percent),
                                 }
                             }
+                        });
+                    }
+                }
+                Ok(Msg::LockScreen(_)) => {
+                    if !std::mem::replace(&mut lock_watched, true) {
+                        let out = edge_out.clone();
+                        tokio::spawn(async move {
+                            let mut told = None;
+                            while !out.is_closed() {
+                                let locked = tokio::task::spawn_blocking(sign_in::wanted).await.unwrap_or(false);
+                                if told.replace(locked) != Some(locked) {
+                                    let _ = out.send(Msg::LockScreen(pb::LockScreen { locked, refused: false }));
+                                }
+                                tokio::time::sleep(Duration::from_millis(700)).await;
+                            }
+                        });
+                    }
+                }
+                // Never logged, and only typed where a PIN or password is wanted.
+                Ok(Msg::SignIn(s)) => {
+                    if !signing_in.swap(true, Ordering::AcqRel) {
+                        let (out, busy) = (edge_out.clone(), signing_in.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let typed = sign_in::sign_in(&s.secret);
+                            drop(s);
+                            // Signing in can take a few seconds.
+                            let done = typed.is_ok() && (0..80).any(|_| {
+                                std::thread::sleep(Duration::from_millis(100));
+                                !sign_in::wanted()
+                            });
+                            match typed {
+                                Ok(()) if done => println!("  signed in from the device"),
+                                Ok(()) => println!("  sign-in from the device: the PIN or password was not taken"),
+                                Err(e) => println!("  sign-in from the device: {e}"),
+                            }
+                            if !done {
+                                let _ = out.send(Msg::LockScreen(pb::LockScreen { locked: sign_in::wanted(), refused: true }));
+                            }
+                            busy.store(false, Ordering::Release);
                         });
                     }
                 }
@@ -1969,6 +2009,7 @@ fn host_info() -> pb::HostInfo {
         full_chroma: full_chroma(),
         scale: cfg!(windows),
         live_scale: cfg!(windows),
+        sign_in: sign_in::available(),
         gamepads: if host_platform::pads::available() { aether_host_core::pads::MOST } else { 0 },
         virtual_display: vdd::available(),
         paired: false,
@@ -2135,6 +2176,7 @@ impl aether_client::Handler for RecvHandler {
             aether_client::Event::PointerTopEdge => {
                 if !s.quiet { println!("pointer pushed past the top edge"); }
             }
+            aether_client::Event::LockScreen(l) => println!("lock screen: locked {}, refused {}", l.locked, l.refused),
             aether_client::Event::TextFocus(t) => {
                 if !s.quiet { println!("text field focused: {t:?}"); }
             }

@@ -33,6 +33,8 @@ message Envelope {
     FileEnd file_end = 34;
     GamepadRumble gamepad_rumble = 35; // host → client, only to one that has sent a Gamepad
     DisplayScale display_scale = 36;  // client → host, only if HostInfo.live_scale
+    LockScreen lock_screen = 37;      // both ways, only if HostInfo.sign_in
+    SignIn sign_in = 38;              // client → host, only if HostInfo.sign_in
   }
 }
 
@@ -73,6 +75,7 @@ message HostInfo {
   bool full_chroma = 15;         // can stream 4:4:4 (SessionStart.full_chroma)
   bool scale = 16;               // can set how big things are (SessionStart.scale)
   bool live_scale = 17;          // and change it during a session (DisplayScale)
+  bool sign_in = 18;             // tells about its lock screen, and types there (LockScreen, SignIn)
 }
 
 message HostAddress {
@@ -139,6 +142,16 @@ message SessionStart {
 
 // How big things are on the display made for this device, in percent, from now on.
 message DisplayScale { uint32 percent = 1; }
+
+// Client → host, once: tell me about the lock screen. Host → client: at once, whenever it changes,
+// and when a SignIn did not work.
+message LockScreen {
+  bool locked = 1;               // a PIN or password is wanted
+  bool refused = 2;              // the one just typed was not taken
+}
+// Type this at the lock screen, and nowhere else, and press Enter. The device keeps it, behind Face ID;
+// the host forgets it at once and never logs it.
+message SignIn { string secret = 1; }
 
 message VideoConfig {
   Codec codec = 1;

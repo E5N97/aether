@@ -38,6 +38,8 @@ mod ffi {
         pub fn aether_mac_scroll_points(dx: f32, dy: f32, momentum: bool);
         pub fn aether_mac_key(usage: u32, down: bool);
         pub fn aether_mac_text(utf8: *const c_char);
+        pub fn aether_mac_locked() -> bool;
+        pub fn aether_mac_sign_in(utf8: *const c_char) -> bool;
         pub fn aether_mac_release_all();
         pub fn aether_mac_input_allowed() -> bool;
         pub fn aether_mac_text_focus(secure: *mut bool, caret: *mut f32) -> bool;
@@ -1056,6 +1058,22 @@ pub mod wake {
     /// Turning the screen on and lifting the lock screen's picture are for Windows.
     pub fn screen() {}
     pub fn show_sign_in() {}
+}
+
+/// Sign in from the device, which keeps the password behind Face ID: typed at the lock screen only.
+pub mod sign_in {
+    /// The screen is locked and wants the password.
+    pub fn wanted() -> bool {
+        unsafe { super::ffi::aether_mac_locked() }
+    }
+    /// Typing needs Accessibility, like all input.
+    pub fn available() -> bool {
+        unsafe { super::ffi::aether_mac_input_allowed() }
+    }
+    pub fn sign_in(secret: &str) -> Result<(), &'static str> {
+        let typed = std::ffi::CString::new(secret).is_ok_and(|s| unsafe { super::ffi::aether_mac_sign_in(s.as_ptr()) });
+        if typed { Ok(()) } else { Err("the Mac is not locked") }
+    }
 }
 
 pub mod desktop {
