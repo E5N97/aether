@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.0.17 (unreleased)
+## 1.0.17 (2026-12-28)
 
-On the `app-next` branch, for Windows and Mac.
+For Windows. The Mac host stays at 1.0.16 for now; its update, with everything marked Mac below, follows.
 
 ### Lock screen (Windows)
 - Connecting to a PC that was asleep or locked no longer shows an empty lock screen. The host turns the screen on first, and goes straight to the box for the PIN or password.

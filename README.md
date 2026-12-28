@@ -11,13 +11,13 @@
 Built for iPadOS from the first line: SwiftUI and Liquid Glass, Stage Manager windows, the iPad menu bar,
 Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform shell.
 
-[![Version 1.0.16](https://img.shields.io/badge/version-1.0.16-ec4899)](https://github.com/E5N97/aether/releases/latest)
+[![Version 1.0.17](https://img.shields.io/badge/version-1.0.17-ec4899)](https://github.com/E5N97/aether/releases/latest)
 [![Host: Windows 10/11 · macOS](https://img.shields.io/badge/host-Windows%2010%20%7C%2011%20%C2%B7%20macOS-3b82f6)](#install)
 [![Client: iPadOS & iOS](https://img.shields.io/badge/client-iPadOS%20%26%20iOS-8b5cf6)](#install)
 [![GPUs: AMD · NVIDIA · Intel · Apple silicon](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel%20%C2%B7%20Apple%20silicon-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-**[⬇︎ Download Aether-Setup-1.0.16.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/latest)** ·
+**[⬇︎ Download Aether-Setup-1.0.17.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/tag/v1.0.16)** ·
 [What it does](#what-it-does) · [What's new](#whats-new) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
@@ -72,10 +72,9 @@ The whole list is under [Features](#features).
 
 ## What's new
 
-### Coming in 1.0.17
+### New in 1.0.17
 
-Finished and being tested. It isn't in the download yet; the code is on the
-[`app-next`](https://github.com/E5N97/aether/tree/app-next) branch.
+Out now for Windows. The Mac host is finished too and follows; until then its download is 1.0.16, without what is new here.
 
 #### Sign in with Face ID, on Windows and Mac
 
@@ -227,7 +226,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
   optionally turn the PC's own monitors off while you stream.
 - **Works at the lock screen.** The host is a Windows service, so UAC prompts, the sign-in screen and
   Ctrl+Alt+Del (⌥⌘⌫) all work remotely, also right after a restart.
-- **Sign in with Face ID.** From 1.0.17: Zephyr keeps the PIN or password behind Face ID and has it typed at the lock screen
+- **Sign in with Face ID.** Zephyr keeps the PIN or password behind Face ID and has it typed at the lock screen
   (⌥⌘L).
 - **Real input.** Pointer lock with raw relative trackpad and mouse, ⌘ mapped to Ctrl, and a Pointer Speed
   setting. The PC draws the one cursor into the picture, and games that hide
@@ -240,7 +239,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
   which Sunshine also uses. macOS doesn't allow it.
 - **Touch and on-screen keyboard.** Tap to click, hold for a right click, two fingers to scroll or zoom, three
   for desktops and windows; or trackpad mode. The keyboard opens for text fields and has a row for the
-  keys it lacks. iPhone adds a shortcut wheel. From 1.0.17, Windows can also take the fingers as they
+  keys it lacks. iPhone adds a shortcut wheel. Windows can also take the fingers as they
   are, as a real touch screen.
 - **Sound.** WASAPI loopback in 5 ms frames. The buffer follows the network, up to 100 ms on an unsteady one.
 - **Files and photos both ways.** Drop them on the desktop or pick them in the app: they land in Downloads.
@@ -258,7 +257,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
 - **Stays connected.** The session reconnects by itself after a drop. Switch apps or minimise and the session and its sound keep going; the picture
   comes back on return. Another device can see a PC is in use and **End Session** to bring its
   monitors back.
-- **Tray menu.** (In the look of Windows 11 from 1.0.17.) Status, addresses, maximum bitrate (with the rate
+- **Tray menu.** In the look of Windows 11: status, addresses, maximum bitrate (with the rate
   being sent live), virtual display, file transfer, silent speakers or a locked PC around sessions, paired
   devices, logs, restart and About.
 
@@ -306,7 +305,7 @@ discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 
 ## Install
 
-**Windows host.** Download **Aether-Setup-1.0.16.exe** from
+**Windows host.** Download **Aether-Setup-1.0.17.exe** from
 [Releases](https://github.com/E5N97/aether/releases/latest) and run it. The animated installer sets up:
 
 - the Aether service and tray app;
@@ -338,8 +337,8 @@ At the end it shows the PC's addresses to type into the app.
 
 For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Zephyr ▸ Paste from Other Apps ▸ Allow.
 
-**Mac host (preview).** Download **Aether-Host-1.0.16.dmg** from
-[Releases](https://github.com/E5N97/aether/releases/latest), drag **Aether Host** into Applications,
+**Mac host (preview).** Version 1.0.17 follows; until then, download **Aether-Host-1.0.16.dmg** from
+[release 1.0.16](https://github.com/E5N97/aether/releases/tag/v1.0.16), drag **Aether Host** into Applications,
 open it, and allow Screen Recording and Accessibility. It isn't notarized yet: if macOS says it can't
 check the app, open System Settings ▸ Privacy & Security and choose **Open Anyway**. Pair as above,
 approving on the Mac. After an update, macOS asks for Screen Recording and Accessibility again.
@@ -357,7 +356,7 @@ iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscal
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |
 | ⌥⌘F | Show / hide the iPad menu bar (sessions start in Full Screen) |
-| ⌥⌘L | Sign in at the lock screen with Face ID (from 1.0.17) |
+| ⌥⌘L | Sign in at the lock screen with Face ID (on a Mac from 1.0.17) |
 | ⌥⌘W | Disconnect |
 | ⌥⌘⌫ | Ctrl+Alt+Del |
 
@@ -393,7 +392,7 @@ cargo build --release
 .\target\release\aether-host.exe recv 127.0.0.1:9777   # test receiver (--loss 2 --burst 3 simulates Wi-Fi)
 .\target\release\aether-host.exe bench -d 0            # local capture+encode latency
 .\target\release\aether-host.exe sessions --last 5     # recent session performance
-host\installer\build.ps1                               # Aether-Setup-1.0.16.exe
+host\installer\build.ps1                               # Aether-Setup-1.0.17.exe
 cargo test
 ```
 Mac host (Mac, from the repo root; needs an Apple Development signing identity):
