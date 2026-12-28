@@ -1,0 +1,2 @@
+date,version,pc,mode,fps,mbps,p50,p95,p99,dropped,sound_lost,sound_late
+2026-12-28,1.0.17,"AMD Radeon RX 6800 XT, Windows 11",2560x1440 @ 144 Hz,143.4,121.1,6.88,11.23,17.93,0,0,11.6

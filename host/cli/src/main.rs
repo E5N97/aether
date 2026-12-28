@@ -2535,11 +2535,13 @@ fn recv_report(st: aether_client::Stats, state: &Arc<Mutex<RecvState>>, seconds:
     }
     println!("stalls (gap > 2 frames) {}", s.stalls);
     let t = s.all_total.summary();
+    let sound = s.audio.latency.summary();
     println!(
-        "RESULT fps={:.1} mbps={:.1} p50={:.2} p95={:.2} p99={:.2} recovered={} dropped={} kf_req={} stalls={} simloss={:.2}",
+        "RESULT fps={:.1} mbps={:.1} p50={:.2} p95={:.2} p99={:.2} recovered={} dropped={} kf_req={} stalls={} simloss={:.2} sound_lost={} sound_late={:.2}",
         st.frames as f64 / seconds as f64, st.bytes as f64 * 8.0 / seconds as f64 / 1e6, t.p50, t.p95, t.p99,
         st.recovered_frames, st.dropped_frames, st.keyframe_requests, s.stalls,
-        st.sim_dropped as f64 * 100.0 / (st.datagrams + st.sim_dropped).max(1) as f64
+        st.sim_dropped as f64 * 100.0 / (st.datagrams + st.sim_dropped).max(1) as f64,
+        s.audio.lost, sound.max - sound.p50 // how much later than usual the latest piece came: what a buffer has to bridge
     );
     if let Some(p) = out {
         println!("saved {}", p.display());

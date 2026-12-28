@@ -152,7 +152,7 @@ in the video path, all protocol types versioned.
 - Service: runs as LocalSystem so UAC prompts and the lock screen are reachable remotely. Tray menu: status, addresses, disconnect, bitrate, virtual display, file transfer, silent speakers, lock on disconnect, paired devices, logs, service/startup, restart, About.
 - Logs: per-session JSONL in `C:\ProgramData\Aether\sessions` (`aether-host sessions [--last N] [--detail FILE]`).
 - Wake-on-LAN: the host reports its MAC; same network only.
-- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned, so SmartScreen warns. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from `host/assets/aether-1024.png`, zoomed in for tray sizes.
+- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned so far, so SmartScreen warns; `.github/workflows/release.yml` builds it on GitHub and has the SignPath Foundation sign the host and the installer once they have accepted Aether. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from `host/assets/aether-1024.png`, zoomed in for tray sizes.
 
 ### 7.3 macOS host — `host/macos` (preview)
 Swift (`native/`) behind a small C API, driven by the same Rust core and CLI as Windows. ScreenCaptureKit → VideoToolbox HEVC
@@ -250,6 +250,20 @@ In-game (Marvel Rivals, 140+ fps) the stream holds a steady 120 fps with encode 
 
 Rules: no queue between decode and draw (one "latest frame" slot that gets overwritten). Never block on
 vsync before submitting. Instrument every stage. Report p50 and p95.
+
+### How versions are tested
+
+- **Every change, on GitHub** (`.github/workflows`): all tests on Windows and macOS, the installer built from that code, and the
+  packages checked against the RustSec list of known holes (also every Monday). Two tests need a real GPU and are left out there:
+  `live_bitrate` and `a_turned_display_comes_out_upright`.
+- **Before a release, on a PC with a real GPU:** `python tools/testrig.py benchmark` shows the same moving picture five times and
+  compares it with the marks (typical 12 ms, 95% under 18, 99% under 25, nothing lost, sound never more than 30 ms late) and with the
+  last saved result of the same PC (`tools/benchmark-results.csv`). It stops at capture → received; decoding and showing add
+  6–13 ms on the device, which makes under 25 ms in all.
+- **Overnight:** `python tools/testrig.py endurance --hours 8` runs session after session, some with 2% or 5% loss, some ended
+  by a device that vanishes. It fails if the host stops, keeps hold of a session, loses too much, or grows in memory, handles or windows.
+- **Not covered by either:** a PC or Mac that sleeps and wakes, a device that changes networks, and the Mac host under load. Those are
+  tried by hand.
 
 ### Old loopback micro-benchmark (M1, 2026-12-15, dev PC: RX 6800 XT + Ryzen 9 5900X, QUIC loopback, 10 s, 1,329 frames)
 
