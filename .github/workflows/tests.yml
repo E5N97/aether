@@ -1,0 +1,43 @@
+# Every change: all tests on Windows and macOS, and the installer built from this code.
+name: Tests
+on:
+  push:
+    branches: [main, app-next]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # live_bitrate needs a real GPU encoder.
+      - run: cargo test --release --workspace --locked --no-fail-fast -- --skip live_bitrate
+      - run: host\installer\build.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Aether-Setup-unsigned
+          path: dist/Aether-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  mac:
+    name: macOS
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --release --locked --no-fail-fast -p aether-host -p aether-host-macos -p aether-host-core -p aether-client -p aether-protocol

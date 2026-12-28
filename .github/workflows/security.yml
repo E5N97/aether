@@ -1,0 +1,28 @@
+# The packages Aether is built from, against the RustSec list of known security holes: when they
+# change, and every Monday, as new holes are found in old versions.
+name: Security
+on:
+  push:
+    branches: [main, app-next]
+    paths: ['**/Cargo.toml', Cargo.lock, .github/workflows/security.yml]
+  pull_request:
+    paths: ['**/Cargo.toml', Cargo.lock]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Known holes in packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: cargo-audit
+      - run: cargo audit
