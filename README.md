@@ -25,7 +25,7 @@ Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform sh
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-light.svg">
-  <img src="docs/assets/arch-dark.svg" width="900" alt="Aether architecture: aether-host on a Windows PC captures, encodes and streams HEVC video and audio as QUIC datagrams with forward error correction to Zephyr on iPad or iPhone; input and clipboard return on reliable streams, over LAN or Tailscale">
+  <img src="docs/assets/arch-dark.svg" width="900" alt="Aether architecture: aether-host on a Windows PC captures, encodes and streams HEVC video and audio as QUIC datagrams with forward error correction to Zephyr on iPad or iPhone; input, Face ID sign-in and clipboard return on reliable streams, over LAN or Tailscale">
 </picture>
 
 </div>
@@ -77,6 +77,25 @@ The whole list is under [Features](#features).
 Finished and being tested. It isn't in the download yet; the code is on the
 [`app-next`](https://github.com/E5N97/aether/tree/app-next) branch.
 
+#### Sign in with Face ID, on Windows and Mac
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/faceid-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/faceid-light.svg">
+  <img src="docs/assets/faceid-dark.svg" width="900" alt="Animation: an iPad recognises your face, the saved PIN travels encrypted to the computer, its lock screen fills in and lifts to show the desktop">
+</picture>
+</div>
+
+Your computer is locked and you're on the sofa. Tap **Sign In with Face ID** in Zephyr, look at your iPad or iPhone, and the
+desktop is there. Touch ID works too.
+
+- **It stays with you.** The PIN or password is kept in that device's Keychain, where only your face opens it. It is in no backup,
+  and iOS throws it away if the faces on the device change.
+- **The computer keeps nothing.** Aether types it at the lock screen and nowhere else: never on the desktop, never into a UAC
+  prompt. It isn't stored or logged.
+- **One try per tap.** A wrong PIN is never repeated by itself, so it can't lock you out.
+
 <table>
   <tr>
     <td width="33%" valign="top">
@@ -92,7 +111,7 @@ Finished and being tested. It isn't in the download yet; the code is on the
     <td width="33%" valign="top">
       <h4>🔓 A lock screen that shows</h4>
       Connecting to a PC that was asleep or locked turns its screen on first and goes straight to the box for the
-      PIN or password. Face ID on your iPad or iPhone can fill that in, on a PC or a Mac.
+      PIN or password. Win+L from the app now locks it.
     </td>
   </tr>
   <tr>
@@ -207,7 +226,9 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
 - **Virtual display.** A per-device Zako virtual display matches the iPad's resolution and refresh rate;
   optionally turn the PC's own monitors off while you stream.
 - **Works at the lock screen.** The host is a Windows service, so UAC prompts, the sign-in screen and
-  Ctrl+Alt+Del (⌥⌘⌫) all work remotely.
+  Ctrl+Alt+Del (⌥⌘⌫) all work remotely, also right after a restart.
+- **Sign in with Face ID.** From 1.0.17: Zephyr keeps the PIN or password behind Face ID and has it typed at the lock screen
+  (⌥⌘L).
 - **Real input.** Pointer lock with raw relative trackpad and mouse, ⌘ mapped to Ctrl, and a Pointer Speed
   setting. The PC draws the one cursor into the picture, and games that hide
   it for mouse-look (Warframe, Marvel Rivals) get relative movement only.
@@ -246,7 +267,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-mac-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-mac-light.svg">
-  <img src="docs/assets/arch-mac-dark.svg" width="900" alt="Aether with the Mac host: ScreenCaptureKit captures at full Retina resolution, VideoToolbox encodes HEVC, and the stream goes over QUIC to Zephyr on iPad or iPhone; input and clipboard come back on reliable streams">
+  <img src="docs/assets/arch-mac-dark.svg" width="900" alt="Aether with the Mac host: ScreenCaptureKit captures at full Retina resolution, VideoToolbox encodes HEVC, and the stream goes over QUIC to Zephyr on iPad or iPhone; input, Face ID sign-in and clipboard come back on reliable streams">
 </picture>
 
 Stream a Mac (Apple silicon, macOS 14+) to the same app: about 29 ms end to end over Tailscale on an
@@ -265,8 +286,9 @@ M3 MacBook Air.
 - **Menu bar.** Status, addresses, Picture, paired devices, silent speakers, file transfer, Start at Login,
   Disconnect. New devices are approved in a
   box on the Mac with the same six-digit code.
-- Needs Screen Recording and Accessibility permission (asked on first run). There is no lock-screen or
-  sign-in screen access, and the Mac's own screen stays on while you stream.
+- **Lock screen.** From 1.0.17, Face ID signs you in to a locked Mac. Lock it with ⌃⌘Q. Don't log out (⇧⌘Q) or restart it while
+  you're away: Aether runs in your account, so it can't be reached again until somebody logs in at the Mac.
+- Needs Screen Recording and Accessibility permission (asked on first run). The Mac's own screen stays on while you stream.
 
 ## GPU support
 
@@ -334,6 +356,7 @@ iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscal
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |
 | ⌥⌘F | Show / hide the iPad menu bar (sessions start in Full Screen) |
+| ⌥⌘L | Sign in at the lock screen with Face ID (from 1.0.17) |
 | ⌥⌘W | Disconnect |
 | ⌥⌘⌫ | Ctrl+Alt+Del |
 
@@ -390,7 +413,7 @@ in the proto.
 
 ## Roadmap
 
-Notarized Mac host · Mac lock screen · several monitors from one PC · HDR / 10-bit · AV1 · code signing.
+Notarized Mac host · the Mac's login window (after a restart or logging out) · several monitors from one PC · HDR / 10-bit · AV1 · code signing.
 
 Already done: NVIDIA (NVENC), several PCs at once, adaptive bitrate and FEC, automatic reconnect,
 discovery on the local network, and files both ways.

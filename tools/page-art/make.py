@@ -174,7 +174,7 @@ def cards(theme, c):
 
     items = [("Tuned for your GPU", "Direct AMF on AMD, direct NVENC on", "NVIDIA, VideoToolbox on a Mac", gpu),
              ("A display that fits", "A virtual screen in your device's own", "shape, so nothing is scaled", fit),
-             ("Past the lock screen", "On Windows: UAC prompts, sign-in", "and Ctrl+Alt+Del, from the sofa", lock),
+             ("Past the lock screen", "Sign in with Face ID; on Windows, UAC", "prompts and Ctrl+Alt+Del too", lock),
              ("You approve every device", "Both screens show the same code;", "nobody connects until you allow it", code),
              ("Found and woken", "Shows up on your network by itself,", "and wakes when you tap it", wake),
              ("Updates in a click", "The Windows host spots a new version,", "downloads it and checks it", upd)]
@@ -189,6 +189,92 @@ def cards(theme, c):
         css, defs, "\n".join(b))
 
 
+# ---------------------------------------------------------------- Face ID opens the computer
+def faceid(theme, c):
+    css = """
+.ck,.sc,.gl,.dt{opacity:0}
+.q{animation:9s linear infinite;animation-fill-mode:both}
+.sc{animation-name:sc;animation-timing-function:ease-in-out}
+.gl{animation-name:gl}
+.go{animation-name:go}
+.ck{animation-name:ck;animation-timing-function:cubic-bezier(.3,1.6,.5,1);transform-box:fill-box;transform-origin:center}
+.bu{animation-name:bu;transform-box:fill-box;transform-origin:center}
+.dt{animation-name:dt;animation-timing-function:cubic-bezier(.5,0,.5,1)}
+.ky{animation-name:ky}
+.fd{animation-name:fd}
+.lk{animation-name:lk;animation-timing-function:cubic-bezier(.5,0,.2,1)}
+.wn{animation-name:wn;animation-timing-function:cubic-bezier(.2,.9,.3,1);transform-box:fill-box;transform-origin:center}
+.s1{animation-name:s1}.s2{animation-name:s2}.s3{animation-name:s3}
+@keyframes sc{0%,5%{transform:translateY(-34px);opacity:0}7%{opacity:1}13%{transform:translateY(34px)}20%{transform:translateY(-34px);opacity:1}22%,100%{transform:translateY(-34px);opacity:0}}
+@keyframes gl{0%,21%{opacity:1}24%,95%{opacity:0}99%,100%{opacity:1}}
+@keyframes go{0%,5%{opacity:0}9%,20%{opacity:1}24%,100%{opacity:0}}
+@keyframes ck{0%,22%{opacity:0;transform:scale(.3)}27%,94%{opacity:1;transform:scale(1)}98%,100%{opacity:0;transform:scale(.3)}}
+@keyframes bu{0%,2%{transform:scale(1)}4%{transform:scale(.93)}6%,100%{transform:scale(1)}}
+@keyframes dt{0%,28%{transform:translateX(0);opacity:0}30%{opacity:1}43%{transform:translateX(336px);opacity:1}44%,100%{transform:translateX(336px);opacity:0}}
+@keyframes ky{0%,30%{stroke-opacity:.3}36%,44%{stroke-opacity:1}54%,100%{stroke-opacity:.3}}
+@keyframes fd{0%,42%{opacity:0}43%,97%{opacity:1}98%,100%{opacity:0}}
+@keyframes lk{0%,58%{transform:translateY(0);opacity:1}67%,93%{transform:translateY(-176px);opacity:1}93.1%{transform:translateY(0);opacity:0}98%,100%{transform:translateY(0);opacity:1}}
+@keyframes wn{0%,61%{transform:scale(.8);opacity:0}70%,100%{transform:scale(1);opacity:1}}
+@keyframes s1{0%,2%{opacity:.6}5%,26%{opacity:1}32%,100%{opacity:.6}}
+@keyframes s2{0%,27%{opacity:.6}31%,46%{opacity:1}54%,100%{opacity:.6}}
+@keyframes s3{0%,54%{opacity:.6}62%,94%{opacity:1}99%,100%{opacity:.6}}"""
+    ok = c.get("ok") or ("#34d399" if theme == "dark" else "#059669")
+    a0, a1, w0, w1, w2 = FACE
+    scr = f'fill="{c["screen"]}" stroke="{c["line"]}" stroke-opacity="{c["so"]}"'
+    soft = f'fill="{c["key"]}" fill-opacity="{c["ko"]}"'
+    defs = (f'<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{c["bg0"]}"/><stop offset="1" stop-color="{c["bg1"]}"/></linearGradient>\n'
+            f'<linearGradient id="hot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{a0}"/><stop offset="1" stop-color="{a1}"/></linearGradient>\n'
+            f'<linearGradient id="ln" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="{a1}" stop-opacity="0"/><stop offset=".5" stop-color="{a1}"/><stop offset="1" stop-color="{a1}" stop-opacity="0"/></linearGradient>\n'
+            f'<linearGradient id="wall" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{w0}"/><stop offset=".6" stop-color="{w1}"/><stop offset="1" stop-color="{w2}"/></linearGradient>\n'
+            '<clipPath id="scn"><rect x="6" y="6" width="272" height="164" rx="8"/></clipPath>')
+
+    def glyph(paint, cls):
+        corner = "".join(f'<path d="M-34 -17V-25a9 9 0 0 1 9 -9H-17" transform="rotate({r})"/>' for r in (0, 90, 180, 270))
+        return (f'<g class="q {cls}" fill="none" stroke="{paint}" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">{corner}'
+                '<path d="M-13 -12V-5M13 -12V-5M1.500 -12V4H-3M-12 14C-5 20,5 20,12 14"/></g>')
+
+    # The device: its button, the scan, the tick.
+    pad = (f'<g transform="translate(60 60)"><rect width="150" height="184" rx="17" {scr} stroke-width="1.5"/>'
+           f'<g transform="translate(75 78)">{glyph(c["dim"], "gl")}{glyph("url(#hot)", "go")}<rect class="q sc" x="-42" y="-2" width="84" height="4" rx="2" fill="url(#ln)"/>'
+           f'<g class="q ck"><circle r="31" fill="{ok}"/><path d="M-13 1l9 9 17-19" fill="none" stroke="#fff" stroke-width="5.500" stroke-linecap="round" stroke-linejoin="round"/></g></g>'
+           f'<g class="q bu"><rect x="16" y="140" width="118" height="26" rx="13" fill="url(#hot)"/><text x="75" y="157" text-anchor="middle" class="s" font-size="10.500" font-weight="650" fill="#fff">Sign In with Face ID</text></g></g>')
+
+    # The way there, past the key.
+    way = f'<path d="M222 150H556" stroke="{c["dim"]}" stroke-opacity=".4" stroke-width="2" stroke-dasharray="2 7" stroke-linecap="round"/>'
+    for i in range(6):
+        way += f'<circle class="q dt" cx="222" cy="150" r="4.500" fill="url(#hot)" style="animation-delay:{i * .17 - 9:.2f}s"/>'
+    way += (f'<circle cx="389" cy="150" r="27" fill="{c["bg0"]}"/><circle cx="389" cy="150" r="27" {soft}/><circle class="q ky" cx="389" cy="150" r="27" fill="none" stroke="{a1}" stroke-width="2" stroke-opacity=".3"/>'
+            f'<g fill="none" stroke="{c["ink"]}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="381" cy="150" r="6"/><path d="M387 150H402M397 150V156M402 150V155"/></g>')
+
+    # The computer: its lock screen fills in, lifts, and there is the desktop.
+    dots = "".join(f'<circle class="q fd" cx="{107 + i * 14}" cy="131" r="3.200" fill="#fff" style="animation-delay:{i * .17 - 9:.2f}s"/>' for i in range(6))
+    pc = (f'<g transform="translate(566 60)"><path d="M112 176h60l7 22h-74z" {soft}/><rect width="284" height="176" rx="14" {scr} stroke-width="1.5"/><g clip-path="url(#scn)">'
+          '<rect x="6" y="6" width="272" height="164" fill="url(#wall)"/>'
+          '<g class="q wn"><rect x="28" y="24" width="142" height="88" rx="7" fill="#fff" fill-opacity=".93"/><rect x="40" y="38" width="62" height="6" rx="3" fill="#111827" fill-opacity=".55"/>'
+          '<rect x="40" y="52" width="112" height="5" rx="2.500" fill="#111827" fill-opacity=".22"/><rect x="40" y="63" width="96" height="5" rx="2.500" fill="#111827" fill-opacity=".22"/><rect x="40" y="86" width="44" height="14" rx="7" fill="url(#hot)"/></g>'
+          '<g class="q wn" style="animation-delay:.18s"><rect x="152" y="58" width="104" height="74" rx="7" fill="#fff" fill-opacity=".6"/><rect x="164" y="71" width="40" height="5" rx="2.500" fill="#111827" fill-opacity=".45"/></g>'
+          '<rect x="92" y="149" width="100" height="14" rx="7" fill="#fff" fill-opacity=".55"/>' + "".join(f'<rect x="{103 + i * 16}" y="152" width="8" height="8" rx="2.500" fill="#111827" fill-opacity=".45"/>' for i in range(5)) +
+          '<g class="q lk"><rect x="6" y="6" width="272" height="166" fill="url(#wall)"/><rect x="6" y="6" width="272" height="166" fill="#05070d" fill-opacity=".45"/>'
+          '<text x="142" y="52" text-anchor="middle" class="s" font-size="32" font-weight="600" fill="#fff">9:41</text>'
+          '<circle cx="142" cy="87" r="19" fill="#fff" fill-opacity=".25"/><circle cx="142" cy="82" r="6.500" fill="#fff" fill-opacity=".9"/><path d="M130 98a12 9.500 0 0 1 24 0z" fill="#fff" fill-opacity=".9"/>'
+          f'<rect x="87" y="119" width="110" height="24" rx="12" fill="#fff" fill-opacity=".2" stroke="#fff" stroke-opacity=".5"/>{dots}</g></g></g>')
+
+    b = ['<rect width="900" height="336" rx="20" fill="url(#bg)"/>'
+         f'<rect x=".5" y=".5" width="899" height="335" rx="19.5" fill="none" stroke="{c["line"]}" stroke-opacity="{c["lo"]}"/>'
+         f'<text x="28" y="38" class="s" font-size="16" font-weight="650" fill="{c["ink"]}">Your face opens your computer</text>'
+         f'<text x="872" y="38" text-anchor="end" class="s" font-size="13" font-weight="650" fill="{a1 if theme == "dark" else a0}">Windows and Mac</text>', way, pad, pc]
+    for x, cls, t, l in ((135, "s1", "Look at your iPad or iPhone", "Only your face opens the saved PIN"),
+                         (389, "s2", "It travels encrypted", "From your device to your computer"),
+                         (708, "s3", "And you're in", "Typed at the lock screen, and not kept there")):
+        b.append(f'<g class="q {cls}"><text x="{x}" y="288" text-anchor="middle" class="s" font-size="14" font-weight="650" fill="{c["ink"]}">{t}</text>'
+                 f'<text x="{x}" y="307" text-anchor="middle" class="s" font-size="12" fill="{c["dim"]}">{l}</text></g>')
+    svg(f"faceid-{theme}.svg", 900, 336, "Sign in with Face ID: your iPad or iPhone recognises you, the saved PIN or password travels encrypted to your PC or Mac, and its lock screen opens",
+        css, defs, "\n".join(b))
+
+
+# accent from, to; the lock screen's wallpaper
+FACE = ("#22d3ee", "#3b82f6", "#1d4ed8", "#3b82f6", "#67e8f9")
 hero()
 for theme, colours in THEMES.items():
     cards(theme, colours)
+    faceid(theme, colours)
