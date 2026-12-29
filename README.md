@@ -11,13 +11,13 @@
 Built for iPadOS from the first line: SwiftUI and Liquid Glass, Stage Manager windows, the iPad menu bar,
 Magic Keyboard and trackpad. Not a port, not a web view, not a cross-platform shell.
 
-[![Version 1.0.17](https://img.shields.io/badge/version-1.0.17-ec4899)](https://github.com/E5N97/aether/releases/latest)
+[![Version 1.0.18](https://img.shields.io/badge/version-1.0.18-ec4899)](https://github.com/E5N97/aether/releases/latest)
 [![Host: Windows 10/11 · macOS](https://img.shields.io/badge/host-Windows%2010%20%7C%2011%20%C2%B7%20macOS-3b82f6)](#install)
 [![Client: iPadOS & iOS](https://img.shields.io/badge/client-iPadOS%20%26%20iOS-8b5cf6)](#install)
 [![GPUs: AMD · NVIDIA · Intel · Apple silicon](https://img.shields.io/badge/GPUs-AMD%20%C2%B7%20NVIDIA%20%C2%B7%20Intel%20%C2%B7%20Apple%20silicon-f97316)](#gpu-support)
 [![Rust + Swift](https://img.shields.io/badge/built%20with-Rust%20%2B%20Swift-6b6b6b)](#build-from-source)
 
-**[⬇︎ Download Aether-Setup-1.0.17.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/tag/v1.0.16)** ·
+**[⬇︎ Download Aether-Setup-1.0.18.exe](https://github.com/E5N97/aether/releases/latest)** · **[⬇︎ Mac host DMG](https://github.com/E5N97/aether/releases/latest)** ·
 [What it does](#what-it-does) · [What's new](#whats-new) · [Install](#install) · [Shortcuts](#shortcuts-while-streaming) · [Under the hood](#under-the-hood) · [Changelog](CHANGELOG.md)
 
 <br>
@@ -72,9 +72,10 @@ The whole list is under [Features](#features).
 
 ## What's new
 
-### New in 1.0.17
+### New in 1.0.17 and 1.0.18
 
-Out now for Windows. The Mac host is finished too and follows; until then its download is 1.0.16, without what is new here.
+Out now for Windows and Mac. 1.0.18 brings all of it to the Mac, and makes pairing a new device safer: the six digits are new
+each time. Both Zephyr and the computer need it to pair; devices you have paired stay paired.
 
 #### Sign in with Face ID, on Windows and Mac
 
@@ -285,7 +286,7 @@ M3 MacBook Air.
 - **Menu bar.** Status, addresses, Picture, paired devices, silent speakers, file transfer, Start at Login,
   Disconnect. New devices are approved in a
   box on the Mac with the same six-digit code.
-- **Lock screen.** From 1.0.17, Face ID signs you in to a locked Mac. Lock it with ⌃⌘Q. Don't log out or restart it while
+- **Lock screen.** From 1.0.18, Face ID signs you in to a locked Mac. Lock it with ⌃⌘Q. Don't log out or restart it while
   you're away: the Mac closes Aether and Tailscale, so it can't be reached again until somebody is at it. Zephyr asks first
   when you press ⇧⌘Q.
 - Needs Screen Recording and Accessibility permission (asked on first run). The Mac's own screen stays on while you stream.
@@ -305,7 +306,7 @@ discrete-GPU (MUX) mode to encode on the NVIDIA GPU.
 
 ## Install
 
-**Windows host.** Download **Aether-Setup-1.0.17.exe** from
+**Windows host.** Download **Aether-Setup-1.0.18.exe** from
 [Releases](https://github.com/E5N97/aether/releases/latest) and run it. The animated installer sets up:
 
 - the Aether service and tray app;
@@ -337,8 +338,8 @@ At the end it shows the PC's addresses to type into the app.
 
 For Ctrl+V without prompts when ⌘ isn't swapped: Settings ▸ Zephyr ▸ Paste from Other Apps ▸ Allow.
 
-**Mac host (preview).** Version 1.0.17 follows; until then, download **Aether-Host-1.0.16.dmg** from
-[release 1.0.16](https://github.com/E5N97/aether/releases/tag/v1.0.16), drag **Aether Host** into Applications,
+**Mac host (preview).** Download **Aether-Host-1.0.18.dmg** from
+[Releases](https://github.com/E5N97/aether/releases/latest), drag **Aether Host** into Applications,
 open it, and allow Screen Recording and Accessibility. It isn't notarized yet: if macOS says it can't
 check the app, open System Settings ▸ Privacy & Security and choose **Open Anyway**. Pair as above,
 approving on the Mac. After an update, macOS asks for Screen Recording and Accessibility again.
@@ -356,7 +357,7 @@ iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscal
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |
 | ⌥⌘F | Show / hide the iPad menu bar (sessions start in Full Screen) |
-| ⌥⌘L | Sign in at the lock screen with Face ID (on a Mac from 1.0.17) |
+| ⌥⌘L | Sign in at the lock screen with Face ID (on a Mac from 1.0.18) |
 | ⌥⌘W | Disconnect |
 | ⌥⌘⌫ | Ctrl+Alt+Del |
 
@@ -392,7 +393,7 @@ cargo build --release
 .\target\release\aether-host.exe recv 127.0.0.1:9777   # test receiver (--loss 2 --burst 3 simulates Wi-Fi)
 .\target\release\aether-host.exe bench -d 0            # local capture+encode latency
 .\target\release\aether-host.exe sessions --last 5     # recent session performance
-host\installer\build.ps1                               # Aether-Setup-1.0.17.exe
+host\installer\build.ps1                               # Aether-Setup-1.0.18.exe
 cargo test
 ```
 Mac host (Mac, from the repo root; needs an Apple Development signing identity):

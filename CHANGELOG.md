@@ -1,13 +1,15 @@
 # Changelog
 
-## 1.0.18 (unreleased)
+## 1.0.18 (2026-12-29)
+
+For Windows and Mac. The Mac host goes from 1.0.16 straight to this version, so it also gets everything marked Mac under 1.0.17.
 
 ### Pairing
 - The six digits now also come from fresh random numbers that both sides exchange, so they are new each time and nobody on the same network can prepare keys that lead to matching digits. Devices you have paired stay paired. To pair a new one, both Zephyr and the host need this version; the older way is refused with a message that says what to update.
 
 ## 1.0.17 (2026-12-28)
 
-For Windows. The Mac host stays at 1.0.16 for now; its update, with everything marked Mac below, follows.
+For Windows. What is marked Mac below reached the Mac host with 1.0.18.
 
 ### Lock screen (Windows)
 - Connecting to a PC that was asleep or locked no longer shows an empty lock screen. The host turns the screen on first, and goes straight to the box for the PIN or password.
