@@ -351,8 +351,8 @@ iPad Pro is best: 120 Hz). Both devices on the same network, or both on Tailscal
 ## Shortcuts while streaming
 | Keys | Action |
 |---|---|
-| ⌥⌘C | Controls |
-| ⌥⌘O | Show the ⋯ button (it hides after 5 s; drag it anywhere, it stays put) |
+| ⌥⌘C | Controls card |
+| ⌥⌘O | Shortcuts card |
 | ⌥⌘I | Statistics panel |
 | ⌥⌘H | Latency pill |
 | ⌥⌘P | Capture / release pointer |

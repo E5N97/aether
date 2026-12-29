@@ -96,22 +96,23 @@ Built on iPadOS 26 SwiftUI glass APIs: `.glassEffect(_:in:)`, `GlassEffectContai
 
 ### Principles
 1. **Content first.** While streaming, the desktop fills the whole screen. Glass appears only on demand.
-2. **One control surface.** On iPad a single small glass **Orb** morphs (shared `glassEffectID`) into the **Control Bar**; on iPhone a slim edge handle opens into a rail, with a shortcut wheel on the other side. Only the latency pill and peripheral bubbles float besides.
+2. **Two cards at the edge.** One holds the computer's shortcuts, the other the controls, the same on iPad and iPhone. At rest only a sliver of each shows. Only the latency pill and peripheral bubbles float besides.
 3. **Glass is for controls, never for content.** No glass on top of glass.
 4. **Motion has meaning.** Morph, don't pop. Spring animations; respect Reduce Motion and Reduce Transparency.
-5. **Every control is reachable by keyboard.** ⌥⌘C summons the Control Bar without sending keys to the host (⌘⎋ belongs to iPadOS Game Mode).
+5. **Every control is reachable by keyboard.** ⌥⌘C pulls out the controls without sending keys to the host (⌘⎋ belongs to iPadOS Game Mode).
 
 ### Screens
 - **Library (home).** Computers on black, the last one used leading, each with its last screen (kept on the device only) and online state (the app probes each host; tap an asleep PC to wake it). Computers on the local network appear by themselves (Bonjour, `_aether._udp`); or add one by its LAN or Tailscale address. The app learns its other addresses.
-- **Session.** Full-bleed video. The Orb sits in one corner and fades after 5 seconds.
-  - **Control Bar** (morphs from the Orb): display, input, keyboard, clipboard, files, HUD, disconnect.
+- **Session.** Full-bleed video, with two slivers at the right edge (or the left, in Settings) that slide up and down.
+  - **Shortcuts card:** Start, app switcher, Task Manager, lock, Ctrl+Alt+Del and more; a Mac gets its own.
+  - **Controls card:** keyboard, touch, files, statistics, paste, pointer, disconnect.
   - **Latency HUD**: a glass pill with 5-second averages (an AIR badge when the Air Protocol renderer is active); the statistics panel adds per-stage detail and a rating.
 - **Pairing.** The first connection from a device opens an Approve / Deny prompt on the PC. The iPad shows a six-digit code that the prompt also shows; matching codes mean nobody sits between them. The tray's Paired devices menu removes a device. If a paired PC later answers with another key, the session card says so and offers Pair Again; the library marks the host "Not trusted". (Discovery over a tailnet is still a goal.)
 - **Settings.** A standard grouped `Form`: accent colour, Touch, Pointer Speed, Share Clipboard, Keyboard Opens for Text Fields, Hold to Right-Click (Pencil, on a Mac), Connect When Zephyr Opens, Renderer, Show Screen Previews.
 - **Siri and Shortcuts.** App Intents to connect to a computer or wake one.
 
 ### Shortcuts while streaming
-⌘ maps to Ctrl on the PC by default. ⌥⌘C controls · ⌥⌘O ⋯ button · ⌥⌘F iPad menu bar · ⌥⌘I statistics panel · ⌥⌘H latency pill · ⌥⌘P capture/release pointer ·
+⌘ maps to Ctrl on the PC by default. ⌥⌘C controls card · ⌥⌘O shortcuts card · ⌥⌘F iPad menu bar · ⌥⌘I statistics panel · ⌥⌘H latency pill · ⌥⌘P capture/release pointer ·
 ⌥⌘W disconnect · ⌥⌘⌫ Ctrl+Alt+Del. Hold ⌘ alone for the list.
 
 ### Input feel
@@ -309,9 +310,9 @@ panel's own scan-out and pixel response.
 | **M1** | Windows host: DXGI capture → AMF HEVC → QUIC datagrams, CLI loopback receiver | ✅ |
 | **M2** | iPad: QUIC → VideoToolbox → Air Protocol / Metal, latency HUD | ✅ runs on device |
 | **M3** | Input (keyboard, pointer lock, touch), clipboard, audio, Ctrl+Alt+Del, Wake-on-LAN, Windows service, installer | ✅ |
-| **M4** | Liquid Glass polish (Orb → Control Bar, HUD); library and pairing | ✅ (pairing with approval on the PC and key pinning; local discovery since 1.0.14, tailnet discovery later) |
+| **M4** | Liquid Glass polish (pull-out cards, HUD); library and pairing | ✅ (pairing with approval on the PC and key pinning; local discovery since 1.0.14, tailnet discovery later) |
 | **M5** | NVENC / hardware-encoder fallback, runtime-adaptive bitrate and FEC, auto-reconnect when the host restarts, multi-monitor | ✅ NVENC, Media Foundation fallback, adaptive bitrate and FEC, auto-reconnect; multi-monitor planned |
-| **M6** | macOS host | ✅ preview; notarization and lock screen later |
+| **M6** | macOS host | ✅ preview, with sign-in at the lock screen since 1.0.18; notarization and the login window later |
 | **M7** | Files and photos both ways, on-screen keyboard and touch gestures, Siri and Shortcuts | ✅ |
 | **M8** | Apple Pencil as a pen, game controllers on Windows | ✅ in 1.0.16 |
 | Later | multi-monitor, AV1, HDR/EDR, code signing | |
