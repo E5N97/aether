@@ -239,7 +239,7 @@ Everything, version by version: [CHANGELOG.md](CHANGELOG.md).
   which Sunshine also uses. macOS doesn't allow it.
 - **Touch and on-screen keyboard.** Tap to click, hold for a right click, two fingers to scroll or zoom, three
   for desktops and windows; or trackpad mode. The keyboard opens for text fields and has a row for the
-  keys it lacks. iPhone adds a shortcut wheel. Windows can also take the fingers as they
+  keys it lacks. Shortcuts and controls pull out as two cards from the edge. Windows can also take the fingers as they
   are, as a real touch screen.
 - **Sound.** WASAPI loopback in 5 ms frames. The buffer follows the network, up to 100 ms on an unsteady one.
 - **Files and photos both ways.** Drop them on the desktop or pick them in the app: they land in Downloads.
