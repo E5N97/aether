@@ -142,3 +142,65 @@ fn a_still_desktop_goes_quiet_again() {
         println!("round {round}: (ms, keyframe, bytes) {f:?}");
     }
 }
+
+/// Letters typed one by one into an empty box on a sharp page, then nothing: writes the stream and
+/// the box as it should look in every frame, to compare the two.
+#[test]
+#[ignore]
+fn typed_letters() {
+    let (bx, by, bw, bh) = (60usize, 1000usize, 1200usize, 64usize);
+    let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n} is not set"));
+    let page = Page { nv12: std::fs::read(var("AETHER_PAGE")).unwrap(), height: var("AETHER_PAGE_H").parse().unwrap() };
+    let displays = display::list().unwrap();
+    let gpu = display::open(&displays[0]).unwrap();
+    let texture = |data: &[u8]| {
+        let d = D3D11_TEXTURE2D_DESC {
+            Width: W as u32,
+            Height: H as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr() as *const _, SysMemPitch: W as u32, SysMemSlicePitch: 0 };
+        let mut t = None;
+        unsafe { gpu.device.CreateTexture2D(&d, Some(&init), Some(&mut t)) }.unwrap();
+        t.unwrap()
+    };
+    // The page with an empty box, and the first `letters` of a line typed into it.
+    let screen = |letters: usize| {
+        let mut v = page.at(0);
+        for y in 0..bh {
+            v[(by + y) * W + bx..][..bw].fill(235);
+            if y % 2 == 0 {
+                v[(H + (by + y) / 2) * W + bx..][..bw].fill(128);
+            }
+        }
+        for y in 0..46 {
+            let from = (3000 + y) * W + bx;
+            let to = (by + 8 + y) * W + bx;
+            v[to..to + letters * 16].copy_from_slice(&page.nv12[from..from + letters * 16]);
+        }
+        v
+    };
+    for mbps in [82u64, 164] {
+        let mut enc = Encoder::new(&gpu.device, EncoderConfig { codec: Codec::Hevc, width: W as u32, height: H as u32, fps: FPS, bitrate_bps: mbps * 1_000_000 }).unwrap();
+        let (mut out, mut want, mut bits, mut sizes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        // 20 frames to a sharp page, 40 letters, 12 repeats of the last.
+        for i in 0..72usize {
+            let s = screen(i.saturating_sub(19).min(40));
+            enc.encode(&texture(&s), i == 0, &mut bits).unwrap();
+            sizes.push(bits.len());
+            out.extend_from_slice(&bits);
+            for y in 0..bh {
+                want.extend_from_slice(&s[(by + y) * W + bx..][..bw]);
+            }
+        }
+        println!("{mbps} Mbit/s: letters {:?}, repeats {:?}", &sizes[20..60], &sizes[60..]);
+        std::fs::write(format!("{}.typed{mbps}.h265", var("AETHER_OUT")), &out).unwrap();
+        std::fs::write(format!("{}.typed{mbps}.gray", var("AETHER_OUT")), &want).unwrap();
+    }
+}
