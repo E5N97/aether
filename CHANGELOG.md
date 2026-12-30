@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Mac
+- When another account has the Mac's screen (fast user switching), Aether says so at once. It used to try for 12 seconds, and Zephyr reported that no picture came. If another account takes the screen during a session, the session ends with the same message, so nothing typed on the device can reach that account.
+
 ## 1.0.18 (2026-12-29)
 
 For Windows and Mac. The Mac host goes from 1.0.16 straight to this version, so it also gets everything marked Mac under 1.0.17.

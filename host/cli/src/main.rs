@@ -533,6 +533,22 @@ impl Cancel {
     }
 }
 
+/// Why a Mac turns a device down, or ends its session, while another account has the screen.
+const ELSEWHERE: &str = "this Mac's screen is on another account or the login window. Switch to yours on the Mac, then connect again.";
+
+/// End the session once another account takes the Mac's screen: the picture would stand still, and
+/// typing could reach the other account. Two looks, so a moment in between does not count.
+async fn watch_screen(cancel: Arc<Cancel>) {
+    let mut gone = 0;
+    while cfg!(target_os = "macos") {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        gone = if host_platform::desktop::elsewhere() { gone + 1 } else { 0 };
+        if gone == 2 {
+            return cancel.cancel(ELSEWHERE);
+        }
+    }
+}
+
 /// Shared by every connection the host accepts.
 struct Host {
     enc: EncodeArgs,
@@ -904,6 +920,14 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
     let name: String = hello.device_name.chars().filter(|c| !c.is_control()).take(48).collect();
     let name = if name.trim().is_empty() { "Device".to_string() } else { name };
     let os: String = hello.os.chars().filter(|c| !c.is_control()).take(48).collect();
+    // Before the approval prompt, too: nobody could see it.
+    if host_platform::desktop::elsewhere() {
+        println!("{} {name} ({os}) from {}: turned down: another account has the screen", host_platform::sys::local_time_string(), conn.remote_address());
+        let _ = ctl::write(&mut send, Msg::Disconnect(pb::Disconnect { reason: ELSEWHERE.into(), keep_session: false })).await;
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_secs(1), conn.closed()).await;
+        return conn.close(0u32.into(), b"another account has the screen");
+    }
     match (device, paired) {
         (Some(fp), Some(_)) => pairing::Allowlist::host().touch(&fp),
         _ => {
@@ -937,10 +961,12 @@ async fn handle(conn: aether_host_core::quinn::Connection, host: Arc<Host>) {
         return;
     }
 
+    let watch = tokio::spawn(watch_screen(cancel.clone()));
     match session(&conn, send, recv, start, &hello, &host, &name, cancel.clone()).await {
         Ok(reason) => println!("{name} disconnected: {reason}"),
         Err(e) => println!("session ended: {e:#}"),
     }
+    watch.abort();
     conn.close(0u32.into(), b"bye");
     let mut cur = host.current.lock().unwrap();
     if cur.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
