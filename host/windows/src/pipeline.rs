@@ -5,7 +5,7 @@
 //! (newest wins when full).
 
 use crate::{amf, capture, clock, convert, cursor, display};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -220,6 +220,47 @@ fn cursor_shown(draw: bool, pointer_visible: bool, os_shows: &mut bool) -> bool 
     os
 }
 
+/// Sharpens a still picture. A big change (a page scrolling, a full picture after a resume) is
+/// squeezed into one frame's bits; Desktop Duplication then goes quiet, and the device would keep
+/// that rough picture until something moved. So the last picture is encoded again a few times.
+///
+/// It must never cost a real frame its latency: it only starts after a frame that filled a good
+/// part of its budget (typing, clicks and the pointer don't), once the desktop has been still for
+/// longer than a 24 fps video's frame gap, with nothing else in the encoder, one frame at a time.
+/// `AETHER_SETTLE=off` turns it off (for A/B runs).
+#[derive(Default)]
+struct Settle {
+    /// Repeats still owed to the picture on the device.
+    left: AtomicU32,
+}
+
+impl Settle {
+    const REPEATS: u32 = 8;
+    /// Still for this long before the first repeat.
+    const STILL: Duration = Duration::from_millis(80);
+    /// Between repeats: leaves the encoder free most of the time.
+    const GAP: Duration = Duration::from_millis(30);
+
+    /// The encoder finished a frame of `bytes`; `budget` is one frame's share of the bitrate.
+    fn encoded(&self, bytes: u64, budget: u64, repeat: bool) {
+        if !repeat {
+            // A small change leaves what is owed as it was: the rest of the picture is still rough.
+            if bytes * 3 >= budget {
+                self.left.store(Self::REPEATS, Ordering::Relaxed);
+            }
+        } else if bytes * 12 < budget {
+            self.left.store(0, Ordering::Relaxed); // nothing left to improve
+        } else {
+            let left = self.left.load(Ordering::Relaxed);
+            self.left.store(left.saturating_sub(1), Ordering::Relaxed);
+        }
+    }
+
+    fn due(&self, still: Duration, since_sent: Duration, encoder_empty: bool) -> bool {
+        encoder_empty && self.left.load(Ordering::Relaxed) > 0 && still >= Self::STILL && since_sent >= Self::GAP
+    }
+}
+
 /// While it lives, the PC neither goes to sleep for lack of input nor turns its screen off:
 /// someone may be watching a film from another room. For the thread that creates it.
 struct StayAwake;
@@ -336,15 +377,22 @@ impl Pipeline {
                 let serial = std::env::var_os("AETHER_SERIAL_ENCODE").is_some();
                 let done = Arc::new(AtomicU64::new(0));
                 let mut submitted = 0u64;
-                let (meta_tx, meta_rx) = std::sync::mpsc::sync_channel::<(u64, u64, bool)>(1);
+                let (meta_tx, meta_rx) = std::sync::mpsc::sync_channel::<(u64, u64, bool, bool)>(1);
+                let settle = Arc::new(Settle::default());
+                let settle_on = std::env::var("AETHER_SETTLE").map_or(true, |v| v.trim() != "off");
                 let collector = {
                     let (enc, fi, done) = (enc.clone(), fi.clone(), done.clone());
+                    let (settle, rate) = (settle.clone(), target_bps.clone());
                     let pin = cfg.pin_ccd0;
                     let mut bits = Vec::with_capacity(1 << 20);
                     std::thread::Builder::new().name("aether-collect".into()).spawn(move || {
                         boost_current_thread(pin);
-                        for (capture_us, convert_done_us, idr) in meta_rx {
-                            match enc.collect(idr, &mut bits) {
+                        for (capture_us, convert_done_us, idr, repeat) in meta_rx {
+                            let collected = enc.collect(idr, &mut bits);
+                            if collected.is_ok() {
+                                settle.encoded(bits.len() as u64, rate.load(Ordering::Relaxed) / 8 / fps.max(1) as u64, repeat);
+                            }
+                            match collected {
                                 Ok(keyframe) => sink(EncodedFrame {
                                     // Hand the buffer over rather than copy it; the next starts at twice this size.
                                     data: {
@@ -374,6 +422,7 @@ impl Pipeline {
                 };
                 let mut last_nv12 = None;
                 let mut last_sent = Instant::now();
+                let mut last_change = Instant::now(); // when the picture itself last changed
                 let frame_ms = (1000 / fps).max(1);
                 // Never encode faster than the refresh rate. A cursor move that comes in less than a
                 // frame after the last encode waits: the next desktop frame (if the screen is
@@ -413,6 +462,7 @@ impl Pipeline {
                         Some(_) => (interval.saturating_sub(last_sent.elapsed()).as_millis() as u32).max(1),
                         None => frame_ms,
                     };
+                    let mut repeat = false;
                     let (nv12, capture_us) = match cap.next(wait_ms) {
                         Ok(capture::Next::Frame { texture, present_qpc, pointer, accumulated }) => {
                             df.fetch_add(accumulated.max(1) as u64, Ordering::Relaxed);
@@ -500,7 +550,8 @@ impl Pipeline {
                         }
                         Ok(capture::Next::Idle) => {
                             let due = cfg.idle_refresh_ms > 0 && last_sent.elapsed() >= Duration::from_millis(cfg.idle_refresh_ms);
-                            match (&last_nv12, due || fi.load(Ordering::Relaxed)) {
+                            repeat = settle_on && settle.due(last_change.elapsed(), last_sent.elapsed(), done.load(Ordering::Acquire) == submitted);
+                            match (&last_nv12, due || repeat || fi.load(Ordering::Relaxed)) {
                                 (Some(t), true) => (Clone::clone(t), clock::now_us()),
                                 _ => continue,
                             }
@@ -545,11 +596,15 @@ impl Pipeline {
                         applied_bps = want_bps; // don't retry every frame if the encoder refused
                     }
                     let idr = fi.swap(false, Ordering::AcqRel);
+                    repeat &= !idr; // a full picture starts over
                     match enc.submit(&nv12, idr) {
                         Ok(()) => {
                             last_sent = Instant::now();
+                            if !repeat {
+                                last_change = last_sent;
+                            }
                             // Blocks while two frames are already in flight.
-                            if meta_tx.send((capture_us, convert_done_us, idr)).is_err() {
+                            if meta_tx.send((capture_us, convert_done_us, idr, repeat)).is_err() {
                                 break; // collector gone
                             }
                             submitted += 1;
@@ -594,7 +649,40 @@ impl Drop for Pipeline {
 
 #[cfg(test)]
 mod tests {
-    use super::{choose_l3, L3};
+    use super::{choose_l3, Settle, L3};
+    use std::time::Duration;
+
+    #[test]
+    fn a_still_picture_is_sharpened_and_then_left_alone() {
+        let ms = Duration::from_millis;
+        let s = Settle::default();
+        const BUDGET: u64 = 85_000;
+        // Typing and the pointer: small frames never start it.
+        s.encoded(4_000, BUDGET, false);
+        assert!(!s.due(ms(500), ms(500), true));
+        // A page scrolled: wait for the stillness (longer than a 24 fps video's gaps), the gap
+        // between repeats and an empty encoder.
+        s.encoded(80_000, BUDGET, false);
+        assert!(!s.due(ms(42), ms(42), true));
+        assert!(!s.due(ms(200), ms(10), true));
+        assert!(!s.due(ms(200), ms(200), false));
+        assert!(s.due(ms(80), ms(80), true));
+        // A small change in between doesn't cancel what the rest of the picture is owed.
+        s.encoded(2_000, BUDGET, false);
+        assert!(s.due(ms(80), ms(80), true));
+        // It ends when a repeat has next to nothing to add…
+        s.encoded(60_000, BUDGET, true);
+        assert!(s.due(ms(200), ms(30), true));
+        s.encoded(3_000, BUDGET, true);
+        assert!(!s.due(ms(500), ms(500), true));
+        // …or after a fixed number, whatever the encoder does.
+        s.encoded(80_000, BUDGET, false);
+        for _ in 0..Settle::REPEATS {
+            assert!(s.due(ms(200), ms(30), true));
+            s.encoded(80_000, BUDGET, true);
+        }
+        assert!(!s.due(ms(500), ms(500), true));
+    }
 
     const MB: u32 = 1 << 20;
 

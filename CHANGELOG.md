@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Picture (Windows)
+- Text sharpens once a page stops moving. A fast scroll is squeezed into very little data per frame, and Windows sends nothing more once the screen is still, so the last rough picture stayed until something moved. The host now sends that picture again a few times (about a third of a second), then goes quiet. Typing, clicks, the pointer and video don't trigger it. `AETHER_SETTLE=off` turns it off.
+
 ### Mac
 - When another account has the Mac's screen (fast user switching), Aether says so at once. It used to try for 12 seconds, and Zephyr reported that no picture came. If another account takes the screen during a session, the session ends with the same message, so nothing typed on the device can reach that account.
 
