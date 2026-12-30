@@ -39,6 +39,7 @@ mod ffi {
         pub fn aether_mac_key(usage: u32, down: bool);
         pub fn aether_mac_text(utf8: *const c_char);
         pub fn aether_mac_locked() -> bool;
+        pub fn aether_mac_elsewhere() -> bool;
         pub fn aether_mac_sign_in(utf8: *const c_char) -> bool;
         pub fn aether_mac_release_all();
         pub fn aether_mac_input_allowed() -> bool;
@@ -1080,6 +1081,10 @@ pub mod desktop {
     /// Windows' secure desktop has no counterpart here.
     pub fn is_users() -> bool {
         true
+    }
+    /// Another account has this Mac's screen (fast user switching).
+    pub fn elsewhere() -> bool {
+        unsafe { super::ffi::aether_mac_elsewhere() }
     }
 }
 

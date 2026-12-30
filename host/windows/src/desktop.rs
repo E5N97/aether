@@ -95,6 +95,11 @@ pub fn is_users() -> bool {
     input_desktop_name().is_some_and(|n| n.eq_ignore_ascii_case("Default"))
 }
 
+/// macOS only: another account has the screen.
+pub fn elsewhere() -> bool {
+    false
+}
+
 /// Cheap check for the input thread: is the input desktop different from this thread's?
 pub fn switched() -> bool {
     match input_desktop_name() {

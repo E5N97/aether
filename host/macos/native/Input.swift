@@ -495,6 +495,14 @@ public func aether_mac_scroll_points(_ dx: Float, _ dy: Float, _ momentum: Bool)
 @_cdecl("aether_mac_key")
 public func aether_mac_key(_ usage: UInt32, _ down: Bool) { injectLock.withLock { injector.key(usage, down) } }
 
+/// Another account (or the login window it switched through) has the Mac's screen. macOS then shows
+/// nothing of this one and gives it no new displays, and events posted here can reach the other.
+@_cdecl("aether_mac_elsewhere")
+public func aether_mac_elsewhere() -> Bool {
+    guard let s = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return s[kCGSessionOnConsoleKey as String] as? Int == 0
+}
+
 /// This user's screen is locked, and it is the one on the display.
 @_cdecl("aether_mac_locked")
 public func aether_mac_locked() -> Bool {
