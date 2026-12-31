@@ -421,17 +421,13 @@ discovery on the local network, and files both ways.
 
 ## Code signing policy
 
-The Windows downloads aren't signed yet. Aether is applying to the SignPath Foundation, which signs open source
-projects at no cost. From the first signed version on:
+The Windows downloads aren't signed yet, which is why SmartScreen warns about them. Signing is planned for later. Until
+then, download Aether only from this repository's [releases](https://github.com/E5N97/aether/releases).
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
-
-- **What is signed:** the installer, `Aether-Setup-<version>.exe`, and the `aether-host.exe` inside it. GitHub builds
-  both from the source code in this repository. The virtual display driver that comes with it is
-  [another project's](https://github.com/qiin2333/zako-vdd) and is passed on unchanged.
-- **Who:** [E5N97](https://github.com/E5N97) is author, reviewer and approver. Every version is approved by hand
-  before it is signed.
+- **What will be signed:** the installer, `Aether-Setup-<version>.exe`, and the `aether-host.exe` inside it. The virtual
+  display driver that comes with it is [another project's](https://github.com/qiin2333/zako-vdd) and is passed on
+  unchanged.
+- **Who:** [E5N97](https://github.com/E5N97) is author, reviewer and approver, and approves every version by hand.
 - **Privacy:** Apart from a daily check for new versions, which you can turn off, this program will not transfer any
   information to other networked systems unless specifically requested by the user or the person installing or
   operating it. The details are in the [privacy policy](PRIVACY.md).
