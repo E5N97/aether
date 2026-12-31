@@ -153,15 +153,15 @@ in the video path, all protocol types versioned.
 - Service: runs as LocalSystem so UAC prompts and the lock screen are reachable remotely. Tray menu: status, addresses, disconnect, bitrate, virtual display, file transfer, silent speakers, lock on disconnect, paired devices, logs, service/startup, restart, About.
 - Logs: per-session JSONL in `C:\ProgramData\Aether\sessions` (`aether-host sessions [--last N] [--detail FILE]`).
 - Wake-on-LAN: the host reports its MAC; same network only.
-- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned so far, so SmartScreen warns; `.github/workflows/release.yml` builds it on GitHub and has the SignPath Foundation sign the host and the installer once they have accepted Aether. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from `host/assets/aether-1024.png`, zoomed in for tray sizes.
+- Installer: `host/installer` (`build.ps1`) builds `Aether-Setup-<version>.exe`: service, firewall rule (private networks, UDP 9777), Start menu entry, Apps & Features uninstaller. Unsigned so far, so SmartScreen warns; `.github/workflows/release.yml` can build it on GitHub, and has a signing step that stays off until there is a certificate. The Start menu entry (`Aether.exe --about`) restarts the service if Quit stopped it. Icons (`host/cli/assets/make-icons.ps1`) are cut from `host/assets/aether-1024.png`, zoomed in for tray sizes.
 
 ### 7.3 macOS host — `host/macos` (preview)
 Swift (`native/`) behind a small C API, driven by the same Rust core and CLI as Windows. ScreenCaptureKit → VideoToolbox HEVC
 (`kVTCompressionPropertyKey_RealTime`, low-latency rate control `kVTVideoEncoderSpecification_EnableLowLatencyRateControl`).
 Picture ▸ Balanced scales frames to 75% of the pixels before encoding. Input via `CGEvent`, with trackpad scrolling as real gesture phases;
 clipboard via `NSPasteboard`; a HiDPI `CGVirtualDisplay` at the device's size. A menu bar app
-that needs Screen Recording and Accessibility. About 29 ms end to end over Tailscale on an M3 MacBook Air. Not notarized yet;
-no lock-screen or sign-in screen access. Built with `host/macos/app/build-app.sh`, packaged with `make-dmg.sh`.
+that needs Screen Recording and Accessibility. About 29 ms end to end over Tailscale on an M3 MacBook Air. Not notarized yet.
+It signs in at the lock screen since 1.0.18, but can't reach the login window after a restart or logging out. Built with `host/macos/app/build-app.sh`, packaged with `make-dmg.sh`.
 
 ### 7.4 Zephyr, the iPad / iPhone app (Swift)
 Its code is in a private repo of its own; this is how it uses the protocol.
