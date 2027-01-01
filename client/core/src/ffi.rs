@@ -572,7 +572,27 @@ pub unsafe extern "C" fn aether_send_button(s: *mut AetherSession, button: u32, 
 /// `s` must come from `aether_connect` and not yet be disconnected.
 #[no_mangle]
 pub unsafe extern "C" fn aether_send_scroll(s: *mut AetherSession, dx: f32, dy: f32, precise: bool) {
-    input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: false, precise }));
+    input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: false, precise, fingers: 1 }));
+}
+
+/// The fingers left the trackpad and nothing coasts on: the gesture is over. Until then (or the
+/// momentum) the host keeps it open, however slowly they move.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_scroll_end(s: *mut AetherSession) {
+    input(s, pb::input_event::Event::Scroll(pb::Scroll { precise: true, fingers: 2, ..Default::default() }));
+}
+
+/// Two fingers closing or opening on a trackpad. Phase: 0 begin, 1 move, 2 end, 3 cancel;
+/// `magnification`: what the size grows by since the last call. Hosts that don't know it skip it.
+///
+/// # Safety
+/// `s` must come from `aether_connect` and not yet be disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn aether_send_pinch(s: *mut AetherSession, phase: i32, magnification: f32) {
+    input(s, pb::input_event::Event::Pinch(pb::Pinch { phase, magnification }));
 }
 
 /// A trackpad scroll that is the device's own momentum after the fingers lifted (a Mac host
@@ -582,7 +602,7 @@ pub unsafe extern "C" fn aether_send_scroll(s: *mut AetherSession, dx: f32, dy: 
 /// `s` must come from `aether_connect` and not yet be disconnected.
 #[no_mangle]
 pub unsafe extern "C" fn aether_send_scroll_momentum(s: *mut AetherSession, dx: f32, dy: f32) {
-    input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: true, precise: true }));
+    input(s, pb::input_event::Event::Scroll(pb::Scroll { dx, dy, momentum: true, precise: true, fingers: 0 }));
 }
 
 /// One sample of a pencil (hosts whose info says `pen`). Phase: 0 begin, 1 move, 2 end, 3 cancel;

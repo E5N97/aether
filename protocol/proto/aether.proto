@@ -199,6 +199,7 @@ message InputEvent {
     Touch touch = 14;
     Pencil pencil = 15;
     Gamepad gamepad = 16;
+    Pinch pinch = 17;         // older hosts skip it
   }
 }
 
@@ -222,7 +223,13 @@ message Scroll {
   float dy = 2;
   bool momentum = 3;
   bool precise = 4;       // trackpad (pixel) vs wheel (line)
+  // The fingers: 0 not told (older apps), 1 on the trackpad, 2 lifted without coasting (dx, dy 0).
+  uint32 fingers = 5;
 }
+
+// Two fingers closing or opening on a trackpad. `magnification`: what the size grows by since the
+// last one (0.1 = a tenth larger).
+message Pinch { Phase phase = 1; float magnification = 2; }
 
 enum Phase { PHASE_BEGIN = 0; PHASE_MOVE = 1; PHASE_END = 2; PHASE_CANCEL = 3; }
 

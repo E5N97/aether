@@ -162,6 +162,10 @@ void aether_send_pointer_delta(AetherSession *session, float dx, float dy);  // 
 void aether_send_button(AetherSession *session, uint32_t button, bool down);  // 0 L 1 R 2 M 3 back 4 fwd
 void aether_send_scroll(AetherSession *session, float dx, float dy, bool precise);  // points
 void aether_send_scroll_momentum(AetherSession *session, float dx, float dy);       // points, after lift-off
+void aether_send_scroll_end(AetherSession *session);   // the fingers lifted, and no momentum follows
+// Two fingers closing or opening on a trackpad. phase: 0 begin, 1 move, 2 end, 3 cancel; magnification:
+// what the size grows by since the last call. Hosts that don't know it skip it.
+void aether_send_pinch(AetherSession *session, int32_t phase, float magnification);
 // A pencil sample (hosts whose info says "pen"). phase: 0 begin, 1 move, 2 end, 3 cancel; angles in radians.
 void aether_send_pencil(AetherSession *session, int32_t phase, bool hovering, float x, float y, float pressure,
                         float altitude, float azimuth, float roll, float hover_z);

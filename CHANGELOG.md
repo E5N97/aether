@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Mac
+- Two-finger scrolling from an iPad's trackpad goes where the fingers go. With the pointer captured, every swipe reached the Mac twice, the second time with up and down as sideways, so pages stuck or moved across. Slow scrolling stays one gesture until the fingers lift, where each short pause used to start a new one.
+- Pinch to zoom on the trackpad, in apps that zoom with a Mac's own.
 - When another account has the Mac's screen (fast user switching), Aether says so at once. It used to try for 12 seconds, and Zephyr reported that no picture came. If another account takes the screen during a session, the session ends with the same message, so nothing typed on the device can reach that account.
 
 ## 1.0.18 (2026-12-29)
