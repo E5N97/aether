@@ -1861,12 +1861,16 @@ fn inject(inj: &mut input::Injector, e: pb::input_event::Event) {
         // Points → wheel units (120 per notch ≈ 40 pt of scrolling).
         // The Mac takes points and the momentum flag (trackpad phases); Windows wheel units.
         #[cfg(target_os = "macos")]
-        E::Scroll(s) => inj.scroll_points(s.dx, s.dy, s.momentum),
+        E::Scroll(s) => inj.scroll_points(s.dx, s.dy, s.momentum, s.fingers),
         #[cfg(not(target_os = "macos"))]
         E::Scroll(s) => inj.scroll((s.dx * 3.0).round() as i32, (s.dy * 3.0).round() as i32),
         E::Pencil(p) => inj.pen(&p),
         E::Gamepad(g) => inj.gamepad(g),
         E::Touch(t) => inj.touch(&t),
+        #[cfg(target_os = "macos")]
+        E::Pinch(p) => inj.pinch(p.phase, p.magnification),
+        #[cfg(not(target_os = "macos"))]
+        E::Pinch(_) => {}
     }
 }
 

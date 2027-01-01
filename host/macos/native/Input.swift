@@ -163,15 +163,17 @@ final class Injector: @unchecked Sendable {
     /// Wheel units (120 per notch, +y = away from the user) → pixel scrolling.
     /// Trackpad scrolling as a Mac trackpad sends it: while the fingers move, scroll phase
     /// began → changed → ended; then the device's coasting as momentum phase begin → continue →
-    /// end. Safari, Chromium apps and paging views (Shorts) all depend on that split. Each part
-    /// ends after 60 ms without events. Deltas are exact points (fixed point), the whole-pixel
-    /// fields carry the rounded running total.
+    /// end. Safari, Chromium apps and paging views (Shorts) all depend on that split. The fingers'
+    /// part ends when the device says they lifted: slow fingers pause for longer than any timeout,
+    /// and an app that is told of a new gesture each time picks its direction anew and sticks. The
+    /// coasting, and the fingers of an app that doesn't tell, end after 60 ms without events. Deltas
+    /// are exact points (fixed point), the whole-pixel fields carry the rounded running total.
     private enum ScrollState { case idle, fingers, coasting }
     private var scrollState = ScrollState.idle
     private var scrollFrac = CGPoint.zero
 
     func scroll(_ dx: Int32, _ dy: Int32) {   // wheel units (unused on the Mac: see scrollPoints)
-        scrollPoints(Float(dx) / 3, Float(dy) / 3, momentum: false)
+        scrollPoints(Float(dx) / 3, Float(dy) / 3, momentum: false, fingers: 0)
     }
 
     // Pacing: deltas arrive from the network in uneven bunches, and an app applies each one as it
@@ -180,8 +182,12 @@ final class Injector: @unchecked Sendable {
     private var pendingMomentum = false
     private var lastScrollInput: TimeInterval = 0
     private var pacer: DispatchSourceTimer?
+    private enum Fingers { case untold, down, lifted }
+    private var fingers = Fingers.untold
 
-    func scrollPoints(_ dx: Float, _ dy: Float, momentum: Bool) {
+    func scrollPoints(_ dx: Float, _ dy: Float, momentum: Bool, fingers told: UInt32) {
+        if fingers == .lifted { finishScroll() }   // the next gesture is here before the last was let out
+        fingers = switch told { case 1: .down; case 2: .lifted; default: .untold }
         if momentum != pendingMomentum, pending != .zero {   // finish the old kind first
             emitScroll(Float(pending.x), Float(pending.y), momentum: pendingMomentum)
             pending = .zero
@@ -204,11 +210,60 @@ final class Injector: @unchecked Sendable {
             let take = small ? pending : CGPoint(x: pending.x * 0.5, y: pending.y * 0.5)
             pending.x -= take.x; pending.y -= take.y
             emitScroll(Float(take.x), Float(take.y), momentum: pendingMomentum)
+        } else if fingers == .lifted {
+            finishScroll()
+            stopPacer()
         } else if ProcessInfo.processInfo.systemUptime - lastScrollInput > 0.06 {
-            endScroll()
-            pacer?.cancel()
-            pacer = nil
+            if fingers != .down { endScroll() }   // resting fingers keep the gesture
+            stopPacer()
         }
+    }
+
+    private func stopPacer() {
+        pacer?.cancel()
+        pacer = nil
+    }
+
+    /// Whatever is waiting goes out, and the gesture is over.
+    private func finishScroll() {
+        if pending != .zero { emitScroll(Float(pending.x), Float(pending.y), momentum: pendingMomentum) }
+        pending = .zero
+        fingers = .untold
+        endScroll()
+    }
+
+    // A pinch as a Mac trackpad reports it: a gesture event of the zoom kind. Apple documents only how
+    // apps receive it (NSEvent.magnification), not these fields.
+    private static let gesture = CGEventType(rawValue: 29)!
+    private static let gestureKind = CGEventField(rawValue: 110)!, zoomKind: Int64 = 8
+    private static let gestureAmount = CGEventField(rawValue: 113)!, gesturePhase = CGEventField(rawValue: 132)!
+    private var pinching = false
+
+    /// Phase: 0 begin, 1 move, 2 end, 3 cancel.
+    func pinch(_ phase: Int32, _ magnification: Float) {
+        switch phase {
+        case 0, 1:
+            if !pinching {
+                finishScroll()
+                postPinch(1, 0)
+                pinching = true
+            }
+            if magnification != 0 { postPinch(2, magnification) }
+        default:
+            guard pinching else { return }
+            pinching = false
+            postPinch(phase == 3 ? 8 : 4, 0)
+        }
+    }
+
+    private func postPinch(_ phase: Int64, _ magnification: Float) {
+        guard let e = CGEvent(source: source) else { return }
+        e.type = Self.gesture
+        e.setIntegerValueField(Self.gestureKind, value: Self.zoomKind)
+        e.setIntegerValueField(Self.gesturePhase, value: phase)
+        e.setDoubleValueField(Self.gestureAmount, value: Double(magnification))
+        e.location = cursor
+        post(e)
     }
 
     private func emitScroll(_ dx: Float, _ dy: Float, momentum: Bool) {
@@ -319,6 +374,8 @@ final class Injector: @unchecked Sendable {
     }
 
     func releaseAll() {
+        finishScroll()
+        pinch(3, 0)
         for b in held { button(b, false) }
         for k in keys { key(k, false) }
         flags = []
@@ -488,9 +545,12 @@ public func aether_mac_button(_ b: UInt32, _ down: Bool) { injectLock.withLock {
 public func aether_mac_scroll(_ dx: Int32, _ dy: Int32) { injectLock.withLock { injector.scroll(dx, dy) } }
 
 @_cdecl("aether_mac_scroll_points")
-public func aether_mac_scroll_points(_ dx: Float, _ dy: Float, _ momentum: Bool) {
-    injectLock.withLock { injector.scrollPoints(dx, dy, momentum: momentum) }
+public func aether_mac_scroll_points(_ dx: Float, _ dy: Float, _ momentum: Bool, _ fingers: UInt32) {
+    injectLock.withLock { injector.scrollPoints(dx, dy, momentum: momentum, fingers: fingers) }
 }
+
+@_cdecl("aether_mac_pinch")
+public func aether_mac_pinch(_ phase: Int32, _ magnification: Float) { injectLock.withLock { injector.pinch(phase, magnification) } }
 
 @_cdecl("aether_mac_key")
 public func aether_mac_key(_ usage: UInt32, _ down: Bool) { injectLock.withLock { injector.key(usage, down) } }

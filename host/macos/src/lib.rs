@@ -35,7 +35,8 @@ mod ffi {
         pub fn aether_mac_button(b: u32, down: bool);
         pub fn aether_mac_pen(step: u32, x: f32, y: f32, pressure: f32, tilt_x: f32, tilt_y: f32, rotation: f32);
         pub fn aether_mac_scroll(dx: i32, dy: i32);
-        pub fn aether_mac_scroll_points(dx: f32, dy: f32, momentum: bool);
+        pub fn aether_mac_scroll_points(dx: f32, dy: f32, momentum: bool, fingers: u32);
+        pub fn aether_mac_pinch(phase: i32, magnification: f32);
         pub fn aether_mac_key(usage: u32, down: bool);
         pub fn aether_mac_text(utf8: *const c_char);
         pub fn aether_mac_locked() -> bool;
@@ -520,10 +521,17 @@ pub mod input {
         pub fn scroll(&mut self, dx: i32, dy: i32) {
             unsafe { ffi::aether_mac_scroll(dx, dy) }
         }
-        /// Trackpad scroll in points; `momentum` = the device's coasting after lift-off.
-        pub fn scroll_points(&mut self, dx: f32, dy: f32, momentum: bool) {
+        /// Trackpad scroll in points; `momentum` = the device's coasting after lift-off, `fingers`
+        /// as in the protocol.
+        pub fn scroll_points(&mut self, dx: f32, dy: f32, momentum: bool, fingers: u32) {
             if dx.is_finite() && dy.is_finite() {
-                unsafe { ffi::aether_mac_scroll_points(dx.clamp(-1e5, 1e5), dy.clamp(-1e5, 1e5), momentum) }
+                unsafe { ffi::aether_mac_scroll_points(dx.clamp(-1e5, 1e5), dy.clamp(-1e5, 1e5), momentum, fingers) }
+            }
+        }
+        /// Two fingers closing or opening on the device's trackpad.
+        pub fn pinch(&mut self, phase: i32, magnification: f32) {
+            if magnification.is_finite() {
+                unsafe { ffi::aether_mac_pinch(phase, magnification.clamp(-1.0, 1.0)) }
             }
         }
         pub fn release_all(&mut self) {

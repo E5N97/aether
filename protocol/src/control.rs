@@ -64,4 +64,13 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    /// A newer app's gesture (the pinch, for a host that has never heard of it) must not end the session.
+    #[test]
+    fn an_unknown_input_is_skipped() {
+        let mut input = prost::Message::encode_to_vec(&pb::InputEvent { client_ts_us: 7, event: None });
+        input.extend([0xFA, 0x07, 0x02, 0x08, 0x01]);   // field 127, two bytes long
+        let event = <pb::InputEvent as prost::Message>::decode(&input[..]).unwrap();
+        assert_eq!((event.client_ts_us, event.event), (7, None));
+    }
 }
